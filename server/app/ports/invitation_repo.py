@@ -19,6 +19,17 @@ class InvitationRepo(Protocol):
 
     def list_for_org(self, org_id: uuid.UUID) -> List[Invitation]: ...
 
+    def list_by_email(self, email: str,
+                      status: Optional[str] = None) -> List[Invitation]:
+        """Invitations addressed to an email (case-insensitive), optionally by
+        status — used to auto-accept on login and to reject duplicates."""
+        ...
+
+    def find_pending(self, org_id: uuid.UUID,
+                     email: str) -> Optional[Invitation]:
+        """A still-pending invitation for (org, email), if any (dedup check)."""
+        ...
+
     def create(self, *, org_id: uuid.UUID, email: str, grants: list,
                token_hash: str, expires_at: datetime,
                invited_by: Optional[uuid.UUID]) -> Invitation: ...

@@ -22,15 +22,22 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from fastapi import Depends
 
+from .adapters.auth.google_oauth import GoogleOAuthProvider
+from .adapters.email.log_sender import LogEmailSender
+from .adapters.email.resend_sender import ResendEmailSender
 from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
+from .adapters.sessions.redis_session_store import RedisSessionStore
 from .ports.company_repo import CompanyRepo
 from .ports.document_repo import DocumentRepo
+from .ports.email_sender import EmailSender
+from .ports.identity_provider import IdentityProvider
 from .ports.invitation_repo import InvitationRepo
 from .ports.invoice_extractor import InvoiceExtractor
 from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
+from .ports.session_store import SessionStore
 from .ports.user_repo import UserRepo
 from .settings import Settings
 
@@ -106,6 +113,42 @@ def get_invitation_repo(db=Depends(get_db)) -> InvitationRepo:
 
 def get_document_repo(db=Depends(get_db)) -> DocumentRepo:
     return repo.SqlDocumentRepo(db)
+
+
+# ---------------------------------------------------------------------------
+# Session store (Redis) + identity provider (Google OAuth) — ADR-0015.
+# Process singletons; request-scoped auth dependencies live in app.api.security.
+# ---------------------------------------------------------------------------
+@lru_cache
+def get_redis():
+    """Redis client (one pool per process). ``decode_responses`` so the session
+    store reads str, not bytes."""
+    import redis
+    return redis.from_url(get_settings().redis_url, decode_responses=True)
+
+
+@lru_cache
+def get_session_store() -> SessionStore:
+    return RedisSessionStore(get_redis(), ttl_seconds=get_settings().session_ttl)
+
+
+@lru_cache
+def get_identity_provider() -> IdentityProvider:
+    s = get_settings()
+    return GoogleOAuthProvider(
+        client_id=s.google_client_id, client_secret=s.google_client_secret,
+        redirect_uri=s.oauth_redirect_uri)
+
+
+@lru_cache
+def get_email_sender() -> EmailSender:
+    """Email adapter selected by ``EMAIL_PROVIDER`` (ADR-0018). "log" (dev/test)
+    prints the invite and sends nothing; "resend" (prod) posts to the Resend API.
+    Dev↔prod is this one env switch, no code change."""
+    s = get_settings()
+    if s.email_provider == "resend":
+        return ResendEmailSender(api_key=s.resend_api_key, sender=s.email_from)
+    return LogEmailSender(sender=s.email_from)
 
 
 @lru_cache

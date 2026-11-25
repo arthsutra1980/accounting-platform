@@ -74,6 +74,82 @@ def set_tenant(db):
     return _set
 
 
+class FakeIdentityProvider:
+    """Stand-in IdentityProvider for integration tests: deterministic state +
+    verifier, and a settable identity returned from ``exchange_code``."""
+
+    def __init__(self):
+        from app.ports.identity_provider import ExternalIdentity
+        self.state = "test-state"
+        self.code_verifier = "test-verifier"
+        self.identity = ExternalIdentity(google_sub="google-new", email="new@x.com",
+                                         name="New User", email_verified=True)
+
+    def start_login(self):
+        from app.ports.identity_provider import LoginChallenge
+        return LoginChallenge(
+            authorization_url=f"https://accounts.google.test/auth?state={self.state}",
+            state=self.state, code_verifier=self.code_verifier)
+
+    def exchange_code(self, *, code, code_verifier):
+        return self.identity
+
+
+@pytest.fixture()
+def client(engine, monkeypatch):
+    """A TestClient wired to the test Postgres + fakeredis + a fake IdP.
+
+    Each request runs its own committing transaction (production ``get_db``
+    semantics on the test engine), so data persists across requests within a
+    test; data tables are truncated afterwards. Expose ``client.idp`` /
+    ``client.store`` to drive the fake provider / inspect sessions.
+    """
+    import fakeredis
+    from fastapi.testclient import TestClient
+
+    from app.adapters.sessions.redis_session_store import RedisSessionStore
+
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("SEED_DEFAULT_ORG", "false")
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+
+    from app import deps
+    deps.get_settings.cache_clear()
+    deps.get_engine.cache_clear()
+    deps.get_session_factory.cache_clear()
+
+    import app.main as main
+
+    factory = make_session_factory(engine)
+
+    def _override_db():
+        session = factory()
+        try:
+            with session.begin():
+                yield session
+        finally:
+            session.close()
+
+    store = RedisSessionStore(
+        fakeredis.FakeStrictRedis(decode_responses=True), ttl_seconds=3600)
+    idp = FakeIdentityProvider()
+
+    main.app.dependency_overrides[deps.get_db] = _override_db
+    main.app.dependency_overrides[deps.get_session_store] = lambda: store
+    main.app.dependency_overrides[deps.get_identity_provider] = lambda: idp
+
+    with TestClient(main.app, follow_redirects=False) as c:
+        c.idp = idp
+        c.store = store
+        yield c
+
+    main.app.dependency_overrides.clear()
+    with engine.begin() as conn:
+        conn.execute(text(
+            "TRUNCATE documents, memberships, user_invitations, companies, "
+            "users, organizations RESTART IDENTITY CASCADE"))
+
+
 @pytest.fixture()
 def seed_org_company(db):
     """Create an org + company directly (identity plane, no RLS) and return

@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.bootstrap import ensure_seed_org_company
-from .api import documents, exports
+from .api import auth, documents, exports
 from .deps import get_session_factory, get_settings
 
 _log = logging.getLogger(__name__)
@@ -69,5 +69,6 @@ def health() -> dict:
     return {"status": "ok", "service": "server"}
 
 
+app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(exports.router)

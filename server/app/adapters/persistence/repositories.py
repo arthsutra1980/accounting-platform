@@ -319,6 +319,22 @@ class SqlInvitationRepo:
                 .order_by(m.UserInvitation.created_at.desc()))
         return [_invitation(i) for i in self._s.scalars(stmt)]
 
+    def list_by_email(self, email: str,
+                      status: Optional[str] = None) -> List[dto.Invitation]:
+        stmt = select(m.UserInvitation).where(
+            m.UserInvitation.email == email.strip().lower())
+        if status is not None:
+            stmt = stmt.where(m.UserInvitation.status == status)
+        return [_invitation(i) for i in self._s.scalars(stmt)]
+
+    def find_pending(self, org_id: uuid.UUID,
+                     email: str) -> Optional[dto.Invitation]:
+        i = self._s.scalar(select(m.UserInvitation).where(
+            m.UserInvitation.org_id == org_id,
+            m.UserInvitation.email == email.strip().lower(),
+            m.UserInvitation.status == "pending"))
+        return _invitation(i) if i else None
+
     def create(self, *, org_id: uuid.UUID, email: str, grants: list,
                token_hash: str, expires_at: datetime,
                invited_by: Optional[uuid.UUID]) -> dto.Invitation:
