@@ -1,10 +1,14 @@
 # ADR-0007: SQLite on a Railway volume for Phase-0
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0013
 - **Phase:** phase-0
 - **Date:** 2026-11-10
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:** ADR-0013
+
+> **Superseded (2026-11-24) by [ADR-0013](0013-postgres-system-of-record.md):** PostgreSQL is now the
+> system-of-record (shared schema + RLS). The SQLite `ClientRepository` is retired; its single client
+> ports into one organization + company on first run.
 
 ## Context
 v1 persists only the client list, in SQLite (`store.py`, `LEDGERFLOW_DB`). Phase-0 migrates logic

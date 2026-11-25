@@ -1,10 +1,14 @@
 # ADR-0008: Keep the auth stub for Phase-0
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0015
 - **Phase:** phase-0
 - **Date:** 2026-11-10
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:** ADR-0015
+
+> **Superseded (2026-11-25) by [ADR-0015](0015-auth-identity.md):** real auth is built — Google OAuth
+> 2.0 (Auth Code + PKCE), invite-based onboarding and server-side Redis sessions with instant
+> admin-revoke, replacing the hardcoded stub.
 
 ## Context
 v1 has a hardcoded auth stub (`admin` / `123456`, stored in localStorage). Real multi-tenant auth

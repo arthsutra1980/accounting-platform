@@ -88,3 +88,16 @@ rules become principles. Code is not the only artifact; the *reasoning* is maint
 
 **Why.** This project will outlive any one contributor's memory. The docs are how the next person
 inherits the context instead of re-deriving it (or breaking it).
+
+## P11 — Independent accounting system
+**Rule.** The platform's own engine, general ledger, transaction history, GST records and financial
+reports are the **single source of truth** and stay under our control. All external accounting
+software (Tally / Zoho / BUSY / Marg) is reached **only through integration ports** (import / export
+/ sync) and is optional. No feature may make a third-party system a hard dependency of the
+accounting core.
+
+**Why.** SRS §14 names independence the foundation of the product architecture and long-term
+commercial strategy (ADR-0014). The migrated Phase-0 "Tally-ready output" is only the document
+front-door; treating Tally as the destination would re-couple the product to the very dependency the
+SRS exists to remove. Stated as a principle, it keeps integrations behind ports (P3), never in the
+core.
