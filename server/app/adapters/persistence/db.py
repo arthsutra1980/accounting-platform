@@ -23,14 +23,35 @@ import uuid
 from typing import Optional
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Force any PostgreSQL URL onto the psycopg 3 driver.
+
+    We depend on psycopg 3 (``psycopg[binary]``), not psycopg2. But SQLAlchemy
+    maps a bare ``postgresql://`` (and ``postgresql+psycopg2://``) to the
+    psycopg2 dialect, which isn't installed — so a Supabase URI pasted by a user,
+    or a stray exported ``DATABASE_URL`` that overrides the ``.env`` (which
+    correctly uses ``+psycopg``), fails at startup with
+    ``ModuleNotFoundError: No module named 'psycopg2'``.
+
+    Coerce the driver to ``postgresql+psycopg`` for any Postgres backend that
+    isn't already on it; leave non-Postgres URLs (e.g. sqlite) untouched.
+    """
+    url = make_url(database_url)
+    if url.get_backend_name() == "postgresql" and url.get_driver_name() != "psycopg":
+        url = url.set(drivername="postgresql+psycopg")
+    return url.render_as_string(hide_password=False)
+
+
 def make_engine(database_url: str) -> Engine:
-    """Build the Postgres engine. ``pool_pre_ping`` drops dead connections so a
-    restarted DB doesn't surface as a stale-connection error on the next query."""
-    return create_engine(database_url, pool_pre_ping=True, future=True)
+    """Build the Postgres engine. The URL is normalised to the psycopg 3 driver
+    first (see ``normalize_database_url``). ``pool_pre_ping`` drops dead
+    connections so a restarted DB doesn't surface as a stale-connection error."""
+    return create_engine(normalize_database_url(database_url),
+                         pool_pre_ping=True, future=True)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

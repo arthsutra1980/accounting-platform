@@ -22,16 +22,25 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_SERVER_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _SERVER_DIR.parent
+
 # Local default DB location (legacy SQLite). Retained only for the one-time
 # port of the seeded client into organizations/companies (B1.8); no runtime path
 # uses it after that. Postgres is the system-of-record (ADR-0013).
-_DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "ledgerflow.db"
+_DEFAULT_DB = _SERVER_DIR / "data" / "ledgerflow.db"
 
 
 class Settings(BaseSettings):
     """Process-wide infra config, loaded once at the composition root (deps.py)."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # Absolute `.env` paths so discovery is independent of the working directory:
+    # `make dev` runs uvicorn from the repo root, but a developer may keep `.env`
+    # in the repo root or under server/. The server-dir file wins on conflict,
+    # and real environment variables always override either (12-factor, P2).
+    model_config = SettingsConfigDict(
+        env_file=(str(_REPO_ROOT / ".env"), str(_SERVER_DIR / ".env")),
+        extra="ignore")
 
     # --- persistence: PostgreSQL system-of-record (ADR-0013) ---------------
     # SQLAlchemy URL for the Postgres engine. `postgresql+psycopg://…` uses
