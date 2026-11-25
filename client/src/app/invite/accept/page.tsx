@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 
 import { authMock } from "@/lib/api/auth-mock";
@@ -38,6 +38,14 @@ const REASON_COPY: Record<AcceptReason, { title: string; body: string }> = {
 };
 
 export default function InviteAcceptPage() {
+  return (
+    <Suspense fallback={<div className="grid min-h-dvh place-items-center text-sm text-muted">Loading…</div>}>
+      <InviteAcceptInner />
+    </Suspense>
+  );
+}
+
+function InviteAcceptInner() {
   const params = useSearchParams();
   const router = useRouter();
   const { isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();

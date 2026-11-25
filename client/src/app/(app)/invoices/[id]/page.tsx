@@ -104,11 +104,11 @@ export default function InvoiceDetailPage() {
           href="/invoices"
           className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
         >
-          <ArrowLeft className="size-4" /> Invoices
+          <ArrowLeft className="size-4" /> Document inbox
         </Link>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <h1 className="text-xl font-semibold tracking-tight">
+            <h1 className="font-display text-[22px] font-semibold tracking-tight">
               {inv.invoice_number || inv.source_file}
             </h1>
             <InvoiceStatusPill invoice={inv} />

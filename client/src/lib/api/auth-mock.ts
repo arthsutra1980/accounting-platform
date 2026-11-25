@@ -51,17 +51,32 @@ function seed(): MockState {
   };
 }
 
+/**
+ * In-memory copy is the source of truth within a page/session; localStorage is
+ * a best-effort mirror so a demo survives reloads. Keeping the in-memory copy
+ * authoritative makes the sequence of async mutations deterministic.
+ */
+let mem: MockState | null = null;
+
 function load(): MockState {
-  if (typeof window === "undefined") return seed();
-  try {
-    const raw = window.localStorage.getItem(STORE_KEY);
-    return raw ? (JSON.parse(raw) as MockState) : seed();
-  } catch {
-    return seed();
+  if (mem) return mem;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(STORE_KEY);
+      if (raw) {
+        mem = JSON.parse(raw) as MockState;
+        return mem;
+      }
+    } catch {
+      /* fall through to seed */
+    }
   }
+  mem = seed();
+  return mem;
 }
 
 function save(s: MockState) {
+  mem = s;
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORE_KEY, JSON.stringify(s));

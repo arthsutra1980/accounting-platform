@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 
 import { authMock } from "@/lib/api/auth-mock";
 import { authMockEnabled, loginUrl } from "@/lib/api/auth";
@@ -32,6 +32,14 @@ function GoogleMark() {
 }
 
 export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="grid min-h-dvh place-items-center text-sm text-muted">Loading…</div>}>
+      <LoginInner />
+    </Suspense>
+  );
+}
+
+function LoginInner() {
   const { isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();
   const router = useRouter();
   const params = useSearchParams();
