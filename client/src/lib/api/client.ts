@@ -6,6 +6,13 @@ const API_BASE = (
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
+/**
+ * Cookie-session auth (ADR-0015): the opaque session id lives in an httpOnly
+ * cookie, so every request must send credentials, including cross-origin to the
+ * API dev origin. CORS on the backend allows credentials for the client origin.
+ */
+const CREDENTIALS: RequestCredentials = "include";
+
 async function readDetail(res: Response): Promise<string | undefined> {
   try {
     const body = await res.clone().json();
@@ -31,7 +38,7 @@ export async function apiFetch<T>(
   const method = init?.method ?? "GET";
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    res = await fetch(`${API_BASE}${path}`, { credentials: CREDENTIALS, ...init });
   } catch (err) {
     console.error(`[api] ${method} ${path} → network error`, err);
     throw new ApiError(friendlyMessage(0), 0);
@@ -60,6 +67,7 @@ export async function apiDownload(
     res = await fetch(`${API_BASE}${path}`, {
       method: "POST",
       headers: JSON_HEADERS,
+      credentials: CREDENTIALS,
       body: JSON.stringify(body),
     });
   } catch (err) {
@@ -79,7 +87,11 @@ export async function apiUpload<T>(path: string, files: File[]): Promise<T> {
   files.forEach((f) => fd.append("files", f));
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { method: "POST", body: fd });
+    res = await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      body: fd,
+      credentials: CREDENTIALS,
+    });
   } catch (err) {
     console.error(`[api] POST ${path} → network error`, err);
     throw new ApiError(friendlyMessage(0), 0);

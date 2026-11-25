@@ -2,24 +2,59 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileText, LogOut, Plus, Receipt, Scale, Settings } from "lucide-react";
+import { Inbox, LogOut, Users, Zap } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
-import { buttonClasses, Kbd } from "@/components/ui/button";
 import { CompanySwitcher } from "@/components/shell/company-switcher";
+import { OrgSwitcher } from "@/components/shell/org-switcher";
 import { useAuth } from "@/lib/auth/auth-context";
+import { ROLE_LABELS } from "@/lib/api/auth-types";
 import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
-const NAV = [
-  { href: "/invoices", label: "Invoices", icon: FileText },
-  { href: "/reconcile", label: "Reconcile", icon: Scale },
-] as const;
+interface NavItem {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  adminOnly?: boolean;
+}
+
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+/**
+ * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
+ * (Vouchers, Chart of accounts, Stock, Parties, GST, Reconciliation, Reports,
+ * Audit, Reference) stays HIDDEN until its backend lands — no dead links.
+ */
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: "Workspace",
+    items: [{ href: "/invoices", label: "Document inbox", icon: Inbox }],
+  },
+  {
+    label: "Administration",
+    items: [
+      { href: "/users", label: "Users & access", icon: Users, adminOnly: true },
+    ],
+  },
+];
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { user, logout } = useAuth();
+  const { user, activeOrg, isAdmin, logout } = useAuth();
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
+
+  const initials = (user?.name ?? "?")
+    .split(" ")
+    .map((p) => p[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+  const roleLabel = activeOrg?.role ? ROLE_LABELS[activeOrg.role] : "Member";
 
   return (
     <>
@@ -32,89 +67,108 @@ export function Sidebar() {
       )}
 
       <aside
+        style={{
+          backgroundImage: "linear-gradient(180deg,#fdfaf7,#fbf4ee)",
+        }}
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex h-full w-64 shrink-0 flex-col border-r border-border bg-surface transition-transform",
+          "fixed inset-y-0 left-0 z-40 flex h-full w-64 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border px-2.5 py-3.5 transition-transform",
           "md:static md:translate-x-0",
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
         {/* brand */}
-        <div className="flex items-center gap-2 px-5 py-4">
-          <span className="grid size-8 place-items-center rounded-lg bg-brand text-brand-fg">
-            <Receipt className="size-4" />
+        <div className="flex items-center gap-2.5 px-2 pb-1">
+          <span
+            className="grid size-[30px] shrink-0 place-items-center rounded-lg font-display text-[15px] font-semibold text-white shadow-[var(--shadow-card)]"
+            style={{
+              backgroundImage: "linear-gradient(135deg,#b85c38,#d68a5c)",
+            }}
+          >
+            L
           </span>
-          <span className="text-[15px] font-semibold tracking-tight">
-            LedgerFlow
+          <span className="min-w-0">
+            <span className="block truncate font-display text-[15px] font-semibold leading-tight">
+              Ledgerline
+            </span>
+            <span className="block truncate text-[11px] text-muted">
+              {activeOrg?.name ?? "Accounting & GST"}
+            </span>
           </span>
         </div>
 
-        {/* company + new invoice */}
-        <div className="space-y-3 px-4 pb-2">
-          <div>
-            <p className="mb-1.5 px-1 text-[11px] font-medium uppercase tracking-wide text-muted-2">
-              Company
-            </p>
-            <CompanySwitcher />
-          </div>
-          <Link
-            href="/invoices/new"
-            onClick={close}
-            className={buttonClasses("primary", "md", "w-full")}
-          >
-            <Plus className="size-4" /> New invoice
-            <Kbd tone="onBrand">s</Kbd>
-          </Link>
+        {/* quick voucher — placeholder until the voucher engine ships */}
+        <button
+          type="button"
+          disabled
+          title="Coming soon — voucher entry ships with the accounting engine"
+          className="mx-1.5 mt-2 flex cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-brand py-2.5 text-[13px] font-semibold text-brand-fg opacity-60 shadow-[var(--shadow-card)]"
+        >
+          <Zap className="size-4" /> Quick voucher
+        </button>
+
+        {/* org + company context */}
+        <div className="mt-3 space-y-2 px-1.5">
+          <OrgSwitcher />
+          <CompanySwitcher />
         </div>
 
         {/* nav */}
-        <nav className="mt-2 flex-1 space-y-0.5 px-3">
-          {NAV.map(({ href, label, icon: Icon }) => {
-            const active = pathname === href || pathname.startsWith(`${href}/`);
+        <nav className="mt-3 flex-1 space-y-0.5">
+          {NAV_GROUPS.map((group) => {
+            const items = group.items.filter((i) => !i.adminOnly || isAdmin);
+            if (items.length === 0) return null;
             return (
-              <Link
-                key={href}
-                href={href}
-                onClick={close}
-                className={cn(
-                  "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  active
-                    ? "bg-brand-subtle text-brand-subtle-fg"
-                    : "text-muted hover:bg-surface-muted hover:text-fg"
-                )}
-              >
-                <Icon className="size-4" />
-                {label}
-              </Link>
+              <div key={group.label}>
+                <p className="px-2.5 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-muted-2">
+                  {group.label}
+                </p>
+                {items.map(({ href, label, icon: Icon }) => {
+                  const active =
+                    pathname === href || pathname.startsWith(`${href}/`);
+                  return (
+                    <Link
+                      key={href}
+                      href={href}
+                      onClick={close}
+                      aria-current={active ? "true" : undefined}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13.5px] transition-colors",
+                        active
+                          ? "bg-brand-subtle font-semibold text-brand-subtle-fg"
+                          : "text-fg hover:bg-brand-subtle/60"
+                      )}
+                    >
+                      <Icon className="size-4 opacity-85" />
+                      {label}
+                    </Link>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
 
-        {/* footer */}
-        <div className="space-y-0.5 border-t border-border px-3 py-3">
-          <Link
-            href="/settings"
-            onClick={close}
-            className={cn(
-              "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-              pathname === "/settings"
-                ? "bg-brand-subtle text-brand-subtle-fg"
-                : "text-muted hover:bg-surface-muted hover:text-fg"
-            )}
-          >
-            <Settings className="size-4" />
-            Settings
-          </Link>
-          <div className="mt-2 flex items-center justify-between px-3 py-1.5">
-            <span className="truncate text-sm text-muted">
-              {user?.name ?? "Demo Owner"}
+        {/* account footer */}
+        <div className="mt-3 flex items-center gap-2.5 border-t border-border px-1.5 pt-3">
+          <span className="grid size-[30px] shrink-0 place-items-center rounded-full bg-dr-soft text-[12px] font-bold text-dr">
+            {initials}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium">
+              {user?.name ?? "—"}
             </span>
-            <button
-              onClick={logout}
-              className="flex items-center gap-1 text-xs text-muted hover:text-danger-fg"
-            >
-              <LogOut className="size-3.5" /> Log out
-            </button>
-          </div>
+            <span className="block truncate text-[11px] text-muted">
+              {roleLabel}
+            </span>
+          </span>
+          <button
+            onClick={logout}
+            title="Log out"
+            aria-label="Log out"
+            className="rounded-md p-1.5 text-muted hover:bg-danger-bg hover:text-danger-fg"
+          >
+            <LogOut className="size-4" />
+          </button>
         </div>
       </aside>
     </>

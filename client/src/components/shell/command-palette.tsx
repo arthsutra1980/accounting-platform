@@ -4,14 +4,14 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FilePlus2,
-  FileText,
+  Inbox,
   LogOut,
-  Scale,
   Search,
-  Settings,
   Sparkles,
   Trash2,
+  Users,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/lib/auth/auth-context";
@@ -23,7 +23,7 @@ import { cn } from "@/lib/utils";
 interface Command {
   id: string;
   label: string;
-  icon: typeof FileText;
+  icon: LucideIcon;
   run: () => void;
 }
 
@@ -31,7 +31,7 @@ export function CommandPalette() {
   const open = useUI((s) => s.paletteOpen);
   const setOpen = useUI((s) => s.setPaletteOpen);
   const router = useRouter();
-  const { logout } = useAuth();
+  const { logout, isAdmin } = useAuth();
   const clearBatch = useBatch((s) => s.clear);
   const addBatch = useBatch((s) => s.add);
 
@@ -39,32 +39,30 @@ export function CommandPalette() {
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const commands = useMemo<Command[]>(
-    () => [
+  const commands = useMemo<Command[]>(() => {
+    const cmds: Command[] = [
       {
-        id: "invoices",
-        label: "Go to Invoices",
-        icon: FileText,
+        id: "inbox",
+        label: "Go to Document inbox",
+        icon: Inbox,
         run: () => router.push("/invoices"),
       },
       {
         id: "new",
-        label: "New invoice",
+        label: "New document",
         icon: FilePlus2,
         run: () => router.push("/invoices/new"),
       },
-      {
-        id: "reconcile",
-        label: "Go to Reconcile",
-        icon: Scale,
-        run: () => router.push("/reconcile"),
-      },
-      {
-        id: "settings",
-        label: "Go to Settings",
-        icon: Settings,
-        run: () => router.push("/settings"),
-      },
+    ];
+    if (isAdmin) {
+      cmds.push({
+        id: "users",
+        label: "Go to Users & access",
+        icon: Users,
+        run: () => router.push("/users"),
+      });
+    }
+    cmds.push(
       {
         id: "sample",
         label: "Load sample data (demo)",
@@ -78,7 +76,7 @@ export function CommandPalette() {
       },
       {
         id: "clear",
-        label: "Clear this session's invoices",
+        label: "Clear this session's documents",
         icon: Trash2,
         run: () => clearBatch(),
       },
@@ -87,10 +85,10 @@ export function CommandPalette() {
         label: "Log out",
         icon: LogOut,
         run: () => logout(),
-      },
-    ],
-    [router, logout, clearBatch, addBatch]
-  );
+      }
+    );
+    return cmds;
+  }, [router, logout, isAdmin, clearBatch, addBatch]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

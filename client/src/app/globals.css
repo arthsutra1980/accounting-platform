@@ -1,45 +1,60 @@
 @import "tailwindcss";
 
 /* ------------------------------------------------------------------ *
- * LedgerFlow design tokens — sampled from the reference dashboard.
- * Light theme only for now (the reference is light).
+ * Ledgerline v2 design tokens — from the client-approved mockup
+ * ("Ledgerline Platform v2.html"): terracotta / cream, IBM Plex.
+ * Light theme only (the mockup is light).
  * ------------------------------------------------------------------ */
 :root {
   /* surfaces + neutrals */
-  --canvas: #ffffff;
+  --canvas: #faf6f2; /* cream page bg */
   --surface: #ffffff;
-  --surface-muted: #f7f8f8;
-  --border: #e8eaed;
-  --fg: #1f2937;
-  --muted: #6b7280;
-  --muted-2: #9ca3af;
+  --surface-2: #fcf9f6;
+  --surface-muted: #fcf9f6;
+  --border: #ece2d9; /* line */
+  --line-soft: #f3ece5;
+  --fg: #2a2320; /* ink */
+  --muted: #8c8077;
+  --muted-2: #b3a89f; /* faint */
 
-  /* brand (deep emerald green) */
-  --brand: #16653f;
-  --brand-hover: #125235;
+  /* brand — terracotta */
+  --brand: #b85c38; /* terra */
+  --brand-hover: #9c4a2b; /* terra-deep */
   --brand-fg: #ffffff;
-  --brand-subtle: #e9f3ec;
-  --brand-subtle-fg: #16653f;
-  --ring: #16653f;
+  --brand-subtle: #f6e7df; /* terra-soft */
+  --brand-subtle-fg: #9c4a2b; /* terra-deep */
+  --brand-tint: #fbf1ea; /* terra-tint */
+  --ring: #b85c38;
+
+  /* ledger semantics */
+  --dr: #3d5a86;
+  --dr-soft: #e9eef7;
+  --cr: #b5733a;
+  --cr-soft: #f8ede1;
 
   /* status */
-  --success-fg: #0f7a46;
-  --success-bg: #e7f5ec;
-  --warning-fg: #9a6700;
-  --warning-bg: #fdf3e3;
-  --danger-fg: #c0362c;
-  --danger-bg: #fcecea;
-  --info-fg: #6d28d9;
-  --info-bg: #f2ecfd;
+  --success-fg: #3f7d4e; /* good */
+  --success-bg: #e7f2ea;
+  --warning-fg: #9a6a1a; /* warn */
+  --warning-bg: #f8efd9;
+  --danger-fg: #b24436; /* bad */
+  --danger-bg: #f8e6e3;
+  --info-fg: #b85c38;
+  --info-bg: #f6e7df;
 
-  --radius: 0.625rem;
+  --grid: rgba(184, 92, 56, 0.055);
+  --shadow: 0 1px 2px rgba(60, 40, 30, 0.04), 0 6px 20px rgba(120, 70, 45, 0.06);
+  --radius: 0.75rem; /* 12px */
+  color-scheme: light;
 }
 
 @theme inline {
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
   --color-surface-muted: var(--surface-muted);
   --color-border: var(--border);
+  --color-line-soft: var(--line-soft);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
   --color-muted-2: var(--muted-2);
@@ -49,7 +64,13 @@
   --color-brand-fg: var(--brand-fg);
   --color-brand-subtle: var(--brand-subtle);
   --color-brand-subtle-fg: var(--brand-subtle-fg);
+  --color-brand-tint: var(--brand-tint);
   --color-ring: var(--ring);
+
+  --color-dr: var(--dr);
+  --color-dr-soft: var(--dr-soft);
+  --color-cr: var(--cr);
+  --color-cr-soft: var(--cr-soft);
 
   --color-success-fg: var(--success-fg);
   --color-success-bg: var(--success-bg);
@@ -61,7 +82,11 @@
   --color-info-bg: var(--info-bg);
 
   --radius-lg: var(--radius);
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --shadow-card: var(--shadow);
+
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-plex-serif), Georgia, serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, Menlo, Consolas, monospace;
 }
 
 * {
@@ -74,13 +99,28 @@ body {
 }
 
 body {
-  background: var(--canvas);
+  background-color: var(--canvas);
+  /* faint terracotta grid, as in the mockup */
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 28px 28px;
   color: var(--fg);
-  font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  font-size: 14.5px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+}
+
+/* display headings use the serif, as in the mockup */
+.font-display {
+  font-family: var(--font-plex-serif), Georgia, serif;
 }
 
 /* number columns (amounts) use tabular figures so ₹ values line up */
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: var(--brand-subtle);
 }

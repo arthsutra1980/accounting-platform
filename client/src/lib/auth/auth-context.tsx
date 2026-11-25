@@ -1,87 +1,132 @@
 "use client";
 
 /**
- * Auth STUB (ADR-0008). Isolated behind this seam so real auth swaps in later
- * without touching screens. The "session" is a fake value in sessionStorage —
- * no real credentials are checked.
+ * Cookie-session auth (ADR-0015, supersedes the ADR-0008 sessionStorage stub).
+ *
+ * The session lives in an httpOnly cookie set by the backend after Google
+ * sign-in; this context just bootstraps from `GET /auth/me` and exposes the
+ * user, their orgs/companies, the active context, and switch/logout actions.
+ * No credentials are held in JS — a page refresh re-reads the cookie session.
  */
 import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useState,
 } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-const SESSION_KEY = "lf_session";
+import { ApiError } from "@/lib/api";
+import * as auth from "@/lib/api/auth";
+import { ADMIN_ROLES } from "@/lib/api/auth-types";
+import type {
+  AuthMe,
+  CompanyRef,
+  OrgRef,
+  SessionUser,
+} from "@/lib/api/auth-types";
 
-export interface SessionUser {
-  name: string;
-  email: string;
-}
+const ME_KEY = ["auth", "me"] as const;
 
 interface AuthContextValue {
   user: SessionUser | null;
+  me: AuthMe | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (email: string) => void;
-  logout: () => void;
+  /** true once the user belongs to at least one org (past onboarding) */
+  hasActiveOrg: boolean;
+  orgs: OrgRef[];
+  activeOrg: OrgRef | null;
+  activeCompany: CompanyRef | null;
+  /** admin over the active org (can open Users & access) */
+  isAdmin: boolean;
+  refetchMe: () => Promise<void>;
+  logout: () => Promise<void>;
+  switchOrg: (orgId: string) => Promise<void>;
+  switchCompany: (companyId: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function readSession(): SessionUser | null {
+/** /auth/me, treating 401 as "not signed in" (not an error toast). */
+async function fetchMe(): Promise<AuthMe | null> {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    return raw ? (JSON.parse(raw) as SessionUser) : null;
-  } catch {
-    return null;
+    return await auth.getMe();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return null;
+    throw err;
   }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const qc = useQueryClient();
 
-  // Read the stored session after mount to avoid a hydration mismatch.
-  useEffect(() => {
-    setUser(readSession());
-    setIsLoading(false);
-  }, []);
+  const { data: me, isPending } = useQuery({
+    queryKey: ME_KEY,
+    queryFn: fetchMe,
+    retry: false,
+    staleTime: 60_000,
+  });
 
-  const login = useCallback((email: string) => {
-    const u: SessionUser = {
-      email,
-      name: email.split("@")[0] || "Demo Owner",
-    };
-    try {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(u));
-    } catch {
-      /* private mode — keep the session in memory only */
-    }
-    setUser(u);
-  }, []);
-
-  const logout = useCallback(() => {
-    try {
-      sessionStorage.removeItem(SESSION_KEY);
-    } catch {
-      /* ignore */
-    }
-    setUser(null);
-  }, []);
-
-  const value = useMemo<AuthContextValue>(
-    () => ({
-      user,
-      isAuthenticated: !!user,
-      isLoading,
-      login,
-      logout,
-    }),
-    [user, isLoading, login, logout]
+  const setMe = useCallback(
+    (next: AuthMe) => qc.setQueryData(ME_KEY, next),
+    [qc]
   );
+
+  const refetchMe = useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: ME_KEY });
+  }, [qc]);
+
+  const logout = useCallback(async () => {
+    await auth.logout();
+    qc.setQueryData(ME_KEY, null);
+    // drop any tenant-scoped data from the previous session
+    qc.removeQueries({ queryKey: ["clients"] });
+    qc.removeQueries({ queryKey: ["config"] });
+    qc.removeQueries({ queryKey: ["documents"] });
+  }, [qc]);
+
+  const switchOrg = useCallback(
+    async (orgId: string) => {
+      setMe(await auth.setActiveOrg(orgId));
+      await qc.invalidateQueries({ queryKey: ["documents"] });
+    },
+    [qc, setMe]
+  );
+
+  const switchCompany = useCallback(
+    async (companyId: string) => {
+      setMe(await auth.setActiveCompany(companyId));
+      await qc.invalidateQueries({ queryKey: ["documents"] });
+    },
+    [qc, setMe]
+  );
+
+  const value = useMemo<AuthContextValue>(() => {
+    const orgs = me?.orgs ?? [];
+    const activeOrg =
+      orgs.find((o) => o.id === me?.active.org_id) ?? null;
+    const activeCompany =
+      activeOrg?.companies.find((c) => c.id === me?.active.company_id) ?? null;
+    const isAdmin =
+      !!activeOrg?.role && ADMIN_ROLES.includes(activeOrg.role);
+
+    return {
+      user: me?.user ?? null,
+      me: me ?? null,
+      isAuthenticated: !!me,
+      isLoading: isPending,
+      hasActiveOrg: orgs.length > 0,
+      orgs,
+      activeOrg,
+      activeCompany,
+      isAdmin,
+      refetchMe,
+      logout,
+      switchOrg,
+      switchCompany,
+    };
+  }, [me, isPending, refetchMe, logout, switchOrg, switchCompany]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
