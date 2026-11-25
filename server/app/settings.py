@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     # posts to the Resend API. Dev↔prod is this one switch, no code change.
     email_provider: str = "log"                   # log | resend
     resend_api_key: str = ""
-    email_from: str = "LedgerFlow <onboarding@localhost>"
+    email_from: str = "Ledgerline <onboarding@resend.dev>"
 
     # Public base URL of the frontend, used to build invite-accept links
     # (e.g. {APP_BASE_URL}/invitations/accept?token=...).
