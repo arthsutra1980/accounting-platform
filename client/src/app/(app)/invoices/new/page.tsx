@@ -20,9 +20,11 @@ export default function NewInvoicePage() {
           href="/invoices"
           className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
         >
-          <ArrowLeft className="size-4" /> Invoices
+          <ArrowLeft className="size-4" /> Document inbox
         </Link>
-        <h1 className="text-2xl font-semibold tracking-tight">New invoice</h1>
+        <h1 className="font-display text-[25px] font-semibold leading-tight">
+          New document
+        </h1>
         <p className="text-sm text-muted">
           Read an invoice from a PDF, or enter the details yourself.
         </p>

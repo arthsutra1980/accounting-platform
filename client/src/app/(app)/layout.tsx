@@ -10,23 +10,29 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { useUI } from "@/lib/store/ui";
 import { useGlobalShortcuts } from "@/lib/use-shortcuts";
 
-/** Dashboard shell + auth guard. Unauthenticated users are sent to /login. */
+/**
+ * Dashboard shell + auth guard (F1.3).
+ * - unauthenticated → /login
+ * - authenticated but no org yet → /onboarding (F2.1)
+ */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, hasActiveOrg } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   useGlobalShortcuts();
 
   useEffect(() => {
-    if (!isLoading && !isAuthenticated) router.replace("/login");
-  }, [isLoading, isAuthenticated, router]);
+    if (isLoading) return;
+    if (!isAuthenticated) router.replace("/login");
+    else if (!hasActiveOrg) router.replace("/onboarding");
+  }, [isLoading, isAuthenticated, hasActiveOrg, router]);
 
   // close the mobile drawer whenever the route changes
   useEffect(() => {
     useUI.getState().setSidebarOpen(false);
   }, [pathname]);
 
-  if (isLoading || !isAuthenticated) {
+  if (isLoading || !isAuthenticated || !hasActiveOrg) {
     return (
       <div
         className="grid h-dvh place-items-center text-sm text-muted"
