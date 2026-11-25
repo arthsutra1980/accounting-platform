@@ -97,7 +97,8 @@ class _RecordingEmailSender:
         self.sent = []
 
     def send(self, *, to, subject, text, html=None):
-        self.sent.append({"to": to, "subject": subject, "text": text})
+        self.sent.append({"to": to, "subject": subject, "text": text,
+                          "html": html})
 
 
 class FakeIdentityProvider:

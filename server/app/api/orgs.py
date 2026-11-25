@@ -18,6 +18,7 @@ from app.deps import (get_company_repo, get_email_sender, get_invitation_repo,
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.session_store import SessionData
 from app.services import authz
+from app.services.email_templates import invite_email, invite_labels
 from app.services.invitations import (InvitationError, generate_invitation,
                                       resend_invitation)
 
@@ -33,6 +34,38 @@ Session = Annotated[SessionData, Depends(get_current_session)]
 
 def _invite_link(settings, token: str) -> str:
     return f"{settings.app_base_url}/invitations/accept?token={token}"
+
+
+def _display_name(user) -> str:
+    """A person's display name: their name, else the email local-part."""
+    if user is None:
+        return "A Ledgerline admin"
+    return user.name or (user.email.split("@", 1)[0] if user.email else "A Ledgerline admin")
+
+
+def _send_invite_email(email_sender, settings, *, orgs, companies, inviter_name,
+                       org_id, grants, email, token, expires_at) -> None:
+    """Render + send the branded invite email, shared by invite + resend.
+
+    ``grants`` is the stored/serialised form (list of {company_id: str|None,
+    role}); company ids are resolved to names for the copy.
+    """
+    org = orgs.get(org_id)
+    org_name = org.name if org else "your organization"
+    resolved = []
+    for g in grants:
+        cid = g.get("company_id")
+        company_name = None
+        if cid:
+            c = companies.get(uuid.UUID(cid) if isinstance(cid, str) else cid)
+            company_name = c.name if c else None
+        resolved.append((g["role"], company_name))
+    role_label, company_label = invite_labels(resolved)
+    subject, text, html = invite_email(
+        inviter_name=inviter_name, org_name=org_name, role_label=role_label,
+        company_label=company_label, accept_url=_invite_link(settings, token),
+        expires_on=expires_at.strftime("%d %b %Y"))
+    email_sender.send(to=email, subject=subject, text=text, html=html)
 
 
 # --- org + first company (B3.2) ---------------------------------------------
@@ -75,6 +108,8 @@ def create_invitation(org_id: uuid.UUID, body: InviteIn, session: Session,
                       invitations=Depends(get_invitation_repo),
                       users=Depends(get_user_repo),
                       memberships=Depends(get_membership_repo),
+                      orgs=Depends(get_org_repo),
+                      companies=Depends(get_company_repo),
                       email_sender=Depends(get_email_sender),
                       settings=Depends(get_settings)):
     assert_org_permission(memberships=memberships, session=session, org_id=org_id,
@@ -89,12 +124,10 @@ def create_invitation(org_id: uuid.UUID, body: InviteIn, session: Session,
         code = (status.HTTP_409_CONFLICT if exc.code == "duplicate"
                 else status.HTTP_400_BAD_REQUEST)
         raise HTTPException(code, str(exc)) from exc
-    link = _invite_link(settings, token)
-    email_sender.send(
-        to=inv.email, subject="You've been invited to LedgerFlow",
-        text=(f"You have been invited to join an organization on LedgerFlow.\n\n"
-              f"Accept the invitation by signing in with Google:\n{link}\n\n"
-              f"This link expires on {inv.expires_at.date().isoformat()}."))
+    _send_invite_email(email_sender, settings, orgs=orgs, companies=companies,
+                       inviter_name=_display_name(user), org_id=org_id,
+                       grants=grants, email=inv.email, token=token,
+                       expires_at=inv.expires_at)
     return invitation_dict(inv)
 
 
@@ -112,6 +145,9 @@ def list_invitations(org_id: uuid.UUID, session: Session,
 def resend_invite(org_id: uuid.UUID, invitation_id: uuid.UUID, session: Session,
                   invitations=Depends(get_invitation_repo),
                   memberships=Depends(get_membership_repo),
+                  users=Depends(get_user_repo),
+                  orgs=Depends(get_org_repo),
+                  companies=Depends(get_company_repo),
                   email_sender=Depends(get_email_sender),
                   settings=Depends(get_settings)):
     assert_org_permission(memberships=memberships, session=session, org_id=org_id,
@@ -120,10 +156,11 @@ def resend_invite(org_id: uuid.UUID, invitation_id: uuid.UUID, session: Session,
     if inv is None or inv.org_id != org_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invitation not found")
     inv, token = resend_invitation(invitations, invitation_id=invitation_id)
-    link = _invite_link(settings, token)
-    email_sender.send(
-        to=inv.email, subject="Your LedgerFlow invitation (resent)",
-        text=f"Accept your invitation by signing in with Google:\n{link}")
+    inviter = users.get(inv.invited_by) if inv.invited_by else None
+    _send_invite_email(email_sender, settings, orgs=orgs, companies=companies,
+                       inviter_name=_display_name(inviter), org_id=org_id,
+                       grants=inv.grants, email=inv.email, token=token,
+                       expires_at=inv.expires_at)
     return invitation_dict(inv)
 
 
