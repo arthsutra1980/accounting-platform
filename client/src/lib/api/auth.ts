@@ -9,6 +9,7 @@
  * reconciliation lives, so screens and the mock both speak one internal shape.
  */
 import { API_BASE, apiFetch } from "./client";
+import { ApiError, friendlyMessage } from "./errors";
 import { authMock } from "./auth-mock";
 import type {
   AcceptReason,
@@ -96,10 +97,22 @@ export function loginUrl(returnTo?: string): string {
   return `${API_BASE}/api/auth/login`;
 }
 
-export function getMe(): Promise<AuthMe> {
-  return authMockEnabled()
-    ? authMock.me()
-    : apiFetch<WireMe>("/api/auth/me").then(mapMe);
+export async function getMe(): Promise<AuthMe> {
+  if (authMockEnabled()) return authMock.me();
+  // Raw fetch: a 401 here is the normal "not signed in" signal on first load,
+  // not an error — handle it quietly instead of logging it like a failure.
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/auth/me`, { credentials: "include" });
+  } catch {
+    throw new ApiError(friendlyMessage(0), 0);
+  }
+  if (res.status === 401) throw new ApiError("Not signed in", 401);
+  if (!res.ok) {
+    console.error(`[api] GET /api/auth/me → ${res.status}`);
+    throw new ApiError(friendlyMessage(res.status), res.status);
+  }
+  return mapMe((await res.json()) as WireMe);
 }
 
 export function logout(): Promise<void> {
