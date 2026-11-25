@@ -2,19 +2,18 @@
 
 Everything here is *infra*: where the datastore lives, which browser origins may
 call the API, whether OCR runs in-process or over HTTP, which LLM provider to
-read with. It is read from the environment (12-factor, P2) so the same image
-runs on any platform by changing env alone.
+read with, how we talk to Google OAuth / Redis / the email provider. It is read
+from the environment (12-factor, P2) so the same image runs on any platform by
+changing env alone — no hardcoded hosts or secrets (P1/P2).
 
 This is additive. It does NOT touch the accounting domain's own configuration:
-the CA-client identity still lives in ``app.domain.config.COMPANY`` and is edited
-through the clients API / ``ClientRepository`` exactly as in v1 — migrating that
-is not in scope here (P5). Nothing consumes most of these fields until the API
-and extractor are wired (A6/A7); ``ledgerflow_db`` is the one used now, by the
-composition root to build the SQLite client repository.
+the accounting constants (state codes, ledger naming) still live in
+``app.domain.config``; a company's identity now lives in the ``companies`` table
+(ADR-0016), loaded per request from the active session rather than from a
+process-global (B4).
 
-Field -> env var is the upper-cased name (pydantic-settings, case-insensitive):
-``LEDGERFLOW_DB``, ``CORS_ORIGINS``, ``OCR_MODE``, ``OCR_SERVICE_URL``,
-``LLM_PROVIDER``.
+Field -> env var is the upper-cased name (pydantic-settings, case-insensitive),
+e.g. ``DATABASE_URL``, ``REDIS_URL``, ``GOOGLE_CLIENT_ID``, ``SESSION_TTL``.
 """
 from __future__ import annotations
 
@@ -23,8 +22,9 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Local default DB location: server/data/ledgerflow.db. On an ephemeral-FS host
-# this is overridden (LEDGERFLOW_DB) to point at a mounted volume — see ADR-0007.
+# Local default DB location (legacy SQLite). Retained only for the one-time
+# port of the seeded client into organizations/companies (B1.8); no runtime path
+# uses it after that. Postgres is the system-of-record (ADR-0013).
 _DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "ledgerflow.db"
 
 
@@ -33,29 +33,62 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # --- persistence (ADR-0007) --------------------------------------------
-    # SQLite file path. Kept a filesystem path (not a DATABASE_URL) because the
-    # Phase-0 engine is SQLite; a Postgres move later is a new adapter, not a
-    # settings change (P3).
+    # --- persistence: PostgreSQL system-of-record (ADR-0013) ---------------
+    # SQLAlchemy URL for the Postgres engine. `postgresql+psycopg://…` uses
+    # psycopg 3. The default matches docker-compose's Postgres service; prod
+    # points DATABASE_URL at the managed instance. Dev == prod engine (no SQLite).
+    database_url: str = (
+        "postgresql+psycopg://ledgerflow:ledgerflow@localhost:5432/ledgerflow")
+
+    # Legacy SQLite path — used ONCE to port the seeded client (B1.8), then unused.
     ledgerflow_db: str = str(_DEFAULT_DB)
 
+    # --- sessions: server-side in Redis (ADR-0015) -------------------------
+    # Opaque session ids live in Redis; the cookie only carries a signed id.
+    # Admin-revoke destroys the session here, so it takes effect instantly.
+    redis_url: str = "redis://localhost:6379/0"
+    session_ttl: int = 60 * 60 * 24 * 14          # 14 days, seconds
+    # Secret that signs the opaque session-id cookie (itsdangerous). MUST be set
+    # to a strong random value in any shared/prod environment.
+    session_secret: str = "dev-only-insecure-session-secret-change-me"
+    session_cookie_name: str = "lf_session"
+    session_cookie_secure: bool = False           # True in prod (HTTPS only)
+    session_cookie_samesite: str = "lax"          # Lax: survives top-level OAuth redirect
+    session_cookie_domain: str = ""               # blank = host-only cookie
+
+    # --- Google OAuth 2.0 (ADR-0015) ---------------------------------------
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # Backend callback Google redirects to after consent (must be registered).
+    oauth_redirect_uri: str = "http://localhost:8000/api/auth/callback"
+
+    # --- transactional email (ADR-0018) ------------------------------------
+    # "log" (dev/test) prints the invite and sends nothing; "resend" (prod)
+    # posts to the Resend API. Dev↔prod is this one switch, no code change.
+    email_provider: str = "log"                   # log | resend
+    resend_api_key: str = ""
+    email_from: str = "LedgerFlow <onboarding@localhost>"
+
+    # Public base URL of the frontend, used to build invite-accept links
+    # (e.g. {APP_BASE_URL}/invitations/accept?token=...).
+    app_base_url: str = "http://localhost:3000"
+
     # --- API surface --------------------------------------------------------
-    # Browser origins allowed to call the API. v1 served the React bundle from
-    # the same origin (no CORS); v2's client is a separate deployable, so the
-    # origins are configured and tightened from "*" here (plan item 2 / ADR-0009).
+    # Browser origins allowed to call the API (the Next.js client). Credentials
+    # are allowed (session cookie), so this must be an explicit list, never "*".
     # Comma-separated in the env; use `cors_origin_list` to read it.
     cors_origins: str = "http://localhost:3000"
 
     # --- OCR extraction (ADR-0004) -----------------------------------------
     # "in_process" runs the reading pipeline inside this server (Decision:
     # in-process first). "http" calls a split-out OCR service at
-    # `ocr_service_url`. Selects the InvoiceExtractor adapter in deps.py (A7).
+    # `ocr_service_url`. Selects the InvoiceExtractor adapter in deps.py.
     ocr_mode: str = "in_process"
     ocr_service_url: str = ""
 
     # --- reading ------------------------------------------------------------
-    # Which LLM reads the invoice. Forward config for the reader wiring (A7);
-    # the reading pipeline keeps its own provider env until then.
+    # Which LLM reads the invoice. The reading pipeline keeps its own provider
+    # env; this is forward config for the reader wiring.
     llm_provider: str = "gemini"
 
     @property

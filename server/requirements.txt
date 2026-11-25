@@ -11,6 +11,20 @@ python-multipart==0.0.20        # FastAPI UploadFile/File parsing (/extract, /im
 pydantic==2.13.4
 pydantic-settings==2.9.1        # new in v2: infra config (app/settings.py)
 
+# --- persistence: PostgreSQL system-of-record (ADR-0013) ---
+SQLAlchemy==2.0.36              # typed 2.0 ORM, behind the repository ports (P3)
+alembic==1.14.0                 # schema migrations (owns schema evolution)
+psycopg[binary]==3.2.3          # PostgreSQL driver (psycopg 3)
+
+# --- identity & sessions (ADR-0015) ---
+redis==5.2.1                    # server-side sessions (instant admin-revoke)
+Authlib==1.3.2                  # Google OAuth 2.0 (Authorization Code + PKCE)
+httpx==0.28.1                   # async HTTP (OAuth token exchange, Resend API)
+itsdangerous==2.2.0             # signed opaque session cookie
+
+# --- transactional email (ADR-0018) ---
+resend==2.5.1                   # ResendEmailSender adapter (prod); dev logs only
+
 # --- domain exporters ---
 openpyxl==3.1.5                 # Tally Excel templates
 reportlab==4.4.4                # GST reconciliation report as PDF

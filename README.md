@@ -86,7 +86,59 @@ shared worker pool. Details and sources in
 
 ---
 
-## Getting started (once Phase-0 lands)
+## Getting started (local dev)
 
-Local dev will run the whole topology via `docker-compose up` (client + server + OCR), wired by
-env templates in `deploy/env/`. Setup steps will be documented here when the skeleton is created.
+### Run the backend with Docker Compose
+
+The compose file brings up the **server** (FastAPI, OCR in-process), **Postgres** (system-of-record
++ RLS, ADR-0013) and **Redis** (server-side sessions, ADR-0015). The server runs
+`alembic upgrade head` on startup, so the schema is current before it serves.
+
+```bash
+docker compose up --build
+```
+
+- API: http://localhost:8000 (health: `GET /api/health`)
+- Postgres: `localhost:5432` (`ledgerflow` / `ledgerflow`, db `ledgerflow`)
+- Redis: `localhost:6379`
+
+Stop and wipe local data (drops the Postgres + Redis volumes):
+
+```bash
+docker compose down -v
+```
+
+### Run the backend without Docker
+
+Needs a reachable Postgres and Redis (point `DATABASE_URL` / `REDIS_URL` at them), then:
+
+```bash
+pip install -r server/requirements.txt -r server/requirements-dev.txt
+alembic -c server/alembic.ini upgrade head
+make dev          # uvicorn app.main:app --reload --port 8000
+```
+
+### Configuration
+
+All config is environment variables (12-factor, P2) — copy and fill
+[`deploy/env/server.env.example`](deploy/env/server.env.example). The ones that matter for auth:
+
+| Var | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres system-of-record (ADR-0013) |
+| `REDIS_URL` | Redis session store (ADR-0015) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `OAUTH_REDIRECT_URI` | Google OAuth 2.0 sign-in |
+| `SESSION_SECRET`, `SESSION_*` | session cookie signing + attributes |
+| `EMAIL_PROVIDER` (`log`\|`resend`), `RESEND_API_KEY`, `EMAIL_FROM` | invite email (ADR-0018) |
+| `APP_BASE_URL` | frontend base, used to build invite links |
+
+In dev, `EMAIL_PROVIDER=log` prints invites instead of sending them, so onboarding works with no
+email provider configured.
+
+### Tests
+
+```bash
+pip install -r server/requirements.txt -r server/requirements-dev.txt
+# Integration tests need a Postgres; point TEST_DATABASE_URL at an empty database.
+TEST_DATABASE_URL=postgresql+psycopg://ledgerflow:ledgerflow@localhost:5432/ledgerflow_test pytest
+```

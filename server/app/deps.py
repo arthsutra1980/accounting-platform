@@ -14,8 +14,13 @@ API starts consuming these providers in A6 (its lifespan calls
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Iterator
+
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
 
 from .adapters.extraction.in_process import InProcessExtractor
+from .adapters.persistence.db import make_engine, make_session_factory
 from .adapters.persistence.sqlite_client_repo import SqliteClientRepo
 from .ports.client_repository import ClientRepository
 from .ports.invoice_extractor import InvoiceExtractor
@@ -26,6 +31,43 @@ from .settings import Settings
 def get_settings() -> Settings:
     """Process-wide infra config, parsed once from the environment."""
     return Settings()
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL system-of-record (ADR-0013) — engine, session factory, per-request
+# transaction. The engine/pool is a process-wide singleton; a Session (one DB
+# transaction) is created per request by ``get_db``.
+# ---------------------------------------------------------------------------
+@lru_cache
+def get_engine() -> Engine:
+    """The Postgres engine (one connection pool per process). URL from settings
+    so the adapter stays free of environment lookups (P2)."""
+    return make_engine(get_settings().database_url)
+
+
+@lru_cache
+def get_session_factory() -> sessionmaker[Session]:
+    """Session factory bound to the process engine."""
+    return make_session_factory(get_engine())
+
+
+def get_db() -> Iterator[Session]:
+    """Per-request DB session wrapped in ONE transaction.
+
+    Opening the transaction here is deliberate: it is the unit within which the
+    ``tenant_context`` dependency (B2.5) sets the RLS GUCs via
+    ``db.set_rls_context``, so those settings are transaction-local and every
+    tenant-data query in the request is scoped to the active org + company. The
+    transaction commits when the request handler returns, or rolls back if it
+    raises — a pooled connection can never carry one request's tenant scope into
+    the next.
+    """
+    session = get_session_factory()()
+    try:
+        with session.begin():
+            yield session
+    finally:
+        session.close()
 
 
 @lru_cache

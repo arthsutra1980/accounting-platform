@@ -1,32 +1,85 @@
 # Local dev topology for LedgerFlow v2.
 #
-# OCR runs IN-PROCESS inside `server` for the migration (ADR-0004 + Decision:
-# in-process first), so there is one backend service. The `client` (Next.js) is
-# added in Part B; the split-out OCR service (Cloud Run) comes post-migration.
+# Three local services:
+#   - server    : FastAPI core (OCR runs IN-PROCESS for the migration, ADR-0004).
+#   - postgres  : system-of-record (ADR-0013) — identity plane + tenant data + RLS.
+#   - redis     : server-side sessions (ADR-0015) — instant admin-revoke.
+# The `client` (Next.js) runs separately (its own dev server / worktree).
 #
 # The server image builds from the REPO ROOT (context: .) because it runs three
-# source roots in one process — see server/Dockerfile.
+# source roots in one process — see server/Dockerfile. On startup the server
+# runs `alembic upgrade head`, then uvicorn, so a fresh `docker compose up`
+# brings the schema up to date against Postgres before serving.
 
 services:
   server:
     build:
       context: .
       dockerfile: server/Dockerfile
+    command: >
+      sh -c "alembic -c server/alembic.ini upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
     ports:
       - "8000:8000"
     environment:
       PORT: "8000"
-      LEDGERFLOW_DB: /data/ledgerflow.db
+      # Postgres system-of-record (ADR-0013). Reaches the `postgres` service.
+      DATABASE_URL: postgresql+psycopg://ledgerflow:ledgerflow@postgres:5432/ledgerflow
+      # Redis sessions (ADR-0015). Reaches the `redis` service.
+      REDIS_URL: redis://redis:6379/0
       OCR_MODE: in_process
       CORS_ORIGINS: http://localhost:3000
+      APP_BASE_URL: http://localhost:3000
+      # Google OAuth + email are config-only (P2). Set these to go live; dev
+      # defaults log emails and need real Google creds only to exercise sign-in.
+      # GOOGLE_CLIENT_ID: ""
+      # GOOGLE_CLIENT_SECRET: ""
+      # OAUTH_REDIRECT_URI: http://localhost:8000/api/auth/callback
+      # EMAIL_PROVIDER: log           # log | resend
+      # RESEND_API_KEY: ""
+      # SESSION_SECRET: change-me-in-prod
       # Google ADC for Vision + Gemini: either set GOOGLE_APPLICATION_CREDENTIALS
       # to a mounted key, or mount your local ADC (see the commented volume).
       # Full reference: deploy/env/server.env.example
       # GOOGLE_APPLICATION_CREDENTIALS: /secrets/gcp-key.json
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
-      - ledgerflow-db:/data
       # Local Google ADC (after `gcloud auth application-default login`):
       # - ~/.config/gcloud:/root/.config/gcloud:ro
+      []
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ledgerflow
+      POSTGRES_PASSWORD: ledgerflow
+      POSTGRES_DB: ledgerflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - ledgerflow-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledgerflow -d ledgerflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    volumes:
+      - ledgerflow-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
-  ledgerflow-db:
+  ledgerflow-pgdata:
+  ledgerflow-redis:
