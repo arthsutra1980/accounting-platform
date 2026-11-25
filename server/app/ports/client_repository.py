@@ -1,13 +1,13 @@
 """Port: the stored list of CA-office clients and which one is active.
 
-A CA office posts for many clients, so the "Company" of ``domain.config`` is
-really *one of* a stored list. This port is the contract for owning that list;
-``adapters.persistence.sqlite_client_repo.SqliteClientRepo`` is the Phase-0
-implementation (SQLite — ADR-0007). The engine can change later (Postgres, a
-remote service) behind this same interface without touching callers (P3).
+SUPERSEDED (B1.8, ADR-0016). A "client" is now a ``Company`` under an
+``Organization``; this port's behaviour is provided by
+``app.ports.company_repo.CompanyRepo`` (SQLAlchemy/Postgres adapter), and the
+SQLite ``ClientRepository`` adapter has been retired. Nothing wires this port
+any more — it is kept only as a record of the Phase-0 contract the migration
+carried unchanged (P5). Do not add new callers; use ``CompanyRepo``.
 
-Methods and return shapes mirror v1 ``store.py`` exactly — the logic is migrated
-unchanged (P5); only the module-of-functions becomes a port + adapter.
+Methods and return shapes mirror v1 ``store.py`` exactly.
 """
 from __future__ import annotations
 

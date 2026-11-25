@@ -1,0 +1,390 @@
+"""SQLAlchemy adapters for the identity + document repository ports (ADR-0013).
+
+Each adapter wraps the request's ``Session`` (handed in by ``deps.py``) and is
+the only place the ORM models are touched; it maps ORM rows to the ORM-free DTOs
+the ports are typed with (P3). Tenant-data queries (``documents``) run under the
+request's RLS context, so the document adapter does not re-filter by tenant —
+Postgres already has (ADR-0018).
+
+Writes flush (and refresh for DB-generated columns) so the returned DTO carries
+the real id / timestamps; the request's transaction commits in ``get_db``.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from typing import Dict, List, Optional
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.domain.clients import fill_state_code
+from app.ports import dto
+from app.ports.company_repo import DuplicateGSTIN
+
+from . import models as m
+
+
+# ---------------------------------------------------------------------------
+# ORM -> DTO mappers
+# ---------------------------------------------------------------------------
+def _org(o: m.Organization) -> dto.Org:
+    return dto.Org(id=o.id, name=o.name, org_type=o.org_type, pan=o.pan,
+                   address=o.address, created_at=o.created_at)
+
+
+def _company(c: m.Company) -> dto.Company:
+    return dto.Company(
+        id=c.id, org_id=c.org_id, name=c.name, gstin=c.gstin,
+        state_code=c.state_code, pan=c.pan,
+        registration_type=c.registration_type, address=c.address,
+        pincode=c.pincode, stock_enabled=c.stock_enabled, fy_start=c.fy_start,
+        created_at=c.created_at)
+
+
+def _user(u: m.User) -> dto.User:
+    return dto.User(id=u.id, email=u.email, google_sub=u.google_sub,
+                    name=u.name, status=u.status)
+
+
+def _membership(x: m.Membership) -> dto.Membership:
+    return dto.Membership(id=x.id, user_id=x.user_id, org_id=x.org_id,
+                          company_id=x.company_id, role=x.role, status=x.status)
+
+
+def _invitation(i: m.UserInvitation) -> dto.Invitation:
+    return dto.Invitation(id=i.id, org_id=i.org_id, email=i.email,
+                          grants=list(i.grants or []), token_hash=i.token_hash,
+                          status=i.status, expires_at=i.expires_at,
+                          invited_by=i.invited_by)
+
+
+def _document(d: m.Document) -> dto.Document:
+    return dto.Document(id=d.id, org_id=d.org_id, company_id=d.company_id,
+                        filename=d.filename, storage_ref=d.storage_ref,
+                        kind=d.kind, extraction_json=d.extraction_json,
+                        status=d.status, created_by=d.created_by,
+                        created_at=d.created_at)
+
+
+# ---------------------------------------------------------------------------
+# User
+# ---------------------------------------------------------------------------
+class SqlUserRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, user_id: uuid.UUID) -> Optional[dto.User]:
+        u = self._s.get(m.User, user_id)
+        return _user(u) if u else None
+
+    def get_by_google_sub(self, google_sub: str) -> Optional[dto.User]:
+        u = self._s.scalar(select(m.User).where(m.User.google_sub == google_sub))
+        return _user(u) if u else None
+
+    def get_by_email(self, email: str) -> Optional[dto.User]:
+        u = self._s.scalar(
+            select(m.User).where(m.User.email == email.strip().lower()))
+        return _user(u) if u else None
+
+    def create(self, *, email: str, google_sub: Optional[str] = None,
+               name: Optional[str] = None, status: str = "active") -> dto.User:
+        u = m.User(email=email.strip().lower(), google_sub=google_sub,
+                   name=name, status=status)
+        self._s.add(u)
+        self._s.flush()
+        return _user(u)
+
+    def bind_google(self, user_id: uuid.UUID, *, google_sub: str,
+                    name: Optional[str] = None) -> dto.User:
+        u = self._s.get(m.User, user_id)
+        if u is None:
+            raise LookupError(f"user {user_id} not found")
+        u.google_sub = google_sub
+        if name:
+            u.name = name
+        u.status = "active"
+        self._s.flush()
+        return _user(u)
+
+    def set_status(self, user_id: uuid.UUID, status: str) -> dto.User:
+        u = self._s.get(m.User, user_id)
+        if u is None:
+            raise LookupError(f"user {user_id} not found")
+        u.status = status
+        self._s.flush()
+        return _user(u)
+
+
+# ---------------------------------------------------------------------------
+# Organization
+# ---------------------------------------------------------------------------
+class SqlOrgRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, org_id: uuid.UUID) -> Optional[dto.Org]:
+        o = self._s.get(m.Organization, org_id)
+        return _org(o) if o else None
+
+    def create(self, *, name: str, org_type: str = "business",
+               pan: Optional[str] = None, address: Optional[str] = None) -> dto.Org:
+        o = m.Organization(name=name.strip(), org_type=org_type, pan=pan,
+                           address=address)
+        self._s.add(o)
+        self._s.flush()
+        self._s.refresh(o)
+        return _org(o)
+
+    def list_for_user(self, user_id: uuid.UUID) -> List[dto.Org]:
+        stmt = (select(m.Organization)
+                .join(m.Membership, m.Membership.org_id == m.Organization.id)
+                .where(m.Membership.user_id == user_id,
+                       m.Membership.status == "active")
+                .distinct()
+                .order_by(m.Organization.name))
+        return [_org(o) for o in self._s.scalars(stmt)]
+
+
+# ---------------------------------------------------------------------------
+# Company
+# ---------------------------------------------------------------------------
+_COMPANY_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
+                   "address", "pincode", "stock_enabled", "fy_start")
+
+
+def _coerce_company_data(data: Dict) -> Dict:
+    """Normalise an inbound company dict: upper GSTIN/PAN, fill state from GSTIN,
+    parse fy_start, coerce stock_enabled — the Phase-0 clients normalisation."""
+    d = dict(data)
+    if "gstin" in d and d["gstin"] is not None:
+        d["gstin"] = str(d["gstin"]).strip().upper()
+    if "pan" in d and d["pan"] is not None:
+        d["pan"] = str(d["pan"]).strip().upper()
+    if "name" in d and d["name"] is not None:
+        d["name"] = str(d["name"]).strip()
+    d = fill_state_code(d)
+    fy = d.get("fy_start")
+    if isinstance(fy, str):
+        d["fy_start"] = date.fromisoformat(fy[:10]) if fy.strip() else None
+    if "stock_enabled" in d:
+        d["stock_enabled"] = bool(d["stock_enabled"])
+    return {k: v for k, v in d.items() if k in _COMPANY_FIELDS}
+
+
+class SqlCompanyRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, company_id: uuid.UUID) -> Optional[dto.Company]:
+        c = self._s.get(m.Company, company_id)
+        return _company(c) if c else None
+
+    def list_for_org(self, org_id: uuid.UUID) -> List[dto.Company]:
+        stmt = (select(m.Company).where(m.Company.org_id == org_id)
+                .order_by(m.Company.name))
+        return [_company(c) for c in self._s.scalars(stmt)]
+
+    def find_by_gstin(self, org_id: uuid.UUID, gstin: str) -> Optional[dto.Company]:
+        g = (gstin or "").strip().upper()
+        if not g:
+            return None
+        c = self._s.scalar(select(m.Company).where(
+            m.Company.org_id == org_id, m.Company.gstin == g))
+        return _company(c) if c else None
+
+    def create(self, org_id: uuid.UUID, data: Dict) -> dto.Company:
+        fields = _coerce_company_data(data)
+        c = m.Company(org_id=org_id, **fields)
+        # A SAVEPOINT so a duplicate-GSTIN clash rolls back only this INSERT,
+        # leaving the request's outer transaction usable (the API maps the
+        # exception to a 409 and the transaction can still commit other work).
+        try:
+            with self._s.begin_nested():
+                self._s.add(c)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise DuplicateGSTIN(
+                f"A company with GSTIN {fields.get('gstin')} already exists in "
+                f"this organization.") from exc
+        self._s.refresh(c)
+        return _company(c)
+
+    def update(self, company_id: uuid.UUID, data: Dict) -> Optional[dto.Company]:
+        c = self._s.get(m.Company, company_id)
+        if c is None:
+            return None
+        gstin = str(data.get("gstin") or c.gstin)
+        try:
+            with self._s.begin_nested():
+                for k, v in _coerce_company_data(data).items():
+                    setattr(c, k, v)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise DuplicateGSTIN(
+                f"Another company already has GSTIN {gstin} in this "
+                f"organization.") from exc
+        return _company(c)
+
+
+# ---------------------------------------------------------------------------
+# Membership
+# ---------------------------------------------------------------------------
+class SqlMembershipRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, membership_id: uuid.UUID) -> Optional[dto.Membership]:
+        x = self._s.get(m.Membership, membership_id)
+        return _membership(x) if x else None
+
+    def create(self, *, user_id: uuid.UUID, org_id: uuid.UUID,
+               company_id: Optional[uuid.UUID], role: str,
+               status: str = "active") -> dto.Membership:
+        x = m.Membership(user_id=user_id, org_id=org_id, company_id=company_id,
+                         role=role, status=status)
+        self._s.add(x)
+        self._s.flush()
+        return _membership(x)
+
+    def list_for_user(self, user_id: uuid.UUID,
+                      status: Optional[str] = None) -> List[dto.Membership]:
+        stmt = select(m.Membership).where(m.Membership.user_id == user_id)
+        if status is not None:
+            stmt = stmt.where(m.Membership.status == status)
+        return [_membership(x) for x in self._s.scalars(stmt)]
+
+    def list_for_org(self, org_id: uuid.UUID) -> List[dto.Membership]:
+        stmt = select(m.Membership).where(m.Membership.org_id == org_id)
+        return [_membership(x) for x in self._s.scalars(stmt)]
+
+    def list_for_user_in_org(self, user_id: uuid.UUID,
+                             org_id: uuid.UUID) -> List[dto.Membership]:
+        stmt = select(m.Membership).where(
+            m.Membership.user_id == user_id, m.Membership.org_id == org_id)
+        return [_membership(x) for x in self._s.scalars(stmt)]
+
+    def activate_for_user_in_org(self, user_id: uuid.UUID,
+                                 org_id: uuid.UUID) -> List[dto.Membership]:
+        self._s.execute(
+            update(m.Membership)
+            .where(m.Membership.user_id == user_id,
+                   m.Membership.org_id == org_id,
+                   m.Membership.status == "invited")
+            .values(status="active"))
+        self._s.flush()
+        return self.list_for_user_in_org(user_id, org_id)
+
+    def set_status(self, membership_id: uuid.UUID, status: str) -> dto.Membership:
+        x = self._s.get(m.Membership, membership_id)
+        if x is None:
+            raise LookupError(f"membership {membership_id} not found")
+        x.status = status
+        self._s.flush()
+        return _membership(x)
+
+    def reassign(self, membership_id: uuid.UUID, *, role: Optional[str] = None,
+                 company_id: Optional[uuid.UUID] = None) -> dto.Membership:
+        x = self._s.get(m.Membership, membership_id)
+        if x is None:
+            raise LookupError(f"membership {membership_id} not found")
+        if role is not None:
+            x.role = role
+        if company_id is not None:
+            x.company_id = company_id
+        self._s.flush()
+        return _membership(x)
+
+
+# ---------------------------------------------------------------------------
+# Invitation
+# ---------------------------------------------------------------------------
+class SqlInvitationRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, invitation_id: uuid.UUID) -> Optional[dto.Invitation]:
+        i = self._s.get(m.UserInvitation, invitation_id)
+        return _invitation(i) if i else None
+
+    def get_by_token_hash(self, token_hash: str) -> Optional[dto.Invitation]:
+        i = self._s.scalar(select(m.UserInvitation).where(
+            m.UserInvitation.token_hash == token_hash))
+        return _invitation(i) if i else None
+
+    def list_for_org(self, org_id: uuid.UUID) -> List[dto.Invitation]:
+        stmt = (select(m.UserInvitation)
+                .where(m.UserInvitation.org_id == org_id)
+                .order_by(m.UserInvitation.created_at.desc()))
+        return [_invitation(i) for i in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, email: str, grants: list,
+               token_hash: str, expires_at: datetime,
+               invited_by: Optional[uuid.UUID]) -> dto.Invitation:
+        i = m.UserInvitation(org_id=org_id, email=email.strip().lower(),
+                             grants=grants, token_hash=token_hash,
+                             expires_at=expires_at, invited_by=invited_by)
+        self._s.add(i)
+        self._s.flush()
+        return _invitation(i)
+
+    def set_status(self, invitation_id: uuid.UUID, status: str) -> dto.Invitation:
+        i = self._s.get(m.UserInvitation, invitation_id)
+        if i is None:
+            raise LookupError(f"invitation {invitation_id} not found")
+        i.status = status
+        self._s.flush()
+        return _invitation(i)
+
+    def rotate_token(self, invitation_id: uuid.UUID, *, token_hash: str,
+                     expires_at: datetime) -> dto.Invitation:
+        i = self._s.get(m.UserInvitation, invitation_id)
+        if i is None:
+            raise LookupError(f"invitation {invitation_id} not found")
+        i.token_hash = token_hash
+        i.expires_at = expires_at
+        i.status = "pending"
+        self._s.flush()
+        return _invitation(i)
+
+
+# ---------------------------------------------------------------------------
+# Document (tenant-data — RLS already scopes these queries)
+# ---------------------------------------------------------------------------
+class SqlDocumentRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, document_id: uuid.UUID) -> Optional[dto.Document]:
+        d = self._s.get(m.Document, document_id)
+        return _document(d) if d else None
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.Document]:
+        stmt = (select(m.Document).where(m.Document.company_id == company_id)
+                .order_by(m.Document.created_at.desc()))
+        return [_document(d) for d in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, filename: str,
+               kind: str = "invoice", status: str = "uploaded",
+               created_by: Optional[uuid.UUID] = None,
+               extraction_json: Optional[dict] = None,
+               storage_ref: Optional[str] = None) -> dto.Document:
+        d = m.Document(org_id=org_id, company_id=company_id, filename=filename,
+                       kind=kind, status=status, created_by=created_by,
+                       extraction_json=extraction_json, storage_ref=storage_ref)
+        self._s.add(d)
+        self._s.flush()
+        self._s.refresh(d)
+        return _document(d)
+
+    def update_extraction(self, document_id: uuid.UUID, *,
+                          extraction_json: Optional[dict],
+                          status: str) -> dto.Document:
+        d = self._s.get(m.Document, document_id)
+        if d is None:
+            raise LookupError(f"document {document_id} not found")
+        d.extraction_json = extraction_json
+        d.status = status
+        self._s.flush()
+        return _document(d)

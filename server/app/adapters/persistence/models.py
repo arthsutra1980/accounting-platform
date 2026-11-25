@@ -1,0 +1,260 @@
+"""SQLAlchemy ORM models — the identity plane + the first tenant-data table.
+
+These are **adapter-layer** objects (ADR-0013, P3): the domain never imports
+them. They map the entities decided in ADR-0016/0017/0018:
+
+**Identity plane** (app-enforced, ADR-0018) — ``organizations``, ``companies``,
+``users``, ``roles``, ``memberships``, ``user_invitations``. A person is one
+global ``users`` row (one per Google ``sub``); an Organization owns 1..N
+Companies; a ``memberships`` row grants a (role) to a user over an org
+(``company_id IS NULL`` = org-scoped admin) or a specific company.
+
+**Tenant-data plane** (Postgres RLS, ADR-0018) — ``documents``. Every row carries
+``org_id`` + ``company_id``; RLS policies (added in the B1.5 migration) scope
+reads/writes to the session's active org + company.
+
+Money/quantity note (B1.3, ADR-0013): none of these tables hold monetary or
+quantity values, so there are no ``Numeric``/``Float`` columns here. When the
+accounting engine (Module 6) adds money columns they MUST be ``Numeric`` mapped
+to Python ``Decimal`` — never ``Float``.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from typing import Optional
+
+from sqlalchemy import (Boolean, Date, DateTime, ForeignKey, Index, String,
+                        Text, func, text)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .base import Base
+
+
+def _uuid_pk() -> Mapped[uuid.UUID]:
+    """A UUID primary key, defaulted both client-side (so a new object has an id
+    before flush) and server-side (``gen_random_uuid()``, built into PG13+)."""
+    return mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"))
+
+
+class TimestampMixin:
+    """created_at / updated_at, both DB-managed (UTC)."""
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        onupdate=func.now())
+
+
+# ---------------------------------------------------------------------------
+# Identity plane
+# ---------------------------------------------------------------------------
+class Organization(TimestampMixin, Base):
+    """A tenant root. Independent business = one company; CA firm = many."""
+
+    __tablename__ = "organizations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # business | ca_firm — for UX only (ADR-0017); does not fork any logic.
+    org_type: Mapped[str] = mapped_column(String(32), nullable=False,
+                                          server_default=text("'business'"))
+    pan: Mapped[Optional[str]] = mapped_column(String(10))       # firm PAN, optional
+    address: Mapped[Optional[str]] = mapped_column(Text)
+
+    companies: Mapped[list["Company"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan")
+    memberships: Mapped[list["Membership"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan")
+    invitations: Mapped[list["UserInvitation"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan")
+
+
+class Company(TimestampMixin, Base):
+    """A set of books under an org. Subsumes Phase-0's ``clients`` row.
+
+    The identity fields mirror the old ``CompanyConfig`` so the existing single
+    client ports in one-to-one (B1.8). ``fy_start`` is the company's financial
+    year start date (minimal onboarding field, ADR-0017).
+    """
+
+    __tablename__ = "companies"
+    __table_args__ = (
+        # One GSTIN per org (re-adding a company the org already has is a
+        # mistake, not a new company). Partial so half-entered rows (no GSTIN
+        # yet) don't collide — mirrors the Phase-0 clients.gstin index.
+        Index("uq_companies_org_gstin", "org_id", "gstin", unique=True,
+              postgresql_where=text("gstin <> ''")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    gstin: Mapped[str] = mapped_column(String(15), nullable=False,
+                                      server_default=text("''"))
+    state_code: Mapped[str] = mapped_column(String(2), nullable=False,
+                                            server_default=text("''"))
+    pan: Mapped[str] = mapped_column(String(10), nullable=False,
+                                    server_default=text("''"))
+    registration_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'Regular'"))
+    address: Mapped[str] = mapped_column(Text, nullable=False,
+                                        server_default=text("''"))
+    pincode: Mapped[str] = mapped_column(String(6), nullable=False,
+                                        server_default=text("''"))
+    stock_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true"))
+    fy_start: Mapped[Optional[date]] = mapped_column(Date)
+
+    organization: Mapped["Organization"] = relationship(back_populates="companies")
+    memberships: Mapped[list["Membership"]] = relationship(
+        back_populates="company", cascade="all, delete-orphan")
+    documents: Mapped[list["Document"]] = relationship(back_populates="company")
+
+
+class User(TimestampMixin, Base):
+    """A global person (ADR-0017). One row per Google ``sub``; a person may hold
+    memberships across many orgs.
+
+    ``google_sub`` is NULL for an ``invited`` user who has not yet signed in; it
+    is bound on first Google sign-in (matched to the invite email). ``email`` is
+    the verified Google email, stored lowercased and unique — invites match on it.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    google_sub: Mapped[Optional[str]] = mapped_column(String(255), unique=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
+    name: Mapped[Optional[str]] = mapped_column(String(255))
+    # invited | active | disabled
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                       server_default=text("'invited'"))
+
+    memberships: Mapped[list["Membership"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan")
+
+
+class Role(Base):
+    """Catalogue of RBAC roles (SRS §3). Permission *sets* are mapped in code
+    (``app.services.authz``); this table is the referential catalogue a
+    membership's ``role`` points at. ``scope`` records whether the role is held
+    at platform / org / company level."""
+
+    __tablename__ = "roles"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)  # platform|org|company
+    description: Mapped[Optional[str]] = mapped_column(Text)
+
+
+class Membership(TimestampMixin, Base):
+    """(user × org × company? × role) — the unit of access (ADR-0016/0017).
+
+    ``company_id IS NULL`` ⇒ an org-scoped role (Org/CA-Firm Admin over all
+    companies in the org). A set company ⇒ a per-company role. ``status`` is
+    ``invited`` until the user accepts, ``active`` once bound, ``revoked`` on
+    soft-deactivation (records retained; session killed — ADR-0017).
+    """
+
+    __tablename__ = "memberships"
+    __table_args__ = (
+        # At most one membership per (user, org, company?, role). NULLS NOT
+        # DISTINCT so two org-scoped rows (company_id IS NULL) with the same
+        # role also collide (PG15+ / PG18).
+        Index("uq_memberships_identity", "user_id", "org_id", "company_id",
+              "role", unique=True, postgresql_nulls_not_distinct=True),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    company_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"),
+        index=True)
+    role: Mapped[str] = mapped_column(
+        String(32), ForeignKey("roles.key"), nullable=False)
+    # invited | active | revoked
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                       server_default=text("'invited'"))
+
+    user: Mapped["User"] = relationship(back_populates="memberships")
+    organization: Mapped["Organization"] = relationship(back_populates="memberships")
+    company: Mapped[Optional["Company"]] = relationship(back_populates="memberships")
+
+
+class UserInvitation(TimestampMixin, Base):
+    """A pending worker invite (ADR-0017). The single-use token is never stored;
+    only its SHA-256 hash (``token_hash``). ``grants`` is the intended set of
+    (company_id, role) pairs the matching memberships were created for.
+    """
+
+    __tablename__ = "user_invitations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    # [{"company_id": "<uuid>|null", "role": "accountant"}, ...]
+    grants: Mapped[list] = mapped_column(JSONB, nullable=False,
+                                        server_default=text("'[]'::jsonb"))
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # pending | accepted | expired | revoked
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                       server_default=text("'pending'"))
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False)
+    invited_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+
+    organization: Mapped["Organization"] = relationship(back_populates="invitations")
+
+
+# ---------------------------------------------------------------------------
+# Tenant-data plane (RLS — policies added in the B1.5 migration)
+# ---------------------------------------------------------------------------
+class Document(TimestampMixin, Base):
+    """An uploaded document + its extraction result, scoped to one company.
+
+    The first tenant-data table (ADR-0018) and the seed for Module 3. ``org_id``
+    + ``company_id`` carry the tenant; RLS filters every query to the active
+    company. ``extraction_json`` holds the pipeline's result verbatim (the
+    pipeline itself is unchanged, P5). ``storage_ref`` is where the bytes live
+    when object storage lands (a future ADR); null in Phase-0.
+    """
+
+    __tablename__ = "documents"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    storage_ref: Mapped[Optional[str]] = mapped_column(String(1024))
+    # invoice | gstr2a | ...
+    kind: Mapped[str] = mapped_column(String(32), nullable=False,
+                                     server_default=text("'invoice'"))
+    extraction_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    # uploaded | extracted | failed
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                       server_default=text("'uploaded'"))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+
+    company: Mapped["Company"] = relationship(back_populates="documents")

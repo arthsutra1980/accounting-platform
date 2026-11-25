@@ -40,8 +40,13 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://ledgerflow:ledgerflow@localhost:5432/ledgerflow")
 
-    # Legacy SQLite path — used ONCE to port the seeded client (B1.8), then unused.
+    # Legacy SQLite path — retained only as documentation of the old default;
+    # no runtime path uses it after B1.8. Postgres is the system-of-record.
     ledgerflow_db: str = str(_DEFAULT_DB)
+
+    # On startup, port the legacy single client into a default org + company if
+    # none exists (B1.8). Tests disable this so an empty schema stays empty.
+    seed_default_org: bool = True
 
     # --- sessions: server-side in Redis (ADR-0015) -------------------------
     # Opaque session ids live in Redis; the cookie only carries a signed id.

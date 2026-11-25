@@ -30,12 +30,10 @@ COPY server/ server/
 # Path-based packaging — mirrors pyproject's pytest pythonpath and the Makefile
 # `dev` target, so imports resolve identically in the container.
 ENV PYTHONPATH=/app:/app/server:/app/services/ocr \
-    OCR_MODE=in_process \
-    LEDGERFLOW_DB=/data/ledgerflow.db
+    OCR_MODE=in_process
 
-# SQLite lives on a mounted volume (ADR-0007). Declaring it means a plain
-# `docker run` persists the client list, and platforms mount their volume here.
-VOLUME ["/data"]
+# Durable state lives in PostgreSQL (ADR-0013), reached via DATABASE_URL — not
+# on the container filesystem (P7). No volume to declare here.
 
 # $PORT is injected by Railway / Cloud Run; default 8000 for local runs.
 EXPOSE 8000

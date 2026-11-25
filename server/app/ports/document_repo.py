@@ -1,0 +1,32 @@
+"""Port: documents (the first tenant-data table — ADR-0018).
+
+Every method operates under the request's RLS context (set by
+``tenant_context``): reads and writes are already scoped to the active org +
+company by Postgres, so the adapter does not re-filter by tenant. ``org_id`` /
+``company_id`` are still passed on create so the row is written for the active
+tenant (and the RLS ``WITH CHECK`` is satisfied).
+"""
+from __future__ import annotations
+
+from typing import List, Optional, Protocol
+import uuid
+
+from .dto import Document
+
+
+class DocumentRepo(Protocol):
+    def get(self, document_id: uuid.UUID) -> Optional[Document]: ...
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[Document]:
+        """Documents for a company (RLS already scopes to the active company)."""
+        ...
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, filename: str,
+               kind: str = "invoice", status: str = "uploaded",
+               created_by: Optional[uuid.UUID] = None,
+               extraction_json: Optional[dict] = None,
+               storage_ref: Optional[str] = None) -> Document: ...
+
+    def update_extraction(self, document_id: uuid.UUID, *,
+                          extraction_json: Optional[dict],
+                          status: str) -> Document: ...

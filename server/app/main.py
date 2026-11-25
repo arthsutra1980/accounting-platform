@@ -16,23 +16,38 @@ is a change in ``deps.py`` alone.
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .api import clients, documents, exports
-from .deps import get_client_repo, get_settings
+from .adapters.persistence import repositories as repo
+from .adapters.persistence.bootstrap import ensure_seed_org_company
+from .api import documents, exports
+from .deps import get_session_factory, get_settings
+
+_log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Create/seed the client store and load the last-selected client.
+    """Port the legacy single client into a default org + company (B1.8).
 
-    On startup rather than at import time so the modules stay importable
-    (tests, tooling) without touching the filesystem — the v1 contract.
+    Schema evolution is Alembic's job (``alembic upgrade head`` runs before the
+    app in Docker / dev); this only seeds the default tenant on first run. It is
+    best-effort: if the database is unreachable the app still starts (health
+    checks, import-only tooling), and the seed is skipped when disabled for tests.
     """
-    get_client_repo().init()
+    if get_settings().seed_default_org:
+        try:
+            session = get_session_factory()()
+            with session.begin():
+                ensure_seed_org_company(
+                    session, repo.SqlOrgRepo(session), repo.SqlCompanyRepo(session))
+            session.close()
+        except Exception as exc:  # noqa: BLE001 - startup seed is best-effort
+            _log.warning("startup org/company seed skipped: %s", exc)
     yield
 
 
@@ -54,6 +69,5 @@ def health() -> dict:
     return {"status": "ok", "service": "server"}
 
 
-app.include_router(clients.router)
 app.include_router(documents.router)
 app.include_router(exports.router)

@@ -14,3 +14,6 @@
 [tool.pytest.ini_options]
 pythonpath = [".", "server", "services/ocr"]
 testpaths = ["server", "services/ocr", "shared", "tests"]
+# Async adapter tests (OAuth / session). Strict mode = explicit @pytest.mark.asyncio.
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"

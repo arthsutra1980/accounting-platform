@@ -1,15 +1,16 @@
 """Composition root — where concrete adapters are chosen and wired to ports.
 
-The rest of the server depends only on the *ports* (``ClientRepository``, and
-later ``InvoiceExtractor`` / ``LLMInvoiceReader``); this one module knows which
-adapter implements each, reads the infra config (``Settings``) that drives the
-choice, and hands the API layer ready-made singletons through FastAPI's
-``Depends``. Swapping SQLite for Postgres, or in-process OCR for an HTTP service,
-is a change here and nowhere else (P3, ADR-0003).
+The rest of the server depends only on the *ports* (the repository ports,
+``InvoiceExtractor``, and later ``SessionStore`` / ``IdentityProvider`` /
+``EmailSender``); this one module knows which adapter implements each, reads the
+infra config (``Settings``) that drives the choice, and hands the API layer its
+dependencies through FastAPI's ``Depends``. Swapping the OCR mode, email
+provider, or (one day) the database is a change here and nowhere else (P3).
 
-Phase-0 A5a wires persistence. The extractor/reader ports join in A5b, and the
-API starts consuming these providers in A6 (its lifespan calls
-``get_client_repo().init()``, the equivalent of v1's ``store.init()``).
+Persistence is PostgreSQL (ADR-0013): ``get_engine`` / ``get_session_factory``
+are process singletons; ``get_db`` opens one transaction per request and the
+``get_*_repo`` factories bind each repository adapter to that request's session.
+The SQLite ``ClientRepository`` is retired (B1.8), superseded by ``CompanyRepo``.
 """
 from __future__ import annotations
 
@@ -19,11 +20,18 @@ from typing import Iterator
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from fastapi import Depends
+
 from .adapters.extraction.in_process import InProcessExtractor
+from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
-from .adapters.persistence.sqlite_client_repo import SqliteClientRepo
-from .ports.client_repository import ClientRepository
+from .ports.company_repo import CompanyRepo
+from .ports.document_repo import DocumentRepo
+from .ports.invitation_repo import InvitationRepo
 from .ports.invoice_extractor import InvoiceExtractor
+from .ports.membership_repo import MembershipRepo
+from .ports.org_repo import OrgRepo
+from .ports.user_repo import UserRepo
 from .settings import Settings
 
 
@@ -70,12 +78,34 @@ def get_db() -> Iterator[Session]:
         session.close()
 
 
-@lru_cache
-def get_client_repo() -> ClientRepository:
-    """The client store. SQLite in Phase-0 (ADR-0007); one instance per process,
-    matching v1's single ``store`` module. The DB path comes from settings so the
-    adapter stays free of environment lookups."""
-    return SqliteClientRepo(db_path=get_settings().ledgerflow_db)
+# ---------------------------------------------------------------------------
+# Repository adapters (ADR-0013/0016). Each is bound to the request's DB session
+# (``get_db``), so a repo instance lives for one request/transaction — not a
+# process singleton like the old SQLite client store. The SQLite
+# ``ClientRepository`` is retired (B1.8); ``CompanyRepo`` supersedes it.
+# ---------------------------------------------------------------------------
+def get_user_repo(db=Depends(get_db)) -> UserRepo:
+    return repo.SqlUserRepo(db)
+
+
+def get_org_repo(db=Depends(get_db)) -> OrgRepo:
+    return repo.SqlOrgRepo(db)
+
+
+def get_company_repo(db=Depends(get_db)) -> CompanyRepo:
+    return repo.SqlCompanyRepo(db)
+
+
+def get_membership_repo(db=Depends(get_db)) -> MembershipRepo:
+    return repo.SqlMembershipRepo(db)
+
+
+def get_invitation_repo(db=Depends(get_db)) -> InvitationRepo:
+    return repo.SqlInvitationRepo(db)
+
+
+def get_document_repo(db=Depends(get_db)) -> DocumentRepo:
+    return repo.SqlDocumentRepo(db)
 
 
 @lru_cache
