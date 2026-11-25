@@ -17,7 +17,7 @@ describe("role model", () => {
       "business_owner",
       "finance_manager",
       "auditor",
-      "data_entry",
+      "data_entry_operator",
     ];
     for (const r of roles) expect(ROLE_LABELS[r]).toBeTruthy();
   });

@@ -16,7 +16,9 @@ export type Role =
   | "business_owner"
   | "finance_manager"
   | "auditor"
-  | "data_entry";
+  | "data_entry_operator";
+
+export type OrgType = "business" | "ca_firm";
 
 export type UserStatus = "active" | "invited" | "revoked";
 
@@ -96,7 +98,12 @@ export interface InviteInput {
   roles: InviteGrant[];
 }
 
-export type AcceptReason = "expired" | "used" | "revoked" | "mismatch";
+export type AcceptReason =
+  | "invalid"
+  | "expired"
+  | "used"
+  | "revoked"
+  | "mismatch";
 
 export interface AcceptResult {
   activated: boolean;
@@ -104,16 +111,20 @@ export interface AcceptResult {
   reason?: AcceptReason;
 }
 
-/** A persisted, company-scoped document row (GET /api/documents). */
+/**
+ * A persisted, company-scoped document row (GET /api/documents).
+ * The list endpoint is lean; party/invoice/total come from the full row
+ * (GET /api/documents/{id}) so they're optional here.
+ */
 export interface DocumentRow {
   id: string;
   filename: string;
   kind: string;
   status: string;
-  party_name: string;
-  invoice_number: string;
-  total: number;
   created_at: string;
+  party_name?: string;
+  invoice_number?: string;
+  total?: number;
 }
 
 /** Human labels for roles (UI). */
@@ -125,7 +136,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   business_owner: "Business Owner",
   finance_manager: "Finance Manager",
   auditor: "Auditor",
-  data_entry: "Data Entry Operator",
+  data_entry_operator: "Data Entry Operator",
 };
 
 /** Roles an admin can assign when inviting workers. */
@@ -135,7 +146,7 @@ export const ASSIGNABLE_ROLES: Role[] = [
   "business_owner",
   "finance_manager",
   "auditor",
-  "data_entry",
+  "data_entry_operator",
 ];
 
 /** Roles that may open admin-only screens (Users & access). */

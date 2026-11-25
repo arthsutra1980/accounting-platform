@@ -6,6 +6,7 @@ import { Building2, Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import * as auth from "@/lib/api/auth";
+import type { OrgType } from "@/lib/api/auth-types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +25,7 @@ export default function OnboardingPage() {
 
   const [step, setStep] = useState<Step>("org");
   const [orgName, setOrgName] = useState("");
+  const [orgType, setOrgType] = useState<OrgType>("business");
   const [orgId, setOrgId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,7 +48,7 @@ export default function OnboardingPage() {
     if (!orgName.trim()) return;
     setBusy(true);
     try {
-      const res = await auth.createOrg(orgName.trim());
+      const res = await auth.createOrg(orgName.trim(), orgType);
       setOrgId(res.org.id);
       setStep("company");
     } catch {
@@ -111,6 +113,39 @@ export default function OnboardingPage() {
                 <p className="mt-1 text-[13px] text-muted">
                   A CA firm manages many companies; a single business is one
                   company. You can add more companies later.
+                </p>
+              </div>
+              <div>
+                <span className="text-[12px] font-medium text-muted">
+                  Account type
+                </span>
+                <div className="mt-1.5 flex gap-1.5 rounded-[10px] border border-border bg-surface-2 p-1">
+                  {(
+                    [
+                      ["business", "A business"],
+                      ["ca_firm", "A CA firm"],
+                    ] as [OrgType, string][]
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setOrgType(val)}
+                      aria-pressed={orgType === val}
+                      className={cn(
+                        "flex-1 rounded-[7px] py-2 text-[13px] font-semibold transition-colors",
+                        orgType === val
+                          ? "bg-brand-subtle text-brand-subtle-fg"
+                          : "text-muted hover:text-fg"
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[12px] text-muted">
+                  {orgType === "ca_firm"
+                    ? "Manage many client companies under one firm."
+                    : "A single company you keep books for."}
                 </p>
               </div>
               <Field label="Organization name">

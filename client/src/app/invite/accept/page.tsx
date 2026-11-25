@@ -19,6 +19,10 @@ type View =
   | { kind: "error"; reason: AcceptReason };
 
 const REASON_COPY: Record<AcceptReason, { title: string; body: string }> = {
+  invalid: {
+    title: "This invite link isn't valid",
+    body: "The link may be mistyped or incomplete. Ask your administrator to send a fresh invitation.",
+  },
   expired: {
     title: "This invite has expired",
     body: "Invite links are valid for 7 days. Ask your administrator to send a new one.",

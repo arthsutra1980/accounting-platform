@@ -171,9 +171,9 @@ function SavedDocuments({ companyId }: { companyId: string | null }) {
             <thead>
               <tr className="border-b border-border text-left text-[12px] uppercase tracking-wide text-muted-2">
                 <th className="px-4 py-3 font-semibold">Document</th>
-                <th className="px-4 py-3 font-semibold">Party</th>
+                <th className="px-4 py-3 font-semibold">Kind</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
-                <th className="px-4 py-3 text-right font-semibold">Total</th>
+                <th className="px-4 py-3 text-right font-semibold">Added</th>
               </tr>
             </thead>
             <tbody>
@@ -181,14 +181,18 @@ function SavedDocuments({ companyId }: { companyId: string | null }) {
                 <tr key={d.id} className="border-b border-line-soft last:border-0">
                   <td className="px-4 py-3">
                     <div className="font-medium text-fg">{d.filename}</div>
-                    <div className="font-mono text-[12px] text-muted">
-                      {d.invoice_number}
-                    </div>
+                    {d.invoice_number && (
+                      <div className="font-mono text-[12px] text-muted">
+                        {d.invoice_number}
+                      </div>
+                    )}
                   </td>
-                  <td className="px-4 py-3">{d.party_name}</td>
+                  <td className="px-4 py-3 capitalize text-muted">{d.kind}</td>
                   <td className="px-4 py-3 capitalize text-muted">{d.status}</td>
-                  <td className="px-4 py-3 text-right tabular">
-                    ₹{d.total.toLocaleString("en-IN")}
+                  <td className="px-4 py-3 text-right tabular text-muted">
+                    {d.created_at
+                      ? new Date(d.created_at).toLocaleDateString("en-IN")
+                      : "—"}
                   </td>
                 </tr>
               ))}

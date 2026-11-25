@@ -2,21 +2,29 @@
  * Auth / onboarding / user-management API (ADR-0018 endpoint surface).
  *
  * Delegates to the dev mock when `authMockEnabled()` is true, otherwise hits the
- * real cookie-session backend. Either way the response shapes are identical
- * (see auth-types.ts + the shared session-notes contract).
+ * real cookie-session backend (all routes under `/api`, signed httpOnly session
+ * cookie). The backend wire shapes differ a little from the UI's internal model
+ * (flat `active_*_id` + separate `orgs`/`memberships`/`companies`, `grants` vs
+ * `roles`, `action` on user PATCH); the mappers below are the single place that
+ * reconciliation lives, so screens and the mock both speak one internal shape.
  */
 import { API_BASE, apiFetch } from "./client";
 import { authMock } from "./auth-mock";
 import type {
+  AcceptReason,
   AcceptResult,
   AuthMe,
+  CompanyRef,
   CreateCompanyInput,
   CreateOrgResult,
   DocumentRow,
   InviteInput,
   Invitation,
   Member,
+  OrgRef,
+  OrgType,
   Role,
+  SessionUser,
 } from "./auth-types";
 
 /**
@@ -30,82 +38,167 @@ export function authMockEnabled(): boolean {
   return process.env.NODE_ENV === "development";
 }
 
-const PATCH_HEADERS = { "Content-Type": "application/json" };
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+// ——— backend wire shapes (what /api returns) ————————————————————————
+interface WireMembership {
+  id: string;
+  org_id: string;
+  company_id: string | null;
+  role: Role;
+  status: SessionUser["status"];
+}
+interface WireMe {
+  user: SessionUser;
+  memberships: WireMembership[];
+  orgs: { id: string; name: string; org_type?: OrgType }[];
+  companies: { id: string; name: string; gstin?: string; state_code?: string }[];
+  active_org_id: string | null;
+  active_company_id: string | null;
+}
+
+/** Map the backend /auth/me payload into the UI's internal AuthMe model. */
+function mapMe(w: WireMe): AuthMe {
+  const orgScopedRole = (orgId: string): Role | null =>
+    w.memberships.find((m) => m.org_id === orgId && m.company_id === null)
+      ?.role ?? null;
+
+  const companyRole = (orgId: string, companyId: string): Role | null =>
+    w.memberships.find((m) => m.company_id === companyId)?.role ??
+    orgScopedRole(orgId);
+
+  const orgs: OrgRef[] = w.orgs.map((o) => {
+    // /me only returns the active org's companies; others fill in on switch.
+    const companies: CompanyRef[] =
+      o.id === w.active_org_id
+        ? w.companies.map((c) => ({
+            id: c.id,
+            name: c.name,
+            gstin: c.gstin,
+            state_code: c.state_code,
+            role: companyRole(o.id, c.id),
+          }))
+        : [];
+    return { id: o.id, name: o.name, role: orgScopedRole(o.id), companies };
+  });
+
+  return {
+    user: w.user,
+    active: { org_id: w.active_org_id, company_id: w.active_company_id },
+    orgs,
+  };
+}
 
 /** The browser-navigation URL to start Google sign-in. */
 export function loginUrl(returnTo?: string): string {
   if (authMockEnabled()) return "/login?mock=1";
-  const qs = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : "";
-  return `${API_BASE}/auth/login${qs}`;
+  void returnTo; // backend redirects to APP_BASE_URL after callback
+  return `${API_BASE}/api/auth/login`;
 }
 
 export function getMe(): Promise<AuthMe> {
-  return authMockEnabled() ? authMock.me() : apiFetch<AuthMe>("/auth/me");
+  return authMockEnabled()
+    ? authMock.me()
+    : apiFetch<WireMe>("/api/auth/me").then(mapMe);
 }
 
 export function logout(): Promise<void> {
   return authMockEnabled()
     ? authMock.logout()
-    : apiFetch<void>("/auth/logout", { method: "POST" });
+    : apiFetch<void>("/api/auth/logout", { method: "POST" });
 }
 
 export function setActiveOrg(orgId: string): Promise<AuthMe> {
-  return authMockEnabled()
-    ? authMock.setActiveOrg(orgId)
-    : apiFetch<AuthMe>("/session/active-org", {
-        method: "POST",
-        headers: PATCH_HEADERS,
-        body: JSON.stringify({ org_id: orgId }),
-      });
+  if (authMockEnabled()) return authMock.setActiveOrg(orgId);
+  return apiFetch<unknown>("/api/session/active-org", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ org_id: orgId }),
+  }).then(getMe); // refetch /me for the new org's companies + roles
 }
 
 export function setActiveCompany(companyId: string): Promise<AuthMe> {
-  return authMockEnabled()
-    ? authMock.setActiveCompany(companyId)
-    : apiFetch<AuthMe>("/session/active-company", {
-        method: "POST",
-        headers: PATCH_HEADERS,
-        body: JSON.stringify({ company_id: companyId }),
-      });
+  if (authMockEnabled()) return authMock.setActiveCompany(companyId);
+  return apiFetch<unknown>("/api/session/active-company", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ company_id: companyId }),
+  }).then(getMe);
 }
 
-export function createOrg(name: string): Promise<CreateOrgResult> {
-  return authMockEnabled()
-    ? authMock.createOrg(name)
-    : apiFetch<CreateOrgResult>("/orgs", {
-        method: "POST",
-        headers: PATCH_HEADERS,
-        body: JSON.stringify({ name }),
-      });
+export function createOrg(
+  name: string,
+  orgType: OrgType = "business"
+): Promise<CreateOrgResult> {
+  if (authMockEnabled()) return authMock.createOrg(name);
+  return apiFetch<{ org: { id: string; name: string }; active_org_id: string }>(
+    "/api/orgs",
+    {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ name, org_type: orgType }),
+    }
+  ).then((r) => ({
+    org: r.org,
+    active: { org_id: r.active_org_id, company_id: null },
+  }));
 }
 
 export function createCompany(
   orgId: string,
   input: CreateCompanyInput
 ): Promise<AuthMe> {
-  return authMockEnabled()
-    ? authMock.createCompany(orgId, input)
-    : apiFetch<AuthMe>(`/orgs/${orgId}/companies`, {
-        method: "POST",
-        headers: PATCH_HEADERS,
-        body: JSON.stringify(input),
-      });
+  if (authMockEnabled()) return authMock.createCompany(orgId, input);
+  // returns {company, active_company_id}; refetch /me for the full model
+  return apiFetch<unknown>(`/api/orgs/${orgId}/companies`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  }).then(getMe);
 }
 
 export function listMembers(orgId: string): Promise<Member[]> {
   if (authMockEnabled()) return authMock.listMembers(orgId);
-  return apiFetch<{ members: Member[] }>(`/orgs/${orgId}/users`).then(
-    (r) => r.members
+  return apiFetch<{ users: WireUserRow[] }>(`/api/orgs/${orgId}/users`).then(
+    (r) => r.users.map(mapMember)
   );
 }
 
+interface WireUserRow extends WireMembership {
+  user_id?: string;
+  user: { id: string; email: string; name: string } | null;
+}
+function mapMember(row: WireUserRow): Member {
+  return {
+    membership_id: row.id,
+    user: row.user ?? { id: row.user_id ?? "", email: "", name: "(unknown)" },
+    company_id: row.company_id,
+    company_name: null, // resolved from the org's companies in the UI
+    role: row.role,
+    status: row.status,
+  };
+}
+
+interface WireInvitation {
+  id: string;
+  email: string;
+  status: Invitation["status"];
+  expires_at: string;
+}
+const mapInvitation = (w: WireInvitation): Invitation => ({
+  id: w.id,
+  email: w.email,
+  status: w.status,
+  expires_at: w.expires_at,
+});
+
 export function invite(orgId: string, input: InviteInput): Promise<Invitation> {
   if (authMockEnabled()) return authMock.invite(orgId, input);
-  return apiFetch<{ invitation: Invitation }>(`/orgs/${orgId}/invitations`, {
+  return apiFetch<WireInvitation>(`/api/orgs/${orgId}/invitations`, {
     method: "POST",
-    headers: PATCH_HEADERS,
-    body: JSON.stringify(input),
-  }).then((r) => r.invitation);
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ email: input.email, grants: input.roles }),
+  }).then(mapInvitation);
 }
 
 export function resendInvite(
@@ -113,10 +206,10 @@ export function resendInvite(
   invId: string
 ): Promise<Invitation> {
   if (authMockEnabled()) return authMock.resendInvite(invId);
-  return apiFetch<{ invitation: Invitation }>(
-    `/orgs/${orgId}/invitations/${invId}/resend`,
+  return apiFetch<WireInvitation>(
+    `/api/orgs/${orgId}/invitations/${invId}/resend`,
     { method: "POST" }
-  ).then((r) => r.invitation);
+  ).then(mapInvitation);
 }
 
 export function patchMember(
@@ -125,21 +218,58 @@ export function patchMember(
   patch: { role?: Role; company_id?: string; status?: "revoked" }
 ): Promise<Member> {
   if (authMockEnabled()) return authMock.patchMember(orgId, membershipId, patch);
-  return apiFetch<{ member: Member }>(`/orgs/${orgId}/users`, {
+  const body =
+    patch.status === "revoked"
+      ? { membership_id: membershipId, action: "revoke" }
+      : {
+          membership_id: membershipId,
+          action: "reassign",
+          role: patch.role,
+          company_id: patch.company_id,
+        };
+  return apiFetch<{ membership: WireUserRow }>(`/api/orgs/${orgId}/users`, {
     method: "PATCH",
-    headers: PATCH_HEADERS,
-    body: JSON.stringify({ membership_id: membershipId, ...patch }),
-  }).then((r) => r.member);
+    headers: JSON_HEADERS,
+    body: JSON.stringify(body),
+  }).then((r) => mapMember(r.membership));
 }
 
-export function acceptInvite(token: string): Promise<AcceptResult> {
-  return authMockEnabled()
-    ? authMock.acceptInvite(token)
-    : apiFetch<AcceptResult>("/invitations/accept", {
-        method: "POST",
-        headers: PATCH_HEADERS,
-        body: JSON.stringify({ token }),
-      });
+const ACCEPT_REASONS: AcceptReason[] = [
+  "invalid",
+  "expired",
+  "used",
+  "revoked",
+  "mismatch",
+];
+
+export async function acceptInvite(token: string): Promise<AcceptResult> {
+  if (authMockEnabled()) return authMock.acceptInvite(token);
+  // Raw fetch: acceptance carries a machine-readable `detail.code` on error
+  // (invalid/used/revoked/expired/mismatch) that the sanitized apiFetch drops.
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/invitations/accept`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      credentials: "include",
+      body: JSON.stringify({ token }),
+    });
+  } catch {
+    return { activated: false, reason: "invalid" };
+  }
+  const body = await res.json().catch(() => ({}));
+  if (res.ok) {
+    return {
+      activated: !!body.ok,
+      active: { org_id: body.org_id ?? null, company_id: null },
+    };
+  }
+  const code: unknown = body?.detail?.code;
+  const reason =
+    typeof code === "string" && ACCEPT_REASONS.includes(code as AcceptReason)
+      ? (code as AcceptReason)
+      : "invalid";
+  return { activated: false, reason };
 }
 
 export function listDocuments(): Promise<DocumentRow[]> {
