@@ -56,6 +56,16 @@ def tenant_context(db=Depends(get_db),
     return session
 
 
+def assert_org_permission(*, memberships, session: SessionData, org_id,
+                          permission: str, active_company_id=None) -> None:
+    """Enforce ``permission`` for the caller in a specific (path) org, regardless
+    of the session's active org — used by org-management routes that address an
+    org by id. Raises 403 if the caller lacks it."""
+    mems = memberships.list_for_user_in_org(session.user_id, org_id)
+    if permission not in permissions_for(mems, active_company_id):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+
+
 def require_permission(permission: str):
     """Authz dependency factory: the caller must hold ``permission`` in the
     active company (or via an org-scoped admin membership), else 403.

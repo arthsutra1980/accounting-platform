@@ -74,6 +74,16 @@ def set_tenant(db):
     return _set
 
 
+class _RecordingEmailSender:
+    """Captures sent emails so tests can read the invite link/token."""
+
+    def __init__(self):
+        self.sent = []
+
+    def send(self, *, to, subject, text, html=None):
+        self.sent.append({"to": to, "subject": subject, "text": text})
+
+
 class FakeIdentityProvider:
     """Stand-in IdentityProvider for integration tests: deterministic state +
     verifier, and a settable identity returned from ``exchange_code``."""
@@ -133,14 +143,18 @@ def client(engine, monkeypatch):
     store = RedisSessionStore(
         fakeredis.FakeStrictRedis(decode_responses=True), ttl_seconds=3600)
     idp = FakeIdentityProvider()
+    emails = _RecordingEmailSender()
 
     main.app.dependency_overrides[deps.get_db] = _override_db
     main.app.dependency_overrides[deps.get_session_store] = lambda: store
     main.app.dependency_overrides[deps.get_identity_provider] = lambda: idp
+    main.app.dependency_overrides[deps.get_email_sender] = lambda: emails
 
     with TestClient(main.app, follow_redirects=False) as c:
         c.idp = idp
         c.store = store
+        c.emails = emails.sent
+        c.app = main.app          # for building extra clients (multi-user tests)
         yield c
 
     main.app.dependency_overrides.clear()
