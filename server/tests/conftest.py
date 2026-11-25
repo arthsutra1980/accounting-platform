@@ -74,6 +74,22 @@ def set_tenant(db):
     return _set
 
 
+class _FakeExtractor:
+    """Returns a fixed pre-classify purchase reading per file, so /extract can be
+    exercised without the OCR/LLM stack. classify runs over it under the active
+    company."""
+
+    def extract(self, file_bytes, filename):
+        from shared.models import Invoice, LineItem
+        return [Invoice(
+            source_file=filename, direction="purchase",
+            party_gstin="07AAAAA0000A1Z5", party_name="Some Seller",
+            invoice_number="INV-1", invoice_date="2026-04-10",
+            items=[LineItem(description="Widget", quantity=1, unit="Nos",
+                            rate=100.0, amount=100.0, gst_rate=18.0)],
+            taxable_total=100.0)]
+
+
 class _RecordingEmailSender:
     """Captures sent emails so tests can read the invite link/token."""
 
@@ -149,6 +165,7 @@ def client(engine, monkeypatch):
     main.app.dependency_overrides[deps.get_session_store] = lambda: store
     main.app.dependency_overrides[deps.get_identity_provider] = lambda: idp
     main.app.dependency_overrides[deps.get_email_sender] = lambda: emails
+    main.app.dependency_overrides[deps.get_extractor] = lambda: _FakeExtractor()
 
     with TestClient(main.app, follow_redirects=False) as c:
         c.idp = idp

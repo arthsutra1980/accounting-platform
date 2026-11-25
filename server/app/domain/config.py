@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import calendar
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, asdict
 from datetime import date
-from typing import Dict
+from typing import Dict, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -116,8 +118,62 @@ class CompanyConfig:
         return d
 
 
-# A single mutable instance the app uses; the /config endpoint can replace it.
-COMPANY = CompanyConfig()
+# ---------------------------------------------------------------------------
+# Active company — request-scoped (ADR-0016/0017, B4.3)
+# ---------------------------------------------------------------------------
+# A CA office posts for many companies and several requests run at once, so the
+# "active company" can no longer be a process-global mutated in place (that was
+# the Phase-0 single-client model, now retired). It is held in a ``ContextVar``
+# so each request/task has its own, and ``COMPANY`` is a proxy that reads it.
+#
+# The migrated domain code (``classify``, masters, exporters) still writes
+# ``from .config import COMPANY`` and reads ``COMPANY.state_code`` etc.
+# unchanged (P5) — the proxy just routes each read to the current request's
+# company, falling back to the env seed outside a request (CLI/tests).
+_ENV_SEED = CompanyConfig()
+_active_company: ContextVar[Optional[CompanyConfig]] = ContextVar(
+    "active_company", default=None)
+
+
+class _ActiveCompanyProxy:
+    """Attribute reads delegate to the request-scoped active ``CompanyConfig``
+    (or the env seed when none is set). Read-only — the active company is set
+    per request, never mutated field-by-field."""
+
+    def _current(self) -> CompanyConfig:
+        return _active_company.get() or _ENV_SEED
+
+    def __getattr__(self, name: str):
+        return getattr(self._current(), name)
+
+
+COMPANY = _ActiveCompanyProxy()
+
+
+def company_config_from_fields(*, name: str = "", gstin: str = "",
+                               state_code: str = "", pan: str = "",
+                               registration_type: str = "Regular",
+                               address: str = "", pincode: str = "",
+                               stock_enabled: bool = True) -> CompanyConfig:
+    """Build a ``CompanyConfig`` from stored company fields (a ``CompanyRepo``
+    row) so a request can post into that company's books."""
+    return CompanyConfig(
+        name=name or "", gstin=gstin or "", state_code=state_code or "",
+        pan=pan or "", registration_type=registration_type or "Regular",
+        address=address or "", pincode=pincode or "",
+        stock_enabled=bool(stock_enabled))
+
+
+@contextmanager
+def use_company(cfg: CompanyConfig):
+    """Make ``cfg`` the active company for the duration of the block, then
+    restore. The request handler wraps the invoice/export work in this so
+    ``classify`` and the exporters post into the active company's books."""
+    token = _active_company.set(cfg)
+    try:
+        yield
+    finally:
+        _active_company.reset(token)
 
 
 # ---------------------------------------------------------------------------
