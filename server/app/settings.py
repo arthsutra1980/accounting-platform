@@ -84,7 +84,7 @@ class Settings(BaseSettings):
     email_from: str = "Ledgerline <onboarding@resend.dev>"
 
     # Public base URL of the frontend, used to build invite-accept links
-    # (e.g. {APP_BASE_URL}/invitations/accept?token=...).
+    # (e.g. {APP_BASE_URL}/invite/accept?token=...).
     app_base_url: str = "http://localhost:3000"
 
     # --- API surface --------------------------------------------------------

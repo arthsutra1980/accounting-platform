@@ -33,7 +33,9 @@ Session = Annotated[SessionData, Depends(get_current_session)]
 
 
 def _invite_link(settings, token: str) -> str:
-    return f"{settings.app_base_url}/invitations/accept?token={token}"
+    # Links to the FRONTEND accept page (Next.js route /invite/accept), not the
+    # backend API. The page then POSTs the token to /api/v1/invitations/accept.
+    return f"{settings.app_base_url}/invite/accept?token={token}"
 
 
 def _display_name(user) -> str:

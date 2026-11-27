@@ -25,7 +25,7 @@ def test_invite_email_contains_all_fields():
     subject, text, html = invite_email(
         inviter_name="Asha Rao", org_name="Mehra & Co", role_label="an Accountant",
         company_label="Sunrise Electronics",
-        accept_url="http://localhost:3000/invitations/accept?token=abc123",
+        accept_url="http://localhost:3000/invite/accept?token=abc123",
         expires_on="03 Dec 2026")
     for blob in (text, html):
         assert "Asha Rao" in blob
@@ -52,7 +52,7 @@ def test_invite_route_sends_html_and_text(client):
     sent = client.emails[-1]
     assert sent["html"] and "Accept invitation" in sent["html"]
     assert "Sunrise" in sent["html"] and "Asha Rao" in sent["html"]
-    assert "invitations/accept?token=" in sent["html"]
+    assert "invite/accept?token=" in sent["html"]
     assert sent["text"] and "Sunrise" in sent["text"]
 
 
