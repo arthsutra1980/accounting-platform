@@ -31,7 +31,7 @@ from .schemas import InvoiceBatch
 from .security import (active_company_cfg, get_current_session,
                        require_permission, tenant_context)
 
-router = APIRouter(prefix="/api", tags=["documents"])
+router = APIRouter(prefix="/api/v1", tags=["documents"])
 
 Extractor = Annotated[InvoiceExtractor, Depends(get_extractor)]
 Company = Annotated[CompanyConfig, Depends(active_company_cfg)]

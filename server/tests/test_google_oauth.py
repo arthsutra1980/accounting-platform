@@ -26,7 +26,7 @@ def _provider(handler) -> GoogleOAuthProvider:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     return GoogleOAuthProvider(
         client_id="cid", client_secret="secret",
-        redirect_uri="http://localhost:8000/api/auth/callback",
+        redirect_uri="http://localhost:8000/api/v1/auth/callback",
         http_client=client)
 
 

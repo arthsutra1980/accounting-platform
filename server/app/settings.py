@@ -73,8 +73,9 @@ class Settings(BaseSettings):
     # --- Google OAuth 2.0 (ADR-0015) ---------------------------------------
     google_client_id: str = ""
     google_client_secret: str = ""
-    # Backend callback Google redirects to after consent (must be registered).
-    oauth_redirect_uri: str = "http://localhost:8000/api/auth/callback"
+    # Backend callback Google redirects to after consent (must be registered in
+    # the Google console — versioned under /api/v1, ADR-0019).
+    oauth_redirect_uri: str = "http://localhost:8000/api/v1/auth/callback"
 
     # --- transactional email (ADR-0018) ------------------------------------
     # "log" (dev/test) prints the invite and sends nothing; "resend" (prod)

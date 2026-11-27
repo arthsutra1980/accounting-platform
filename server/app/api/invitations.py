@@ -18,7 +18,7 @@ from app.services.invitations import (InvitationError,
 from .schemas import AcceptInviteIn
 from .security import get_current_session, get_current_user
 
-router = APIRouter(prefix="/api", tags=["invitations"])
+router = APIRouter(prefix="/api/v1", tags=["invitations"])
 
 # InvitationError.code → HTTP status
 _STATUS = {

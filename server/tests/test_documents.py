@@ -13,22 +13,22 @@ GSTIN_B = "29BBBBB0000B1Z5"   # Karnataka (29)
 def _signin(client, sub, email):
     client.idp.identity = ExternalIdentity(google_sub=sub, email=email,
                                            name="U", email_verified=True)
-    client.get("/api/auth/login")
-    client.get("/api/auth/callback", params={"code": "c", "state": "test-state"})
+    client.get("/api/v1/auth/login")
+    client.get("/api/v1/auth/callback", params={"code": "c", "state": "test-state"})
 
 
 def _org_two_companies(client):
     _signin(client, "admin", "admin@x.com")
-    org_id = client.post("/api/orgs", json={"name": "Firm"}).json()["org"]["id"]
-    a = client.post(f"/api/orgs/{org_id}/companies",
+    org_id = client.post("/api/v1/orgs", json={"name": "Firm"}).json()["org"]["id"]
+    a = client.post(f"/api/v1/orgs/{org_id}/companies",
                     json={"name": "Co A", "gstin": GSTIN_A}).json()["company"]["id"]
-    b = client.post(f"/api/orgs/{org_id}/companies",
+    b = client.post(f"/api/v1/orgs/{org_id}/companies",
                     json={"name": "Co B", "gstin": GSTIN_B}).json()["company"]["id"]
     return org_id, a, b
 
 
 def _upload(client):
-    return client.post("/api/extract",
+    return client.post("/api/v1/extract",
                        files={"files": ("inv.pdf", b"%PDF-1.4 fake", "application/pdf")})
 
 
@@ -36,11 +36,11 @@ def _upload(client):
 def test_extract_persists_one_company_scoped_document(client):
     org_id, a, b = _org_two_companies(client)
     # active company is B (last created); switch to A
-    client.post("/api/session/active-company", json={"company_id": a})
+    client.post("/api/v1/session/active-company", json={"company_id": a})
     r = _upload(client)
     assert r.status_code == 200 and len(r.json()) == 1
 
-    docs = client.get("/api/documents").json()["documents"]
+    docs = client.get("/api/v1/documents").json()["documents"]
     assert len(docs) == 1
     assert docs[0]["filename"] == "inv.pdf" and docs[0]["status"] == "extracted"
 
@@ -48,22 +48,22 @@ def test_extract_persists_one_company_scoped_document(client):
 # --- B4.2 RLS cross-company isolation ---------------------------------------
 def test_documents_are_isolated_by_company(client):
     org_id, a, b = _org_two_companies(client)
-    client.post("/api/session/active-company", json={"company_id": a})
+    client.post("/api/v1/session/active-company", json={"company_id": a})
     _upload(client)
-    doc_id = client.get("/api/documents").json()["documents"][0]["id"]
+    doc_id = client.get("/api/v1/documents").json()["documents"][0]["id"]
 
     # switch to company B: A's document is invisible (RLS)
-    client.post("/api/session/active-company", json={"company_id": b})
-    assert client.get("/api/documents").json()["documents"] == []
-    assert client.get(f"/api/documents/{doc_id}").status_code == 404
+    client.post("/api/v1/session/active-company", json={"company_id": b})
+    assert client.get("/api/v1/documents").json()["documents"] == []
+    assert client.get(f"/api/v1/documents/{doc_id}").status_code == 404
 
 
 # --- B4.3 active company drives classification ------------------------------
 def test_active_company_drives_classification(client):
     org_id, a, b = _org_two_companies(client)
-    client.post("/api/session/active-company", json={"company_id": a})
+    client.post("/api/v1/session/active-company", json={"company_id": a})
     inv_a = _upload(client).json()[0]
-    client.post("/api/session/active-company", json={"company_id": b})
+    client.post("/api/v1/session/active-company", json={"company_id": b})
     inv_b = _upload(client).json()[0]
     # a purchase's place of supply is the *buyer* company's state — proves the
     # request read the active company, not a process-global.
@@ -74,7 +74,7 @@ def test_active_company_drives_classification(client):
 # --- guards -----------------------------------------------------------------
 def test_extract_requires_active_company(client):
     _signin(client, "admin", "admin@x.com")
-    client.post("/api/orgs", json={"name": "Firm"})   # org but no company yet
+    client.post("/api/v1/orgs", json={"name": "Firm"})   # org but no company yet
     assert _upload(client).status_code == 400
 
 

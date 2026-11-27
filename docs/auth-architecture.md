@@ -97,16 +97,16 @@ The composition root (`app/deps.py`) wires adapters by env (P1/P2). The domain s
 
 | Method & path | Auth | Notes |
 |---|---|---|
-| `GET /api/auth/login` | — | redirect to Google; signed state/PKCE cookie |
-| `GET /api/auth/callback` | — | exchange → upsert user → accept invites → session + cookie |
-| `POST /api/auth/logout` | session | destroy session + clear cookie |
-| `GET /api/auth/me` | session | user + memberships + orgs + active context |
-| `POST /api/orgs` | user | create org (+ creator org-admin) |
-| `POST /api/orgs/{id}/companies` | `org:manage` | create company |
-| `POST/GET /api/orgs/{id}/invitations` · `.../{id}/resend` | `users:manage` | invite + resend |
-| `POST /api/invitations/accept` | user | accept by token |
-| `GET/PATCH /api/orgs/{id}/users` | `users:manage` | list / reassign / revoke |
-| `POST /api/session/active-org` · `active-company` | session | switch active context |
-| `POST /api/extract` · `/api/import/gstr2a` | `documents:write` | tenant-scoped; persists `documents` |
-| `GET /api/documents` · `/api/documents/{id}` | `documents:read` | RLS-scoped history |
-| `POST /api/export/*` · `/api/recompute` | `documents:*` | scoped to active company |
+| `GET /api/v1/auth/login` | — | redirect to Google; signed state/PKCE cookie |
+| `GET /api/v1/auth/callback` | — | exchange → upsert user → accept invites → session + cookie |
+| `POST /api/v1/auth/logout` | session | destroy session + clear cookie |
+| `GET /api/v1/auth/me` | session | user + memberships + orgs + active context |
+| `POST /api/v1/orgs` | user | create org (+ creator org-admin) |
+| `POST /api/v1/orgs/{id}/companies` | `org:manage` | create company |
+| `POST/GET /api/v1/orgs/{id}/invitations` · `.../{id}/resend` | `users:manage` | invite + resend |
+| `POST /api/v1/invitations/accept` | user | accept by token |
+| `GET/PATCH /api/v1/orgs/{id}/users` | `users:manage` | list / reassign / revoke |
+| `POST /api/v1/session/active-org` · `active-company` | session | switch active context |
+| `POST /api/v1/extract` · `/api/v1/import/gstr2a` | `documents:write` | tenant-scoped; persists `documents` |
+| `GET /api/v1/documents` · `/api/v1/documents/{id}` | `documents:read` | RLS-scoped history |
+| `POST /api/v1/export/*` · `/api/v1/recompute` | `documents:*` | scoped to active company |

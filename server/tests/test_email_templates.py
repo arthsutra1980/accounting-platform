@@ -40,13 +40,13 @@ def test_invite_route_sends_html_and_text(client):
     from app.ports.identity_provider import ExternalIdentity
     client.idp.identity = ExternalIdentity(google_sub="admin", email="asha@x.com",
                                            name="Asha Rao", email_verified=True)
-    client.get("/api/auth/login")
-    client.get("/api/auth/callback", params={"code": "c", "state": "test-state"})
-    org_id = client.post("/api/orgs", json={"name": "Mehra & Co"}).json()["org"]["id"]
-    company_id = client.post(f"/api/orgs/{org_id}/companies",
+    client.get("/api/v1/auth/login")
+    client.get("/api/v1/auth/callback", params={"code": "c", "state": "test-state"})
+    org_id = client.post("/api/v1/orgs", json={"name": "Mehra & Co"}).json()["org"]["id"]
+    company_id = client.post(f"/api/v1/orgs/{org_id}/companies",
                              json={"name": "Sunrise", "gstin": "27AAAAA0000A1Z5"}
                              ).json()["company"]["id"]
-    client.post(f"/api/orgs/{org_id}/invitations",
+    client.post(f"/api/v1/orgs/{org_id}/invitations",
                 json={"email": "worker@x.com",
                       "grants": [{"company_id": company_id, "role": "accountant"}]})
     sent = client.emails[-1]

@@ -27,7 +27,7 @@ from .security import assert_org_permission, get_current_session, get_current_us
 from .serializers import (company_dict, invitation_dict, membership_dict,
                           org_dict, user_dict)
 
-router = APIRouter(prefix="/api", tags=["orgs"])
+router = APIRouter(prefix="/api/v1", tags=["orgs"])
 
 Session = Annotated[SessionData, Depends(get_current_session)]
 

@@ -14,7 +14,7 @@ from app.deps import (get_company_repo, get_membership_repo, get_session_store)
 from .schemas import SetActiveCompanyIn, SetActiveOrgIn
 from .security import get_current_session
 
-router = APIRouter(prefix="/api/session", tags=["session"])
+router = APIRouter(prefix="/api/v1/session", tags=["session"])
 
 
 def _active_memberships(memberships, user_id, org_id):

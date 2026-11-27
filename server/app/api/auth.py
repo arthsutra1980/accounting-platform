@@ -27,7 +27,7 @@ from app.services.invitations import accept_invitations_for_user
 
 from .security import get_current_session
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
 def _user_dict(u) -> dict:

@@ -22,7 +22,7 @@ from app.services.extraction import recompute
 from .schemas import InvoiceBatch
 from .security import active_company_cfg, require_permission, tenant_context
 
-router = APIRouter(prefix="/api/export", tags=["exports"])
+router = APIRouter(prefix="/api/v1/export", tags=["exports"])
 
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 

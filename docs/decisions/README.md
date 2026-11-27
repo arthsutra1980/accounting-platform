@@ -28,6 +28,7 @@ New ADR: copy [template.md](template.md), take the next number, fill it in, add 
 | [0016](0016-tenancy-rbac.md) | Org→Companies tenancy + per-company role memberships | phase-1 | Accepted | — |
 | [0017](0017-user-onboarding.md) | User onboarding flows + global identity | phase-1 | Accepted | — |
 | [0018](0018-auth-integration.md) | Auth integration: two planes, email adapters, document persistence | phase-1 | Accepted | — |
+| [0019](0019-api-versioning.md) | Adopt `/api/v1` API versioning | phase-1 | Accepted | — |
 
 ## Status values
 - **Proposed** — under discussion.
