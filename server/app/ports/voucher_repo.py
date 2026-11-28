@@ -102,3 +102,25 @@ class VoucherRepo(Protocol):
         posting transaction. Only called after ``mark_posted`` claimed the
         voucher."""
         ...
+
+    def mark_cancelled(self, voucher_id: uuid.UUID, *,
+                       cancelled_by_voucher_id: uuid.UUID) -> int:
+        """The guarded ``posted → cancelled`` transition (ADR-0025 #5, C3.3):
+        ``UPDATE vouchers SET status='cancelled', cancelled_by_voucher_id=?
+        WHERE id=? AND status='posted'``. Returns the affected row count — **1**
+        if this call cancelled the voucher, **0** if it was not ``posted`` (so a
+        draft / already-cancelled / reversed voucher is never cancelled). The
+        number is retained (never cleared) — flagged cancelled, not reused."""
+        ...
+
+    def set_reverses_link(self, voucher_id: uuid.UUID,
+                          reverses_voucher_id: uuid.UUID) -> None:
+        """On a reversal voucher: record which posted voucher it reverses
+        (ADR-0025 #5, C3.4)."""
+        ...
+
+    def set_reversal_link(self, voucher_id: uuid.UUID,
+                          reversal_voucher_id: uuid.UUID) -> None:
+        """On the original (which stays ``posted``): point at its reversal
+        voucher (ADR-0025 #5, C3.4)."""
+        ...

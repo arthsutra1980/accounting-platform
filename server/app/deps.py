@@ -33,6 +33,7 @@ from .ports.account_group_repo import AccountGroupRepo
 from .ports.company_repo import CompanyRepo
 from .ports.document_repo import DocumentRepo
 from .ports.email_sender import EmailSender
+from .ports.financial_period_repo import FinancialPeriodRepo
 from .ports.financial_year_repo import FinancialYearRepo
 from .ports.identity_provider import IdentityProvider
 from .ports.invitation_repo import InvitationRepo
@@ -127,6 +128,12 @@ def get_document_repo(db=Depends(get_db)) -> DocumentRepo:
 # binds to the request's RLS-scoped session like the document repo.
 def get_financial_year_repo(db=Depends(get_db)) -> FinancialYearRepo:
     return repo.SqlFinancialYearRepo(db)
+
+
+# Monthly financial periods (Module 6, Phase C3). Tenant-data — same
+# request-scoped RLS session. Posting resolves/locks periods through this.
+def get_financial_period_repo(db=Depends(get_db)) -> FinancialPeriodRepo:
+    return repo.SqlFinancialPeriodRepo(db)
 
 
 def get_account_group_repo(db=Depends(get_db)) -> AccountGroupRepo:

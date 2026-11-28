@@ -22,6 +22,21 @@ _ZERO = Decimal("0.00")
 
 
 @dataclass(frozen=True)
+class LedgerBalance:
+    """A ledger's aggregated posted balance over a scope (Decimal). ``net`` is
+    ``debit - credit`` (> 0 = net debit). Used by FY close to carry balance-sheet
+    closing balances forward (C3.5); the full trial balance is C4."""
+
+    ledger_id: uuid.UUID
+    debit_total: Decimal
+    credit_total: Decimal
+
+    @property
+    def net(self) -> Decimal:
+        return self.debit_total - self.credit_total
+
+
+@dataclass(frozen=True)
 class LedgerEntryInput:
     """One posted journal line to append (already Decimal-quantized). ``line_no``
     mirrors the source draft line; ``period_id`` is NULL until C3 wires periods."""
@@ -55,4 +70,9 @@ class LedgerEntryRepo(Protocol):
 
     def list_for_company(self, company_id: uuid.UUID) -> List[LedgerEntry]:
         """Every posted journal line for a company (verification / tests)."""
+        ...
+
+    def ledger_balances(self, fy_id: uuid.UUID) -> List["LedgerBalance"]:
+        """Per-ledger ``SUM(debit)`` / ``SUM(credit)`` over a financial year's
+        posted journal (Decimal). Feeds FY-close carry-forward (C3.5)."""
         ...

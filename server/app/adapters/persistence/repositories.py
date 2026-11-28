@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Dict, List, Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -23,7 +24,7 @@ from app.domain.clients import fill_state_code
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
-from app.ports.ledger_entry_repo import LedgerEntryInput
+from app.ports.ledger_entry_repo import LedgerBalance, LedgerEntryInput
 from app.ports.ledger_repo import DuplicateLedgerName
 from app.ports.party_repo import DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
@@ -109,6 +110,13 @@ def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:
     return dto.FinancialYear(id=f.id, org_id=f.org_id, company_id=f.company_id,
                              start_date=f.start_date, end_date=f.end_date,
                              label=f.label, status=f.status)
+
+
+def _financial_period(p: m.FinancialPeriod) -> dto.FinancialPeriod:
+    return dto.FinancialPeriod(
+        id=p.id, org_id=p.org_id, company_id=p.company_id, fy_id=p.fy_id,
+        month=p.month, status=p.status, locked_by=p.locked_by,
+        locked_at=p.locked_at)
 
 
 def _account_group(g: m.AccountGroup) -> dto.AccountGroup:
@@ -514,6 +522,84 @@ class SqlFinancialYearRepo:
         self._s.refresh(f)
         return _financial_year(f)
 
+    def set_status(self, fy_id: uuid.UUID, status: str) -> dto.FinancialYear:
+        f = self._s.get(m.FinancialYear, fy_id)
+        if f is None:
+            raise LookupError(f"financial year {fy_id} not found")
+        f.status = status
+        self._s.flush()
+        return _financial_year(f)
+
+
+class SqlFinancialPeriodRepo:
+    """Monthly financial periods (Phase C3, ADR-0025 #6). Tenant-data — RLS
+    scopes every query. ``ensure`` find-or-creates (open) under a SAVEPOINT (the
+    (fy, month) UNIQUE is the backstop for a concurrent inserter), mirroring the
+    numbering repo."""
+
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, period_id: uuid.UUID) -> Optional[dto.FinancialPeriod]:
+        p = self._s.get(m.FinancialPeriod, period_id)
+        return _financial_period(p) if p else None
+
+    def find(self, fy_id: uuid.UUID,
+             month: int) -> Optional[dto.FinancialPeriod]:
+        p = self._s.scalar(select(m.FinancialPeriod).where(
+            m.FinancialPeriod.fy_id == fy_id,
+            m.FinancialPeriod.month == month))
+        return _financial_period(p) if p else None
+
+    def list_for_fy(self, fy_id: uuid.UUID) -> List[dto.FinancialPeriod]:
+        stmt = (select(m.FinancialPeriod)
+                .where(m.FinancialPeriod.fy_id == fy_id)
+                .order_by(m.FinancialPeriod.month))
+        return [_financial_period(p) for p in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               fy_id: uuid.UUID, month: int,
+               status: str = "open") -> dto.FinancialPeriod:
+        p = m.FinancialPeriod(org_id=org_id, company_id=company_id, fy_id=fy_id,
+                              month=month, status=status)
+        self._s.add(p)
+        self._s.flush()
+        self._s.refresh(p)
+        return _financial_period(p)
+
+    def ensure(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               fy_id: uuid.UUID, month: int) -> dto.FinancialPeriod:
+        existing = self.find(fy_id, month)
+        if existing is not None:
+            return existing
+        try:
+            with self._s.begin_nested():
+                p = m.FinancialPeriod(org_id=org_id, company_id=company_id,
+                                      fy_id=fy_id, month=month, status="open")
+                self._s.add(p)
+                self._s.flush()
+                self._s.refresh(p)
+                return _financial_period(p)
+        except IntegrityError:
+            # A concurrent inserter won the (fy, month) UNIQUE — re-read it.
+            existing = self.find(fy_id, month)
+            assert existing is not None
+            return existing
+
+    def set_status(self, period_id: uuid.UUID, *, status: str,
+                   locked_by: Optional[uuid.UUID] = None,
+                   locked_at: Optional[datetime] = None
+                   ) -> dto.FinancialPeriod:
+        p = self._s.get(m.FinancialPeriod, period_id)
+        if p is None:
+            raise LookupError(f"financial period {period_id} not found")
+        p.status = status
+        # Record who/when on lock; clear the stamps on unlock.
+        p.locked_by = locked_by if status == "locked" else None
+        p.locked_at = locked_at if status == "locked" else None
+        self._s.flush()
+        return _financial_period(p)
+
 
 class SqlAccountGroupRepo:
     def __init__(self, session: Session) -> None:
@@ -793,6 +879,36 @@ class SqlVoucherRepo:
         v.number = number
         self._s.flush()
 
+    def mark_cancelled(self, voucher_id: uuid.UUID, *,
+                       cancelled_by_voucher_id: uuid.UUID) -> int:
+        # Guarded posted→cancelled transition (ADR-0025 #5). Conditional on
+        # status='posted' so only a live posted voucher is ever cancelled; the
+        # number is left untouched (retained + flagged, not reused).
+        result = self._s.execute(
+            update(m.Voucher)
+            .where(m.Voucher.id == voucher_id, m.Voucher.status == "posted")
+            .values(status="cancelled",
+                    cancelled_by_voucher_id=cancelled_by_voucher_id)
+            .execution_options(synchronize_session="fetch"))
+        self._s.flush()
+        return result.rowcount
+
+    def set_reverses_link(self, voucher_id: uuid.UUID,
+                          reverses_voucher_id: uuid.UUID) -> None:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            raise LookupError(f"voucher {voucher_id} not found")
+        v.reverses_voucher_id = reverses_voucher_id
+        self._s.flush()
+
+    def set_reversal_link(self, voucher_id: uuid.UUID,
+                          reversal_voucher_id: uuid.UUID) -> None:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            raise LookupError(f"voucher {voucher_id} not found")
+        v.reversal_voucher_id = reversal_voucher_id
+        self._s.flush()
+
 
 # ---------------------------------------------------------------------------
 # Gapless voucher numbering (Phase C2.2, ADR-0025 #3). The series counter row is
@@ -880,3 +996,16 @@ class SqlLedgerEntryRepo:
                 .where(m.LedgerEntry.company_id == company_id)
                 .order_by(m.LedgerEntry.entry_date, m.LedgerEntry.line_no))
         return [_ledger_entry(e) for e in self._s.scalars(stmt)]
+
+    def ledger_balances(self, fy_id: uuid.UUID) -> List[LedgerBalance]:
+        # Per-ledger SUM(debit)/SUM(credit) over a FY's posted journal, in
+        # Decimal (NUMERIC aggregates stay Decimal). Uses the (company_id,
+        # ledger_id) index via the fy filter; RLS already scopes to the company.
+        stmt = (select(m.LedgerEntry.ledger_id,
+                       func.coalesce(func.sum(m.LedgerEntry.debit), 0),
+                       func.coalesce(func.sum(m.LedgerEntry.credit), 0))
+                .where(m.LedgerEntry.fy_id == fy_id)
+                .group_by(m.LedgerEntry.ledger_id))
+        return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
+                              credit_total=Decimal(c))
+                for lid, d, c in self._s.execute(stmt)]

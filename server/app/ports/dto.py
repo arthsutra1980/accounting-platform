@@ -86,6 +86,22 @@ class FinancialYear:
 
 
 @dataclass(frozen=True)
+class FinancialPeriod:
+    """One monthly period of a financial year (ADR-0025 #6, Phase C3). ``month``
+    is the 1..12 index from the FY start; ``status`` is ``open | locked``. A
+    posting into a ``locked`` period is refused unless an authorised role unlocks
+    it (``locked_by`` / ``locked_at`` record who/when)."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    month: int
+    status: str
+    locked_by: Optional[uuid.UUID] = None
+    locked_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
 class AccountGroup:
     id: uuid.UUID
     org_id: uuid.UUID

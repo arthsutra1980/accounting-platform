@@ -113,7 +113,9 @@ def test_concurrent_posts_are_consecutive_and_gapless(fresh_db_url):
                 numbering_repo=repo.SqlNumberingRepo(s),
                 entry_repo=repo.SqlLedgerEntryRepo(s),
                 voucher_type_repo=repo.SqlVoucherTypeRepo(s),
-                ledger_repo=repo.SqlLedgerRepo(s))
+                ledger_repo=repo.SqlLedgerRepo(s),
+                financial_year_repo=repo.SqlFinancialYearRepo(s),
+                period_repo=repo.SqlFinancialPeriodRepo(s))
             s.commit()
             return result.number
         finally:

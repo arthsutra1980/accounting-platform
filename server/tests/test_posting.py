@@ -63,7 +63,9 @@ def _posting_repos(db):
         numbering_repo=repo.SqlNumberingRepo(db),
         entry_repo=repo.SqlLedgerEntryRepo(db),
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
-        ledger_repo=repo.SqlLedgerRepo(db))
+        ledger_repo=repo.SqlLedgerRepo(db),
+        financial_year_repo=repo.SqlFinancialYearRepo(db),
+        period_repo=repo.SqlFinancialPeriodRepo(db))
 
 
 def _balanced_lines(led, amount="100.00"):
@@ -102,7 +104,11 @@ def test_post_assigns_number_and_writes_journal(db, set_tenant):
     assert {e.ledger_id for e in entries} == {
         led[coa.CODE_SUNDRY_DEBTORS], led[coa.CODE_OUTPUT_CGST]}
     assert all(e.entry_date == _DATE and e.fy_id == fy.id for e in entries)
-    assert all(e.period_id is None for e in entries)   # C3 wires periods
+    # C3 wires periods: every entry is stamped with the resolved monthly period
+    # (April 2026 → month 1 of FY 2026-27).
+    period = repo.SqlFinancialPeriodRepo(db).find(fy.id, 1)
+    assert period is not None
+    assert all(e.period_id == period.id for e in entries)
 
 
 # --- C2.2: consecutive posts of a series are gapless --------------------------

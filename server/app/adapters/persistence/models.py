@@ -309,6 +309,36 @@ class FinancialYear(TimestampMixin, Base):
                                         server_default=text("'open'"))
 
 
+class FinancialPeriod(TimestampMixin, Base):
+    """A monthly period of a financial year (ADR-0025 #6, Phase C3). The FY is
+    divided into 12 periods (``month`` = 1..12 from the FY start); a posting's
+    date maps to its period and a posting into a ``locked`` period is refused
+    unless an authorised role unlocks it. FY close locks all 12.
+
+    Carries ``org_id`` + ``company_id`` for the uniform tenant RLS policy (every
+    engine table does — ADR-0013/0016). One period per (fy, month)."""
+
+    __tablename__ = "financial_periods"
+    __table_args__ = (
+        UniqueConstraint("fy_id", "month", name="uq_financial_periods_fy_month"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    month: Mapped[int] = mapped_column(Integer, nullable=False)
+    # open | locked
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'open'"))
+    locked_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    locked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
+
+
 class AccountGroup(TimestampMixin, Base):
     """A node in the chart-of-accounts tree (self-referential). ``nature`` is one
     of asset|liability|income|expense|equity (the five of ADR-0020). Group names
@@ -622,9 +652,13 @@ class LedgerEntry(Base):
     ledger_id: Mapped[uuid.UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("ledgers.id", ondelete="RESTRICT"),
         nullable=False)
-    # Monthly period (ADR-0025 #6). C3 builds financial_periods + the FK and
-    # stamps this; NULL + no FK until then (TODO C3: wire period_id → periods).
-    period_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+    # Monthly period (ADR-0025 #6). C3 wires this: the posting service stamps it
+    # from the entry date, and the FK ties it to financial_periods (RESTRICT — a
+    # period that owns posted entries cannot be deleted). Nullable only so the
+    # pre-C3 journal rows (stamped NULL) stay valid; every new post stamps it.
+    period_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("financial_periods.id", ondelete="RESTRICT"), index=True)
     line_no: Mapped[int] = mapped_column(Integer, nullable=False)
     entry_date: Mapped[date] = mapped_column(Date, nullable=False)
     debit: Mapped[Decimal] = mapped_column(

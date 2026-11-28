@@ -27,3 +27,9 @@ class FinancialYearRepo(Protocol):
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                start_date: date, end_date: date, label: str,
                status: str = "open") -> FinancialYear: ...
+
+    def set_status(self, fy_id: uuid.UUID, status: str) -> FinancialYear:
+        """Change a FY's lifecycle status (``open|closed|locked`` — ADR-0025 #6).
+        FY close moves it to ``closed`` (periods locked, opening regenerable);
+        a final lock moves it to ``locked`` (opening fixed)."""
+        ...

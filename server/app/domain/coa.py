@@ -103,6 +103,10 @@ CODE_OUTPUT_IGST = "OUTPUT_IGST"
 CODE_ROUND_OFF = "ROUND_OFF"
 CODE_SUNDRY_DEBTORS = "SUNDRY_DEBTORS"
 CODE_SUNDRY_CREDITORS = "SUNDRY_CREDITORS"
+# Retained Earnings (equity, under Capital Account): the FY-close P&L sink
+# (ADR-0025 #6). Net income/expense for a closed FY is transferred here and the
+# P&L ledgers reset to 0 in the new FY. Resolved by this stable code at close.
+CODE_RETAINED_EARNINGS = "RETAINED_EARNINGS"
 
 # The system ledgers seeded into every company. Tax heads + Round Off mirror the
 # names in ``config`` so the Tally exporters and the engine never disagree.
@@ -116,6 +120,7 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec(CODE_ROUND_OFF, config.LEDGER_ROUND_OFF, GRP_INDIRECT_EXPENSES),
     LedgerSpec(CODE_SUNDRY_DEBTORS, "Sundry Debtors", GRP_CURRENT_ASSETS),
     LedgerSpec(CODE_SUNDRY_CREDITORS, "Sundry Creditors", GRP_CURRENT_LIABILITIES),
+    LedgerSpec(CODE_RETAINED_EARNINGS, "Retained Earnings", GRP_CAPITAL),
 )
 
 
@@ -136,6 +141,10 @@ VT_RECEIPT = "receipt"
 VT_JOURNAL = "journal"
 VT_CONTRA = "contra"
 VT_OPENING_BALANCE = "opening_balance"
+
+# Stable voucher-type code for the FY-close opening voucher (resolution key —
+# matches DEFAULT_VOUCHER_TYPES below).
+CODE_OPENING_BALANCE = "OPENING_BALANCE"
 
 # The seven default voucher types. Distinct prefixes ⇒ distinct number series
 # (the series row is keyed company × type × FY; the prefix makes the printed

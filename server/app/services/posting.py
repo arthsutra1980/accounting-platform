@@ -22,7 +22,8 @@ The post, in order:
      transaction, so a rollback releases the number (no gap).
   4. **Journal** (ADR-0020): append one ``ledger_entries`` row per draft line,
      mirroring its ledger + Dr/Cr + bill/cost-centre seams, with posting
-     metadata. ``period_id`` is left NULL until C3 wires ``financial_periods``.
+     metadata and the resolved monthly ``period_id`` (C3.2, ADR-0025 #6) — a
+     post into a ``locked`` period is refused before any write.
 
 Posting is never an edit: corrections to a posted voucher go through
 cancel/reverse (C3), never by mutating ``ledger_entries`` (the DB trigger from
@@ -34,8 +35,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
+from app.domain import periods
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
+from app.ports.financial_period_repo import FinancialPeriodRepo
+from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_entry_repo import LedgerEntryInput, LedgerEntryRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.numbering_repo import NumberingRepo
@@ -54,6 +58,37 @@ class UnbalancedVoucher(PostingError):
 
 class InvalidLedgerReference(PostingError):
     """A line references a ledger that does not exist in this company."""
+
+
+class PeriodLocked(PostingError):
+    """Posting was refused because the entry date falls in a ``locked`` monthly
+    period (ADR-0025 #6). An authorised role must unlock the period first. The
+    whole post rolls back, writing nothing."""
+
+
+def _resolve_period(voucher: dto.Voucher, fy_repo: FinancialYearRepo,
+                    period_repo: FinancialPeriodRepo) -> dto.FinancialPeriod:
+    """Resolve the monthly period for this voucher's date and refuse a locked one
+    (C3.2). Raises ``PostingError`` (unknown/out-of-range FY) or ``PeriodLocked``
+    BEFORE any write, so a refusal rolls the whole post back (ADR-0025 #6)."""
+    fy = fy_repo.get(voucher.fy_id)
+    if fy is None:
+        raise PostingError(
+            f"voucher {voucher.id} references financial year {voucher.fy_id} "
+            f"which does not exist in this company")
+    try:
+        month = periods.fy_month_index(fy.start_date, voucher.date)
+    except ValueError as exc:
+        raise PostingError(str(exc)) from exc
+    period = period_repo.ensure(
+        org_id=voucher.org_id, company_id=voucher.company_id, fy_id=fy.id,
+        month=month)
+    if period.status == periods.PERIOD_LOCKED:
+        raise PeriodLocked(
+            f"period {month} of FY {fy.label} is locked; posting into "
+            f"{voucher.date.isoformat()} is refused until it is unlocked by an "
+            f"authorised role (ADR-0025 #6)")
+    return period
 
 
 def _validate(voucher: dto.Voucher, ledgers: LedgerRepo) -> None:
@@ -81,7 +116,9 @@ def _validate(voucher: dto.Voucher, ledgers: LedgerRepo) -> None:
 
 def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  entry_repo: LedgerEntryRepo, voucher_type_repo: VoucherTypeRepo,
-                 ledger_repo: LedgerRepo, voucher_id: uuid.UUID,
+                 ledger_repo: LedgerRepo,
+                 financial_year_repo: FinancialYearRepo,
+                 period_repo: FinancialPeriodRepo, voucher_id: uuid.UUID,
                  posted_by: Optional[uuid.UUID] = None,
                  posted_at: Optional[datetime] = None) -> dto.Voucher:
     """Post a draft voucher into the immutable journal, idempotently (C2).
@@ -105,6 +142,10 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
     # C2.4 — validate before mutating anything, so a refusal writes nothing.
     _validate(voucher, ledger_repo)
 
+    # C3.2 — resolve the monthly period and refuse a locked one, still BEFORE
+    # any write (ADR-0025 #6). The period is stamped on every journal row below.
+    period = _resolve_period(voucher, financial_year_repo, period_repo)
+
     # C2.3 — guarded, atomic claim of the voucher (idempotency + concurrency).
     posted_at = posted_at or datetime.now(timezone.utc)
     claimed = voucher_repo.mark_posted(
@@ -127,14 +168,14 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
         prefix=vtype.number_prefix, width=vtype.number_width)
     voucher_repo.set_number(voucher_id, number)
 
-    # ADR-0020 — append the immutable journal mirroring the draft lines. The
-    # monthly period (period_id) is stamped NULL until C3 wires it (TODO C3).
+    # ADR-0020 — append the immutable journal mirroring the draft lines, each
+    # stamped with the resolved monthly period (C3.2, ADR-0025 #6).
     entries = [
         LedgerEntryInput(
             ledger_id=ln.ledger_id, line_no=ln.line_no, entry_date=voucher.date,
             debit=ln.debit, credit=ln.credit, narration=ln.narration,
             bill_ref=ln.bill_ref, bill_type=ln.bill_type,
-            cost_centre_id=ln.cost_centre_id, period_id=None)
+            cost_centre_id=ln.cost_centre_id, period_id=period.id)
         for ln in voucher.lines]
     entry_repo.add_entries(
         org_id=voucher.org_id, company_id=voucher.company_id,
