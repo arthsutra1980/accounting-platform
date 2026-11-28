@@ -22,6 +22,8 @@ from sqlalchemy.orm import Session
 from app.domain.clients import fill_state_code
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
+from app.ports.ledger_repo import DuplicateLedgerName
+from app.ports.party_repo import DuplicatePartyName
 
 from . import models as m
 
@@ -66,6 +68,38 @@ def _document(d: m.Document) -> dto.Document:
                         kind=d.kind, extraction_json=d.extraction_json,
                         status=d.status, created_by=d.created_by,
                         created_at=d.created_at)
+
+
+def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:
+    return dto.FinancialYear(id=f.id, org_id=f.org_id, company_id=f.company_id,
+                             start_date=f.start_date, end_date=f.end_date,
+                             label=f.label, status=f.status)
+
+
+def _account_group(g: m.AccountGroup) -> dto.AccountGroup:
+    return dto.AccountGroup(id=g.id, org_id=g.org_id, company_id=g.company_id,
+                            parent_id=g.parent_id, name=g.name, nature=g.nature,
+                            is_system=g.is_system)
+
+
+def _party(p: m.Party) -> dto.Party:
+    return dto.Party(id=p.id, org_id=p.org_id, company_id=p.company_id,
+                     name=p.name, party_type=p.party_type, gstin=p.gstin,
+                     state_code=p.state_code, pan=p.pan, address=p.address,
+                     pincode=p.pincode, registration_type=p.registration_type)
+
+
+def _ledger(x: m.Ledger) -> dto.Ledger:
+    return dto.Ledger(id=x.id, org_id=x.org_id, company_id=x.company_id,
+                      account_group_id=x.account_group_id, party_id=x.party_id,
+                      name=x.name, code=x.code, is_system=x.is_system)
+
+
+def _voucher_type(v: m.VoucherType) -> dto.VoucherType:
+    return dto.VoucherType(id=v.id, org_id=v.org_id, company_id=v.company_id,
+                           name=v.name, code=v.code, nature=v.nature,
+                           number_prefix=v.number_prefix,
+                           number_width=v.number_width, is_system=v.is_system)
 
 
 # ---------------------------------------------------------------------------
@@ -404,3 +438,191 @@ class SqlDocumentRepo:
         d.status = status
         self._s.flush()
         return _document(d)
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine masters-lite (Phase C0) — tenant-data, RLS already scopes
+# every query to the active company. Create methods wrap the INSERT in a
+# SAVEPOINT (begin_nested) so a unique-constraint clash rolls back only that
+# INSERT and maps to a typed Duplicate* error, leaving the request txn usable
+# (mirrors SqlCompanyRepo).
+# ---------------------------------------------------------------------------
+class SqlFinancialYearRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, fy_id: uuid.UUID) -> Optional[dto.FinancialYear]:
+        f = self._s.get(m.FinancialYear, fy_id)
+        return _financial_year(f) if f else None
+
+    def find_by_label(self, company_id: uuid.UUID,
+                      label: str) -> Optional[dto.FinancialYear]:
+        f = self._s.scalar(select(m.FinancialYear).where(
+            m.FinancialYear.company_id == company_id,
+            m.FinancialYear.label == label))
+        return _financial_year(f) if f else None
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.FinancialYear]:
+        stmt = (select(m.FinancialYear)
+                .where(m.FinancialYear.company_id == company_id)
+                .order_by(m.FinancialYear.start_date))
+        return [_financial_year(f) for f in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               start_date: date, end_date: date, label: str,
+               status: str = "open") -> dto.FinancialYear:
+        f = m.FinancialYear(org_id=org_id, company_id=company_id,
+                            start_date=start_date, end_date=end_date,
+                            label=label, status=status)
+        self._s.add(f)
+        self._s.flush()
+        self._s.refresh(f)
+        return _financial_year(f)
+
+
+class SqlAccountGroupRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, group_id: uuid.UUID) -> Optional[dto.AccountGroup]:
+        g = self._s.get(m.AccountGroup, group_id)
+        return _account_group(g) if g else None
+
+    def find_by_name(self, company_id: uuid.UUID,
+                     name: str) -> Optional[dto.AccountGroup]:
+        g = self._s.scalar(select(m.AccountGroup).where(
+            m.AccountGroup.company_id == company_id,
+            m.AccountGroup.name == name))
+        return _account_group(g) if g else None
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.AccountGroup]:
+        stmt = (select(m.AccountGroup)
+                .where(m.AccountGroup.company_id == company_id)
+                .order_by(m.AccountGroup.name))
+        return [_account_group(g) for g in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
+               nature: str, parent_id: Optional[uuid.UUID] = None,
+               is_system: bool = False) -> dto.AccountGroup:
+        g = m.AccountGroup(org_id=org_id, company_id=company_id, name=name,
+                          nature=nature, parent_id=parent_id,
+                          is_system=is_system)
+        self._s.add(g)
+        self._s.flush()
+        self._s.refresh(g)
+        return _account_group(g)
+
+
+class SqlPartyRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, party_id: uuid.UUID) -> Optional[dto.Party]:
+        p = self._s.get(m.Party, party_id)
+        return _party(p) if p else None
+
+    def find_by_name(self, company_id: uuid.UUID,
+                     name: str) -> Optional[dto.Party]:
+        p = self._s.scalar(select(m.Party).where(
+            m.Party.company_id == company_id, m.Party.name == name))
+        return _party(p) if p else None
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.Party]:
+        stmt = (select(m.Party).where(m.Party.company_id == company_id)
+                .order_by(m.Party.name))
+        return [_party(p) for p in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
+               party_type: str = "both", gstin: Optional[str] = None,
+               state_code: str = "", pan: Optional[str] = None,
+               address: Optional[str] = None, pincode: Optional[str] = None,
+               registration_type: str = "Regular") -> dto.Party:
+        p = m.Party(org_id=org_id, company_id=company_id, name=name,
+                    party_type=party_type, gstin=gstin, state_code=state_code,
+                    pan=pan, address=address, pincode=pincode,
+                    registration_type=registration_type)
+        try:
+            with self._s.begin_nested():
+                self._s.add(p)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise DuplicatePartyName(
+                f"A party named {name!r} already exists in this company.") from exc
+        self._s.refresh(p)
+        return _party(p)
+
+
+class SqlLedgerRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, ledger_id: uuid.UUID) -> Optional[dto.Ledger]:
+        x = self._s.get(m.Ledger, ledger_id)
+        return _ledger(x) if x else None
+
+    def find_by_name(self, company_id: uuid.UUID,
+                     name: str) -> Optional[dto.Ledger]:
+        x = self._s.scalar(select(m.Ledger).where(
+            m.Ledger.company_id == company_id, m.Ledger.name == name))
+        return _ledger(x) if x else None
+
+    def find_by_code(self, company_id: uuid.UUID,
+                     code: str) -> Optional[dto.Ledger]:
+        x = self._s.scalar(select(m.Ledger).where(
+            m.Ledger.company_id == company_id, m.Ledger.code == code))
+        return _ledger(x) if x else None
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.Ledger]:
+        stmt = (select(m.Ledger).where(m.Ledger.company_id == company_id)
+                .order_by(m.Ledger.name))
+        return [_ledger(x) for x in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               account_group_id: uuid.UUID, name: str,
+               code: Optional[str] = None, is_system: bool = False,
+               party_id: Optional[uuid.UUID] = None) -> dto.Ledger:
+        x = m.Ledger(org_id=org_id, company_id=company_id,
+                     account_group_id=account_group_id, name=name, code=code,
+                     is_system=is_system, party_id=party_id)
+        try:
+            with self._s.begin_nested():
+                self._s.add(x)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise DuplicateLedgerName(
+                f"A ledger named {name!r} already exists in this company.") from exc
+        self._s.refresh(x)
+        return _ledger(x)
+
+
+class SqlVoucherTypeRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, voucher_type_id: uuid.UUID) -> Optional[dto.VoucherType]:
+        v = self._s.get(m.VoucherType, voucher_type_id)
+        return _voucher_type(v) if v else None
+
+    def find_by_code(self, company_id: uuid.UUID,
+                     code: str) -> Optional[dto.VoucherType]:
+        v = self._s.scalar(select(m.VoucherType).where(
+            m.VoucherType.company_id == company_id, m.VoucherType.code == code))
+        return _voucher_type(v) if v else None
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.VoucherType]:
+        stmt = (select(m.VoucherType)
+                .where(m.VoucherType.company_id == company_id)
+                .order_by(m.VoucherType.name))
+        return [_voucher_type(v) for v in self._s.scalars(stmt)]
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
+               code: str, nature: str, number_prefix: str = "",
+               number_width: int = 4,
+               is_system: bool = False) -> dto.VoucherType:
+        v = m.VoucherType(org_id=org_id, company_id=company_id, name=name,
+                          code=code, nature=nature, number_prefix=number_prefix,
+                          number_width=number_width, is_system=is_system)
+        self._s.add(v)
+        self._s.flush()
+        self._s.refresh(v)
+        return _voucher_type(v)

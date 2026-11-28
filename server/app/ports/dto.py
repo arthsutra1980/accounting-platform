@@ -74,6 +74,68 @@ class Invitation:
 
 
 @dataclass(frozen=True)
+class FinancialYear:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    start_date: date
+    end_date: date
+    label: str
+    status: str
+
+
+@dataclass(frozen=True)
+class AccountGroup:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    parent_id: Optional[uuid.UUID]
+    name: str
+    nature: str
+    is_system: bool
+
+
+@dataclass(frozen=True)
+class Party:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    name: str
+    party_type: str
+    gstin: Optional[str]
+    state_code: str
+    pan: Optional[str]
+    address: Optional[str]
+    pincode: Optional[str]
+    registration_type: str
+
+
+@dataclass(frozen=True)
+class Ledger:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    account_group_id: uuid.UUID
+    party_id: Optional[uuid.UUID]
+    name: str
+    code: Optional[str]
+    is_system: bool
+
+
+@dataclass(frozen=True)
+class VoucherType:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    name: str
+    code: str
+    nature: str
+    number_prefix: str
+    number_width: int
+    is_system: bool
+
+
+@dataclass(frozen=True)
 class Document:
     id: uuid.UUID
     org_id: uuid.UUID

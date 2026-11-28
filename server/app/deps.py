@@ -29,16 +29,21 @@ from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
 from .adapters.sessions.redis_session_store import RedisSessionStore
+from .ports.account_group_repo import AccountGroupRepo
 from .ports.company_repo import CompanyRepo
 from .ports.document_repo import DocumentRepo
 from .ports.email_sender import EmailSender
+from .ports.financial_year_repo import FinancialYearRepo
 from .ports.identity_provider import IdentityProvider
 from .ports.invitation_repo import InvitationRepo
 from .ports.invoice_extractor import InvoiceExtractor
+from .ports.ledger_repo import LedgerRepo
 from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
+from .ports.party_repo import PartyRepo
 from .ports.session_store import SessionStore
 from .ports.user_repo import UserRepo
+from .ports.voucher_type_repo import VoucherTypeRepo
 from .settings import Settings
 
 
@@ -113,6 +118,28 @@ def get_invitation_repo(db=Depends(get_db)) -> InvitationRepo:
 
 def get_document_repo(db=Depends(get_db)) -> DocumentRepo:
     return repo.SqlDocumentRepo(db)
+
+
+# Accounting engine masters-lite repos (Module 6, Phase C0). Tenant-data — each
+# binds to the request's RLS-scoped session like the document repo.
+def get_financial_year_repo(db=Depends(get_db)) -> FinancialYearRepo:
+    return repo.SqlFinancialYearRepo(db)
+
+
+def get_account_group_repo(db=Depends(get_db)) -> AccountGroupRepo:
+    return repo.SqlAccountGroupRepo(db)
+
+
+def get_party_repo(db=Depends(get_db)) -> PartyRepo:
+    return repo.SqlPartyRepo(db)
+
+
+def get_ledger_repo(db=Depends(get_db)) -> LedgerRepo:
+    return repo.SqlLedgerRepo(db)
+
+
+def get_voucher_type_repo(db=Depends(get_db)) -> VoucherTypeRepo:
+    return repo.SqlVoucherTypeRepo(db)
 
 
 # ---------------------------------------------------------------------------

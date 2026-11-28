@@ -24,8 +24,8 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import (Boolean, Date, DateTime, ForeignKey, Index, String,
-                        Text, func, text)
+from sqlalchemy import (Boolean, Date, DateTime, ForeignKey, Index, Integer,
+                        String, Text, UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -258,3 +258,185 @@ class Document(TimestampMixin, Base):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
     company: Mapped["Company"] = relationship(back_populates="documents")
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — masters-lite (Module 6, Phase C0). Tenant-data plane:
+# every table carries org_id + company_id and is under RLS (policies in the C0
+# migration). Money has not entered yet — none of these tables hold monetary
+# values, so there are no Numeric columns here (ADR-0021). Natures/codes/specs
+# are defined ORM-free in app.domain.coa; these are just their tables.
+# ---------------------------------------------------------------------------
+class _TenantColumns:
+    """Mixin: the two tenant-scoping columns every engine table carries (the RLS
+    key, ADR-0013/0016). Declared as plain attributes so each concrete table
+    gets its own FK/index with the naming convention applied."""
+
+    @staticmethod
+    def org_fk() -> Mapped[uuid.UUID]:
+        return mapped_column(
+            PGUUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False, index=True)
+
+    @staticmethod
+    def company_fk() -> Mapped[uuid.UUID]:
+        return mapped_column(
+            PGUUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"),
+            nullable=False, index=True)
+
+
+class FinancialYear(TimestampMixin, Base):
+    """A company's financial year (e.g. 2026-27). Periods (C3) and voucher number
+    series (C2) hang off it. ``status`` is ``open | closed | locked``."""
+
+    __tablename__ = "financial_years"
+    __table_args__ = (
+        UniqueConstraint("company_id", "label", name="uq_financial_years_company_label"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    label: Mapped[str] = mapped_column(String(16), nullable=False)
+    # open | closed | locked
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'open'"))
+
+
+class AccountGroup(TimestampMixin, Base):
+    """A node in the chart-of-accounts tree (self-referential). ``nature`` is one
+    of asset|liability|income|expense|equity (the five of ADR-0020). Group names
+    are unique within a company."""
+
+    __tablename__ = "account_groups"
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_account_groups_company_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    parent_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("account_groups.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    nature: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+
+
+class Party(TimestampMixin, Base):
+    """A customer/supplier **identity** (ADR-0025 addendum). Separate from its
+    accounting ledger: the balance lives on the ledger (``ledgers.party_id`` →
+    this row), the identity lives here. Party names are unique within a company."""
+
+    __tablename__ = "parties"
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_parties_company_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # customer | supplier | both
+    party_type: Mapped[str] = mapped_column(String(16), nullable=False,
+                                            server_default=text("'both'"))
+    gstin: Mapped[Optional[str]] = mapped_column(String(15))
+    state_code: Mapped[str] = mapped_column(String(2), nullable=False,
+                                            server_default=text("''"))
+    pan: Mapped[Optional[str]] = mapped_column(String(10))
+    address: Mapped[Optional[str]] = mapped_column(Text)
+    pincode: Mapped[Optional[str]] = mapped_column(String(6))
+    # Regular | Composition | Unregistered/Consumer
+    registration_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'Regular'"))
+
+
+class Ledger(TimestampMixin, Base):
+    """A posting account under an account group. Vouchers/entries Dr/Cr against
+    ledgers. ``party_id`` (nullable, UNIQUE) links a per-party AR/AP sub-ledger
+    to its ``parties`` identity row — a party has at most one control ledger.
+    ``code`` is set (and unique) only for system ledgers (stable resolution key);
+    user ledgers leave it NULL. Ledger names are unique within a company."""
+
+    __tablename__ = "ledgers"
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_ledgers_company_name"),
+        # Stable system code is unique per company when present (partial).
+        Index("uq_ledgers_company_code", "company_id", "code", unique=True,
+              postgresql_where=text("code IS NOT NULL")),
+        # A party has at most one control ledger (ERD: PARTIES ||--o| LEDGERS).
+        Index("uq_ledgers_party_id", "party_id", unique=True,
+              postgresql_where=text("party_id IS NOT NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    account_group_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("account_groups.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    party_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("parties.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    code: Mapped[Optional[str]] = mapped_column(String(32))
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+
+
+class VoucherType(TimestampMixin, Base):
+    """A class of voucher (Sales/Purchase/Payment/…). Carries the numbering
+    config (prefix + width); the live counter lives per FY in
+    ``voucher_number_sequences``. Type codes are unique within a company."""
+
+    __tablename__ = "voucher_types"
+    __table_args__ = (
+        UniqueConstraint("company_id", "code", name="uq_voucher_types_company_code"),
+        UniqueConstraint("company_id", "name", name="uq_voucher_types_company_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    # sales|purchase|payment|receipt|journal|contra|opening_balance
+    nature: Mapped[str] = mapped_column(String(24), nullable=False)
+    number_prefix: Mapped[str] = mapped_column(String(8), nullable=False,
+                                               server_default=text("''"))
+    number_width: Mapped[int] = mapped_column(Integer, nullable=False,
+                                              server_default=text("4"))
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+
+
+class VoucherNumberSequence(Base):
+    """The gapless per-(company × voucher_type × FY) counter (ADR-0025 #3). The
+    row is ``SELECT … FOR UPDATE``'d at POST (C2), incremented, and the number
+    formatted from ``prefix`` + zero-padded ``last_number`` to ``width``. Created
+    here (schema) in C0; the posting service drives it in C2."""
+
+    __tablename__ = "voucher_number_sequences"
+    __table_args__ = (
+        UniqueConstraint("company_id", "voucher_type_id", "fy_id",
+                         name="uq_voucher_number_sequences_series"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    voucher_type_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("voucher_types.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    last_number: Mapped[int] = mapped_column(Integer, nullable=False,
+                                             server_default=text("0"))
+    prefix: Mapped[str] = mapped_column(String(8), nullable=False,
+                                        server_default=text("''"))
+    width: Mapped[int] = mapped_column(Integer, nullable=False,
+                                       server_default=text("4"))
