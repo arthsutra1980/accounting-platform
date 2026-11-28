@@ -1,24 +1,47 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronsUpDown } from "lucide-react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import type { CompanyRef } from "@/lib/api/auth-types";
 import { cn } from "@/lib/utils";
+
+/**
+ * The company to auto-select when none is active: the sole company of a
+ * single-company org, else null (0 companies, or >1 → require an explicit pick).
+ * Pure so the persist decision is unit-testable without rendering.
+ */
+export function autoPickCompanyId(
+  companies: CompanyRef[],
+  hasActive: boolean
+): string | null {
+  if (hasActive) return null;
+  return companies.length === 1 ? companies[0].id : null;
+}
 
 /**
  * Active-company selector (F0.3). Lists the companies of the active org and
  * switches the session's active company via /session/active-company.
+ *
+ * An org-admin's membership is org-scoped (company_id NULL), so the session can
+ * start with no active company. The <select> is controlled, so it needs a real
+ * selected <option> for the empty state — without one the browser paints the
+ * first company while the value stays "" and onChange never fires, leaving the
+ * session with no persisted active company (upload 400s). So: a disabled
+ * "Select a company…" placeholder when none is active, and — when the org has
+ * exactly one company — auto-pick it so there is no needless click.
  */
 export function CompanySwitcher() {
   const { activeOrg, activeCompany, switchCompany } = useAuth();
   const [pending, setPending] = useState(false);
 
   const companies = activeOrg?.companies ?? [];
-  if (companies.length === 0) return null;
+  const hasActive = !!activeCompany;
 
   async function onChange(id: string) {
+    if (!id) return; // the disabled placeholder
     setPending(true);
     try {
       await switchCompany(id);
@@ -28,6 +51,20 @@ export function CompanySwitcher() {
       setPending(false);
     }
   }
+
+  // Single-company org with nothing active yet: persist it once, silently.
+  // (More than one company requires an explicit pick — no footgun.)
+  const autoPicked = useRef(false);
+  const soleId = autoPickCompanyId(companies, hasActive);
+  useEffect(() => {
+    if (!soleId || autoPicked.current) return;
+    autoPicked.current = true;
+    void onChange(soleId);
+    // onChange is stable enough for this one-shot; deps cover the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [soleId]);
+
+  if (companies.length === 0) return null;
 
   return (
     <label className="block">
@@ -46,6 +83,11 @@ export function CompanySwitcher() {
             "disabled:opacity-60"
           )}
         >
+          {!hasActive && (
+            <option value="" disabled>
+              Select a company…
+            </option>
+          )}
           {companies.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}

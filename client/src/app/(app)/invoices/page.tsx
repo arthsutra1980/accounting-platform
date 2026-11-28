@@ -133,7 +133,10 @@ export default function DocumentInboxPage() {
 }
 
 function SavedDocuments({ companyId }: { companyId: string | null }) {
-  const { data, isPending, isError } = useQuery({
+  // A disabled RQ v5 query is permanently `isPending`, so gate the skeleton on
+  // `isLoading` (pending AND fetching) — never true while the query is disabled —
+  // and handle the no-company case explicitly instead of a perpetual skeleton.
+  const { data, isLoading, isError } = useQuery({
     queryKey: ["documents", companyId],
     queryFn: auth.listDocuments,
     enabled: !!companyId,
@@ -145,7 +148,17 @@ function SavedDocuments({ companyId }: { companyId: string | null }) {
         Saved documents
       </h2>
       <div className="overflow-hidden rounded-[var(--radius)] border border-border bg-surface shadow-[var(--shadow-card)]">
-        {isPending ? (
+        {!companyId ? (
+          <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+            <span className="grid size-10 place-items-center rounded-full bg-brand-subtle text-brand">
+              <Inbox className="size-5" />
+            </span>
+            <p className="text-sm font-medium text-fg">Select a company</p>
+            <p className="max-w-sm text-[13px] text-muted">
+              Choose an active company to see its saved documents.
+            </p>
+          </div>
+        ) : isLoading ? (
           <div className="space-y-2 p-4">
             {Array.from({ length: 2 }).map((_, i) => (
               <Skeleton key={i} className="h-10 w-full" />

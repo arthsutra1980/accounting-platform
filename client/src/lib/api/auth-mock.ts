@@ -89,7 +89,11 @@ const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 const rid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 8)}`;
 
 function meFrom(s: MockState): AuthMe {
-  return { user: s.user, active: s.active, orgs: s.orgs };
+  // Return a fresh `active` object (not the shared, in-place-mutated one) so
+  // React Query's structural sharing detects a company/org switch and
+  // re-renders — the real backend returns a fresh /auth/me payload, so this
+  // keeps the mock faithful to it.
+  return { user: s.user, active: { ...s.active }, orgs: s.orgs };
 }
 
 export const authMock = {
