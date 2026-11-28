@@ -112,9 +112,9 @@ export interface AcceptResult {
 }
 
 /**
- * A persisted, company-scoped document row (GET /api/documents).
+ * A persisted, company-scoped document row (GET /api/v1/documents).
  * The list endpoint is lean; party/invoice/total come from the full row
- * (GET /api/documents/{id}) so they're optional here.
+ * (GET /api/v1/documents/{id}) so they're optional here.
  */
 export interface DocumentRow {
   id: string;

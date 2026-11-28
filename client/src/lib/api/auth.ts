@@ -94,7 +94,7 @@ function mapMe(w: WireMe): AuthMe {
 export function loginUrl(returnTo?: string): string {
   if (authMockEnabled()) return "/login?mock=1";
   void returnTo; // backend redirects to APP_BASE_URL after callback
-  return `${API_BASE}/api/auth/login`;
+  return `${API_BASE}/api/v1/auth/login`;
 }
 
 export async function getMe(): Promise<AuthMe> {
@@ -103,13 +103,13 @@ export async function getMe(): Promise<AuthMe> {
   // not an error — handle it quietly instead of logging it like a failure.
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api/auth/me`, { credentials: "include" });
+    res = await fetch(`${API_BASE}/api/v1/auth/me`, { credentials: "include" });
   } catch {
     throw new ApiError(friendlyMessage(0), 0);
   }
   if (res.status === 401) throw new ApiError("Not signed in", 401);
   if (!res.ok) {
-    console.error(`[api] GET /api/auth/me → ${res.status}`);
+    console.error(`[api] GET /api/v1/auth/me → ${res.status}`);
     throw new ApiError(friendlyMessage(res.status), res.status);
   }
   return mapMe((await res.json()) as WireMe);
@@ -118,12 +118,12 @@ export async function getMe(): Promise<AuthMe> {
 export function logout(): Promise<void> {
   return authMockEnabled()
     ? authMock.logout()
-    : apiFetch<void>("/api/auth/logout", { method: "POST" });
+    : apiFetch<void>("/api/v1/auth/logout", { method: "POST" });
 }
 
 export function setActiveOrg(orgId: string): Promise<AuthMe> {
   if (authMockEnabled()) return authMock.setActiveOrg(orgId);
-  return apiFetch<unknown>("/api/session/active-org", {
+  return apiFetch<unknown>("/api/v1/session/active-org", {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify({ org_id: orgId }),
@@ -132,7 +132,7 @@ export function setActiveOrg(orgId: string): Promise<AuthMe> {
 
 export function setActiveCompany(companyId: string): Promise<AuthMe> {
   if (authMockEnabled()) return authMock.setActiveCompany(companyId);
-  return apiFetch<unknown>("/api/session/active-company", {
+  return apiFetch<unknown>("/api/v1/session/active-company", {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify({ company_id: companyId }),
@@ -145,7 +145,7 @@ export function createOrg(
 ): Promise<CreateOrgResult> {
   if (authMockEnabled()) return authMock.createOrg(name);
   return apiFetch<{ org: { id: string; name: string }; active_org_id: string }>(
-    "/api/orgs",
+    "/api/v1/orgs",
     {
       method: "POST",
       headers: JSON_HEADERS,
@@ -163,7 +163,7 @@ export function createCompany(
 ): Promise<AuthMe> {
   if (authMockEnabled()) return authMock.createCompany(orgId, input);
   // returns {company, active_company_id}; refetch /me for the full model
-  return apiFetch<unknown>(`/api/orgs/${orgId}/companies`, {
+  return apiFetch<unknown>(`/api/v1/orgs/${orgId}/companies`, {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify(input),
@@ -172,7 +172,7 @@ export function createCompany(
 
 export function listMembers(orgId: string): Promise<Member[]> {
   if (authMockEnabled()) return authMock.listMembers(orgId);
-  return apiFetch<{ users: WireUserRow[] }>(`/api/orgs/${orgId}/users`).then(
+  return apiFetch<{ users: WireUserRow[] }>(`/api/v1/orgs/${orgId}/users`).then(
     (r) => r.users.map(mapMember)
   );
 }
@@ -207,7 +207,7 @@ const mapInvitation = (w: WireInvitation): Invitation => ({
 
 export function invite(orgId: string, input: InviteInput): Promise<Invitation> {
   if (authMockEnabled()) return authMock.invite(orgId, input);
-  return apiFetch<WireInvitation>(`/api/orgs/${orgId}/invitations`, {
+  return apiFetch<WireInvitation>(`/api/v1/orgs/${orgId}/invitations`, {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify({ email: input.email, grants: input.roles }),
@@ -220,7 +220,7 @@ export function resendInvite(
 ): Promise<Invitation> {
   if (authMockEnabled()) return authMock.resendInvite(invId);
   return apiFetch<WireInvitation>(
-    `/api/orgs/${orgId}/invitations/${invId}/resend`,
+    `/api/v1/orgs/${orgId}/invitations/${invId}/resend`,
     { method: "POST" }
   ).then(mapInvitation);
 }
@@ -240,7 +240,7 @@ export function patchMember(
           role: patch.role,
           company_id: patch.company_id,
         };
-  return apiFetch<{ membership: WireUserRow }>(`/api/orgs/${orgId}/users`, {
+  return apiFetch<{ membership: WireUserRow }>(`/api/v1/orgs/${orgId}/users`, {
     method: "PATCH",
     headers: JSON_HEADERS,
     body: JSON.stringify(body),
@@ -261,7 +261,7 @@ export async function acceptInvite(token: string): Promise<AcceptResult> {
   // (invalid/used/revoked/expired/mismatch) that the sanitized apiFetch drops.
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api/invitations/accept`, {
+    res = await fetch(`${API_BASE}/api/v1/invitations/accept`, {
       method: "POST",
       headers: JSON_HEADERS,
       credentials: "include",
@@ -287,7 +287,7 @@ export async function acceptInvite(token: string): Promise<AcceptResult> {
 
 export function listDocuments(): Promise<DocumentRow[]> {
   if (authMockEnabled()) return authMock.listDocuments();
-  return apiFetch<{ documents: DocumentRow[] }>("/api/documents").then(
+  return apiFetch<{ documents: DocumentRow[] }>("/api/v1/documents").then(
     (r) => r.documents
   );
 }
