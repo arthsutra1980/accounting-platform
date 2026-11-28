@@ -27,8 +27,10 @@ from typing import List, Optional
 
 from app.domain import periods as _p
 from app.ports import dto
+from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
+from app.services import audit as _audit
 
 
 class PeriodError(ValueError):
@@ -74,8 +76,11 @@ def lock_period(*, fy_repo: FinancialYearRepo, period_repo: FinancialPeriodRepo,
                 fy_id: uuid.UUID, month: int,
                 actor_user_id: Optional[uuid.UUID] = None,
                 reason: Optional[str] = None,
-                locked_at: Optional[datetime] = None) -> dto.FinancialPeriod:
-    """Lock a monthly period (ADR-0025 #6). Postings into it are then refused."""
+                locked_at: Optional[datetime] = None,
+                audit_repo: Optional[AuditLogRepo] = None
+                ) -> dto.FinancialPeriod:
+    """Lock a monthly period (ADR-0025 #6). Postings into it are then refused.
+    When ``audit_repo`` is given, writes one ``period.lock`` audit row (C4.3)."""
     fy = fy_repo.get(fy_id)
     if fy is None:
         raise PeriodError(f"financial year {fy_id} not found")
@@ -83,18 +88,26 @@ def lock_period(*, fy_repo: FinancialYearRepo, period_repo: FinancialPeriodRepo,
     locked = period_repo.set_status(
         period.id, status=_p.PERIOD_LOCKED, locked_by=actor_user_id,
         locked_at=locked_at or datetime.now(timezone.utc))
-    # TODO C4: write an audit_logs row (actor_user_id, 'period.lock',
-    # before=open/after=locked, reason). The audit table is built in C4.
+    if audit_repo is not None:
+        audit_repo.record(
+            org_id=fy.org_id, company_id=fy.company_id,
+            actor_user_id=actor_user_id, entity_type=_audit.ENTITY_PERIOD,
+            entity_id=period.id, action=_audit.ACTION_PERIOD_LOCK,
+            before=_audit.period_snapshot(period),
+            after=_audit.period_snapshot(locked), reason=reason)
     return locked
 
 
 def unlock_period(*, fy_repo: FinancialYearRepo,
                   period_repo: FinancialPeriodRepo, fy_id: uuid.UUID, month: int,
                   actor_user_id: Optional[uuid.UUID] = None,
-                  reason: Optional[str] = None) -> dto.FinancialPeriod:
+                  reason: Optional[str] = None,
+                  audit_repo: Optional[AuditLogRepo] = None
+                  ) -> dto.FinancialPeriod:
     """Unlock a monthly period so an authorised correction can be posted
     (ADR-0025 #6). Refused once the FY is **finally locked** (``FY_LOCKED``) —
-    a finally-locked year's months stay fixed."""
+    a finally-locked year's months stay fixed. When ``audit_repo`` is given,
+    writes one ``period.unlock`` audit row (C4.3)."""
     fy = fy_repo.get(fy_id)
     if fy is None:
         raise PeriodError(f"financial year {fy_id} not found")
@@ -104,5 +117,11 @@ def unlock_period(*, fy_repo: FinancialYearRepo,
             f"be unlocked (ADR-0025 #6)")
     period = _resolve(period_repo, fy, month)
     unlocked = period_repo.set_status(period.id, status=_p.PERIOD_OPEN)
-    # TODO C4: write an audit_logs row (actor_user_id, 'period.unlock', reason).
+    if audit_repo is not None:
+        audit_repo.record(
+            org_id=fy.org_id, company_id=fy.company_id,
+            actor_user_id=actor_user_id, entity_type=_audit.ENTITY_PERIOD,
+            entity_id=period.id, action=_audit.ACTION_PERIOD_UNLOCK,
+            before=_audit.period_snapshot(period),
+            after=_audit.period_snapshot(unlocked), reason=reason)
     return unlocked

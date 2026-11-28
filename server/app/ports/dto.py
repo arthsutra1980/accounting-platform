@@ -215,6 +215,25 @@ class LedgerEntry:
 
 
 @dataclass(frozen=True)
+class AuditLog:
+    """One immutable audit-trail record (Phase C4, ERD AUDIT_LOGS). Written when
+    an engine action changes state (post / cancel / reverse / period lock+unlock
+    / FY close); ``before_json`` / ``after_json`` snapshot the change and
+    ``reason`` is required for posted-voucher corrections (cancel/reverse)."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    actor_user_id: Optional[uuid.UUID]
+    entity_type: str
+    entity_id: uuid.UUID
+    action: str
+    before_json: Optional[dict]
+    after_json: Optional[dict]
+    reason: Optional[str]
+    created_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
 class Document:
     id: uuid.UUID
     org_id: uuid.UUID

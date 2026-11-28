@@ -63,3 +63,68 @@ class SetActiveOrgIn(BaseModel):
 
 class SetActiveCompanyIn(BaseModel):
     company_id: uuid.UUID
+
+
+# --- accounting engine (Module 6, Phase C4.4) -------------------------------
+# Money crosses the API as a STRING and is turned into a Decimal server-side via
+# app.domain.money (ADR-0021 — never through a float). A JSON number would risk a
+# float round-trip, so debit/credit are strings like "1180.00".
+class VoucherLineIn(BaseModel):
+    """One draft Dr/Cr line. Exactly one of debit/credit must be non-zero (the
+    service + DB CHECK enforce it); amounts are decimal strings."""
+    ledger_id: uuid.UUID
+    debit: str = "0"
+    credit: str = "0"
+    narration: Optional[str] = None
+    bill_ref: Optional[str] = None
+    bill_type: Optional[str] = None
+    cost_centre_id: Optional[uuid.UUID] = None
+
+
+class VoucherDraftIn(BaseModel):
+    """Create a draft voucher (no ledger impact until POST)."""
+    fy_id: uuid.UUID
+    voucher_type_id: uuid.UUID
+    date: str                              # ISO date
+    lines: List[VoucherLineIn]
+    narration: Optional[str] = None
+    source: Literal["manual", "extraction"] = "manual"
+    source_document_id: Optional[uuid.UUID] = None
+
+
+class VoucherDraftEditIn(BaseModel):
+    """Edit a draft's header and/or replace its lines (drafts only)."""
+    date: Optional[str] = None
+    narration: Optional[str] = None
+    lines: Optional[List[VoucherLineIn]] = None
+
+
+class CancelVoucherIn(BaseModel):
+    """Cancel a posted voucher — ``reason`` is required (audited, C4.3)."""
+    reason: str
+    narration: Optional[str] = None
+
+
+class ReverseVoucherIn(BaseModel):
+    """Reverse a posted voucher as of ``reversal_date`` — ``reason`` required."""
+    reversal_date: str                     # ISO date
+    reason: str
+    narration: Optional[str] = None
+
+
+class FinancialYearIn(BaseModel):
+    """Create a financial year (seeds its 12 open monthly periods) + ensures the
+    company's masters-lite chart of accounts is seeded."""
+    start_date: str                        # ISO date
+    end_date: str                          # ISO date
+    label: str
+
+
+class PeriodActionIn(BaseModel):
+    """Lock / unlock a monthly period. ``reason`` is optional but recommended."""
+    reason: Optional[str] = None
+
+
+class FYCloseIn(BaseModel):
+    """Close this FY and carry opening balances into ``new_fy_id``."""
+    new_fy_id: uuid.UUID

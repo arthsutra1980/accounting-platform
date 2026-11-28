@@ -1,0 +1,402 @@
+"""Accounting-engine API surface (Module 6, Phase C4.4, ADR-0019).
+
+Exposes the engine (lifecycle stages 6–10) over ``/api/v1``, tenant-scoped: every
+route runs under the active company's RLS context (``tenant_context``) and behind
+a per-company permission check (``require_permission``) — maker-checker (SRS §6):
+makers create/edit **drafts** (``vouchers:write``), checkers **post / cancel /
+reverse** (``vouchers:post``) and control periods / FY close (``periods:manage``);
+reports (trial balance, ledger view) follow ``reports:read``. A cross-company or
+unauthorised call is 403; a row in another tenant reads as 404 (RLS hides it).
+
+The handlers orchestrate the engine services (``vouchers`` / ``posting`` /
+``corrections`` / ``periods`` / ``fy_close`` / ``trial_balance`` / the
+``masters_seed`` seed) with the repository ports from ``deps`` — all inside the
+request's one RLS-scoped transaction (``get_db``), so a post either commits whole
+or rolls back writing nothing. Money crosses as decimal strings → ``Decimal`` via
+``app.domain.money`` (ADR-0021), never float. Every state-changing action writes
+exactly one ``audit_logs`` row (C4.3).
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date
+from typing import Annotated, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+
+from app.deps import (get_account_group_repo, get_audit_log_repo,
+                      get_financial_period_repo, get_financial_year_repo,
+                      get_ledger_entry_repo, get_ledger_repo,
+                      get_numbering_repo, get_voucher_repo,
+                      get_voucher_type_repo)
+from app.domain.money import to_decimal
+from app.ports.session_store import SessionData
+from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
+from app.services import authz, corrections, fy_close
+from app.services import masters_seed, periods, posting, trial_balance, vouchers
+
+from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn,
+                      PeriodActionIn, ReverseVoucherIn, VoucherDraftEditIn,
+                      VoucherDraftIn, VoucherLineIn)
+from .security import require_permission, tenant_context
+from .serializers import (financial_period_dict, financial_year_dict,
+                          ledger_dict, ledger_view_dict, trial_balance_dict,
+                          voucher_dict, voucher_type_dict)
+
+router = APIRouter(prefix="/api/v1", tags=["accounting"])
+
+WriteCtx = Annotated[SessionData, Depends(tenant_context)]
+
+
+def _parse_date(value: str, field: str) -> date:
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"{field} must be an ISO date (YYYY-MM-DD)") from exc
+
+
+def _lines(lines: List[VoucherLineIn]) -> List[DraftLineInput]:
+    """Map inbound JSON lines to the port's DraftLineInput, amounts → Decimal
+    (ADR-0021). The service quantizes + enforces the Dr-XOR-Cr rule."""
+    return [
+        DraftLineInput(
+            ledger_id=ln.ledger_id, debit=to_decimal(ln.debit or "0"),
+            credit=to_decimal(ln.credit or "0"), narration=ln.narration,
+            bill_ref=ln.bill_ref, bill_type=ln.bill_type,
+            cost_centre_id=ln.cost_centre_id)
+        for ln in lines]
+
+
+def _posting_ports(voucher_repo, numbering_repo, entry_repo, voucher_type_repo,
+                   ledger_repo, fy_repo, period_repo) -> corrections.PostingPorts:
+    return corrections.PostingPorts(
+        voucher_repo=voucher_repo, numbering_repo=numbering_repo,
+        entry_repo=entry_repo, voucher_type_repo=voucher_type_repo,
+        ledger_repo=ledger_repo, financial_year_repo=fy_repo,
+        period_repo=period_repo)
+
+
+# ---------------------------------------------------------------------------
+# Masters-lite reads (vouchers:read) — the ledgers + voucher types a client
+# needs to reference when capturing a draft, and the ledger-view drill-down.
+# ---------------------------------------------------------------------------
+@router.get("/ledgers")
+def list_ledgers(session: WriteCtx,
+                 _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                 ledger_repo=Depends(get_ledger_repo)):
+    """Ledgers for the active company (RLS-scoped)."""
+    rows = ledger_repo.list_for_company(session.active_company_id)
+    return {"ledgers": [ledger_dict(x) for x in rows]}
+
+
+@router.get("/voucher-types")
+def list_voucher_types(session: WriteCtx,
+                       _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                       voucher_type_repo=Depends(get_voucher_type_repo)):
+    """Voucher types for the active company (RLS-scoped)."""
+    rows = voucher_type_repo.list_for_company(session.active_company_id)
+    return {"voucher_types": [voucher_type_dict(v) for v in rows]}
+
+
+# ---------------------------------------------------------------------------
+# Draft voucher CRUD (maker — vouchers:write; reads — vouchers:read)
+# ---------------------------------------------------------------------------
+@router.post("/vouchers", status_code=201)
+def create_voucher(body: VoucherDraftIn, session: WriteCtx,
+                   _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
+                   voucher_repo=Depends(get_voucher_repo)):
+    """Create a draft voucher (no ledger impact until POST)."""
+    try:
+        v = vouchers.create_draft(
+            voucher_repo, org_id=session.active_org_id,
+            company_id=session.active_company_id, fy_id=body.fy_id,
+            voucher_type_id=body.voucher_type_id,
+            date=_parse_date(body.date, "date"), lines=_lines(body.lines),
+            narration=body.narration, source=body.source,
+            source_document_id=body.source_document_id,
+            created_by=session.user_id)
+    except vouchers.VoucherValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except DuplicateVoucherSource as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"voucher": voucher_dict(v)}
+
+
+@router.get("/vouchers")
+def list_vouchers(session: WriteCtx,
+                  _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                  voucher_repo=Depends(get_voucher_repo),
+                  status_: Optional[str] = Query(None, alias="status")):
+    """Vouchers for the active company (RLS-scoped), optionally by status."""
+    rows = voucher_repo.list_for_company(session.active_company_id, status=status_)
+    return {"vouchers": [voucher_dict(v) for v in rows]}
+
+
+@router.get("/vouchers/{voucher_id}")
+def get_voucher(voucher_id: uuid.UUID, session: WriteCtx,
+                _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                voucher_repo=Depends(get_voucher_repo)):
+    v = voucher_repo.get(voucher_id)
+    if v is None:                      # RLS hides other tenants → 404
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
+    return {"voucher": voucher_dict(v)}
+
+
+@router.put("/vouchers/{voucher_id}")
+def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
+                 session: WriteCtx,
+                 _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
+                 voucher_repo=Depends(get_voucher_repo)):
+    """Edit a draft's header and/or replace its lines (drafts only)."""
+    if voucher_repo.get(voucher_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
+    try:
+        v = vouchers.edit_draft(
+            voucher_repo, voucher_id,
+            date=_parse_date(body.date, "date") if body.date else None,
+            narration=body.narration,
+            lines=_lines(body.lines) if body.lines is not None else None)
+    except vouchers.VoucherValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except vouchers.VoucherNotDraft as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"voucher": voucher_dict(v)}
+
+
+@router.delete("/vouchers/{voucher_id}")
+def delete_voucher(voucher_id: uuid.UUID, session: WriteCtx,
+                   _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
+                   voucher_repo=Depends(get_voucher_repo)):
+    """Delete a draft (its lines cascade). A posted voucher cannot be deleted."""
+    if voucher_repo.get(voucher_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
+    try:
+        vouchers.delete_draft(voucher_repo, voucher_id)
+    except vouchers.VoucherNotDraft as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Post / cancel / reverse (checker — vouchers:post)
+# ---------------------------------------------------------------------------
+@router.post("/vouchers/{voucher_id}/post")
+def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
+                 _perm=Depends(require_permission(authz.VOUCHERS_POST)),
+                 voucher_repo=Depends(get_voucher_repo),
+                 numbering_repo=Depends(get_numbering_repo),
+                 entry_repo=Depends(get_ledger_entry_repo),
+                 voucher_type_repo=Depends(get_voucher_type_repo),
+                 ledger_repo=Depends(get_ledger_repo),
+                 fy_repo=Depends(get_financial_year_repo),
+                 period_repo=Depends(get_financial_period_repo),
+                 audit_repo=Depends(get_audit_log_repo)):
+    """Post a draft into the immutable journal (idempotent, balanced, numbered,
+    period-checked). Audited as ``voucher.post``."""
+    if voucher_repo.get(voucher_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
+    try:
+        v = posting.post_voucher(
+            voucher_repo=voucher_repo, numbering_repo=numbering_repo,
+            entry_repo=entry_repo, voucher_type_repo=voucher_type_repo,
+            ledger_repo=ledger_repo, financial_year_repo=fy_repo,
+            period_repo=period_repo, voucher_id=voucher_id,
+            posted_by=session.user_id, audit_repo=audit_repo)
+    except posting.PeriodLocked as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except posting.PostingError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    return {"voucher": voucher_dict(v)}
+
+
+@router.post("/vouchers/{voucher_id}/cancel")
+def cancel_voucher(voucher_id: uuid.UUID, body: CancelVoucherIn,
+                   session: WriteCtx,
+                   _perm=Depends(require_permission(authz.VOUCHERS_POST)),
+                   voucher_repo=Depends(get_voucher_repo),
+                   numbering_repo=Depends(get_numbering_repo),
+                   entry_repo=Depends(get_ledger_entry_repo),
+                   voucher_type_repo=Depends(get_voucher_type_repo),
+                   ledger_repo=Depends(get_ledger_repo),
+                   fy_repo=Depends(get_financial_year_repo),
+                   period_repo=Depends(get_financial_period_repo),
+                   audit_repo=Depends(get_audit_log_repo)):
+    """Cancel a posted voucher via a same-dated contra (reason required).
+    Audited as ``voucher.cancel``."""
+    if voucher_repo.get(voucher_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
+    ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+    try:
+        v = corrections.cancel_voucher(
+            ports=ports, voucher_id=voucher_id, reason=body.reason,
+            narration=body.narration, posted_by=session.user_id,
+            audit_repo=audit_repo)
+    except posting.PeriodLocked as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except corrections.CorrectionError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"voucher": voucher_dict(v)}
+
+
+@router.post("/vouchers/{voucher_id}/reverse")
+def reverse_voucher(voucher_id: uuid.UUID, body: ReverseVoucherIn,
+                    session: WriteCtx,
+                    _perm=Depends(require_permission(authz.VOUCHERS_POST)),
+                    voucher_repo=Depends(get_voucher_repo),
+                    numbering_repo=Depends(get_numbering_repo),
+                    entry_repo=Depends(get_ledger_entry_repo),
+                    voucher_type_repo=Depends(get_voucher_type_repo),
+                    ledger_repo=Depends(get_ledger_repo),
+                    fy_repo=Depends(get_financial_year_repo),
+                    period_repo=Depends(get_financial_period_repo),
+                    audit_repo=Depends(get_audit_log_repo)):
+    """Reverse a posted voucher with a new dated reversal voucher (reason
+    required). The original stays posted. Audited as ``voucher.reverse``."""
+    if voucher_repo.get(voucher_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
+    ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+    try:
+        v = corrections.reverse_voucher(
+            ports=ports, voucher_id=voucher_id,
+            reversal_date=_parse_date(body.reversal_date, "reversal_date"),
+            reason=body.reason, narration=body.narration,
+            posted_by=session.user_id, audit_repo=audit_repo)
+    except posting.PeriodLocked as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except corrections.CorrectionError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"voucher": voucher_dict(v)}
+
+
+# ---------------------------------------------------------------------------
+# Financial years + period control (periods:manage)
+# ---------------------------------------------------------------------------
+@router.post("/financial-years", status_code=201)
+def create_financial_year(body: FinancialYearIn, session: WriteCtx,
+                          _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                          fy_repo=Depends(get_financial_year_repo),
+                          period_repo=Depends(get_financial_period_repo),
+                          group_repo=Depends(get_account_group_repo),
+                          ledger_repo=Depends(get_ledger_repo),
+                          voucher_type_repo=Depends(get_voucher_type_repo)):
+    """Create a financial year (with its 12 open monthly periods) and ensure the
+    company's masters-lite chart of accounts is seeded (idempotent). This is the
+    FY-create path (C3.1) the engine needs before any voucher can be captured."""
+    if fy_repo.find_by_label(session.active_company_id, body.label) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Financial year {body.label!r} already exists")
+    # Masters-lite seed (idempotent) so ledgers + voucher types exist (C0.4).
+    masters_seed.seed_company_masters(
+        org_id=session.active_org_id, company_id=session.active_company_id,
+        groups=group_repo, ledgers=ledger_repo, voucher_types=voucher_type_repo)
+    fy = periods.create_financial_year(
+        fy_repo=fy_repo, period_repo=period_repo,
+        org_id=session.active_org_id, company_id=session.active_company_id,
+        start_date=_parse_date(body.start_date, "start_date"),
+        end_date=_parse_date(body.end_date, "end_date"), label=body.label)
+    return {"financial_year": financial_year_dict(fy)}
+
+
+@router.post("/financial-years/{fy_id}/periods/{month}/lock")
+def lock_period(fy_id: uuid.UUID, month: int, body: PeriodActionIn,
+                session: WriteCtx,
+                _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                fy_repo=Depends(get_financial_year_repo),
+                period_repo=Depends(get_financial_period_repo),
+                audit_repo=Depends(get_audit_log_repo)):
+    """Lock a monthly period (posting into it is then refused). Audited."""
+    try:
+        p = periods.lock_period(
+            fy_repo=fy_repo, period_repo=period_repo, fy_id=fy_id, month=month,
+            actor_user_id=session.user_id, reason=body.reason,
+            audit_repo=audit_repo)
+    except periods.PeriodError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return {"period": financial_period_dict(p)}
+
+
+@router.post("/financial-years/{fy_id}/periods/{month}/unlock")
+def unlock_period(fy_id: uuid.UUID, month: int, body: PeriodActionIn,
+                  session: WriteCtx,
+                  _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                  fy_repo=Depends(get_financial_year_repo),
+                  period_repo=Depends(get_financial_period_repo),
+                  audit_repo=Depends(get_audit_log_repo)):
+    """Unlock a monthly period (refused once the FY is finally locked). Audited."""
+    try:
+        p = periods.unlock_period(
+            fy_repo=fy_repo, period_repo=period_repo, fy_id=fy_id, month=month,
+            actor_user_id=session.user_id, reason=body.reason,
+            audit_repo=audit_repo)
+    except periods.PeriodError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"period": financial_period_dict(p)}
+
+
+@router.post("/financial-years/{fy_id}/close")
+def close_financial_year(fy_id: uuid.UUID, body: FYCloseIn, session: WriteCtx,
+                         _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                         voucher_repo=Depends(get_voucher_repo),
+                         numbering_repo=Depends(get_numbering_repo),
+                         entry_repo=Depends(get_ledger_entry_repo),
+                         voucher_type_repo=Depends(get_voucher_type_repo),
+                         ledger_repo=Depends(get_ledger_repo),
+                         fy_repo=Depends(get_financial_year_repo),
+                         period_repo=Depends(get_financial_period_repo),
+                         group_repo=Depends(get_account_group_repo),
+                         audit_repo=Depends(get_audit_log_repo)):
+    """Close ``fy_id`` and carry balance-sheet opening balances into ``new_fy_id``
+    (P&L → Retained Earnings); locks the prior FY's 12 periods. Audited as
+    ``fy.close``. Returns the generated opening voucher (or null)."""
+    ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+    try:
+        opening = fy_close.close_financial_year(
+            ports=ports, group_repo=group_repo, prior_fy_id=fy_id,
+            new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
+            audit_repo=audit_repo)
+    except fy_close.CloseError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"opening_voucher": voucher_dict(opening) if opening else None}
+
+
+# ---------------------------------------------------------------------------
+# Reports — trial balance + ledger view (reports:read)
+# ---------------------------------------------------------------------------
+@router.get("/trial-balance")
+def get_trial_balance(session: WriteCtx,
+                      _perm=Depends(require_permission(authz.REPORTS_READ)),
+                      entry_repo=Depends(get_ledger_entry_repo),
+                      ledger_repo=Depends(get_ledger_repo),
+                      group_repo=Depends(get_account_group_repo),
+                      fy_id: uuid.UUID = Query(...),
+                      as_of: Optional[str] = Query(None)):
+    """The company trial balance for a FY (optionally as-of a date), computed
+    strictly from the immutable journal. ``balanced`` asserts Dr total == Cr."""
+    report = trial_balance.trial_balance(
+        entry_repo=entry_repo, ledger_repo=ledger_repo,
+        account_group_repo=group_repo, fy_id=fy_id,
+        as_of=_parse_date(as_of, "as_of") if as_of else None)
+    return {"trial_balance": trial_balance_dict(report)}
+
+
+@router.get("/ledgers/{ledger_id}/entries")
+def get_ledger_view(ledger_id: uuid.UUID, session: WriteCtx,
+                    _perm=Depends(require_permission(authz.REPORTS_READ)),
+                    entry_repo=Depends(get_ledger_entry_repo),
+                    ledger_repo=Depends(get_ledger_repo),
+                    group_repo=Depends(get_account_group_repo),
+                    fy_id: Optional[uuid.UUID] = Query(None),
+                    as_of: Optional[str] = Query(None)):
+    """One ledger's posted entries (oldest first) + its closing net balance."""
+    try:
+        view = trial_balance.ledger_view(
+            entry_repo=entry_repo, ledger_repo=ledger_repo,
+            account_group_repo=group_repo, ledger_id=ledger_id, fy_id=fy_id,
+            as_of=_parse_date(as_of, "as_of") if as_of else None)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Ledger not found") from exc
+    return {"ledger": ledger_view_dict(view)}

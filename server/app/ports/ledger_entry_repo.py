@@ -72,7 +72,18 @@ class LedgerEntryRepo(Protocol):
         """Every posted journal line for a company (verification / tests)."""
         ...
 
-    def ledger_balances(self, fy_id: uuid.UUID) -> List["LedgerBalance"]:
+    def list_for_ledger(self, ledger_id: uuid.UUID, *,
+                        fy_id: Optional[uuid.UUID] = None,
+                        as_of: Optional[date_t] = None) -> List[LedgerEntry]:
+        """One ledger's posted journal lines, oldest first — the ledger view
+        (C4.4). Optionally confined to a financial year and/or dated on or before
+        ``as_of``. RLS scopes it to the active company."""
+        ...
+
+    def ledger_balances(self, fy_id: uuid.UUID, *,
+                        as_of: Optional[date_t] = None) -> List["LedgerBalance"]:
         """Per-ledger ``SUM(debit)`` / ``SUM(credit)`` over a financial year's
-        posted journal (Decimal). Feeds FY-close carry-forward (C3.5)."""
+        posted journal (Decimal). ``as_of`` confines the sum to entries dated on
+        or before that date (the as-of-date trial balance, C4.1); omitted = the
+        whole FY. Feeds FY-close carry-forward (C3.5) and the trial balance."""
         ...

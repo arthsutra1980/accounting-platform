@@ -673,3 +673,49 @@ class LedgerEntry(Base):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — audit trail (Module 6, Phase C4; ERD AUDIT_LOGS). An
+# append-only record of every state-changing engine action (post / cancel /
+# reverse / period lock+unlock / FY close): who did it, to which entity, with a
+# before/after snapshot and — for a posted-voucher correction — a required
+# reason (the maker-checker trail, SRS §6). Tenant-data: carries org_id +
+# company_id and is under RLS (policy in the C4 migration). Written by the engine
+# services through the AuditLogRepo port; there is no update/delete path (it is a
+# log). Only created_at (no updated_at) — an audit row is never edited.
+# ---------------------------------------------------------------------------
+class AuditLog(Base):
+    """One immutable audit-trail record (ADR-0025 #6 audit hook, ERD AUDIT_LOGS).
+
+    ``entity_type`` + ``entity_id`` name the affected row (``voucher`` /
+    ``financial_period`` / ``financial_year``); ``action`` is the engine verb
+    (``voucher.post`` / ``voucher.cancel`` / ``voucher.reverse`` /
+    ``period.lock`` / ``period.unlock`` / ``fy.close`` …). ``before_json`` /
+    ``after_json`` are compact JSON snapshots of the change. ``reason`` is NULL
+    for routine actions and required (enforced in the service) for a posted-
+    voucher correction. ``entity_id`` carries no FK on purpose — it is
+    polymorphic across several tables, and the log must survive the entity.
+    """
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        # Fetch an entity's history (audit drill-down) + company-wide listing.
+        Index("ix_audit_logs_company_entity", "company_id", "entity_type",
+              "entity_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    entity_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                                 nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    before_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    after_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())

@@ -30,6 +30,7 @@ from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
 from .adapters.sessions.redis_session_store import RedisSessionStore
 from .ports.account_group_repo import AccountGroupRepo
+from .ports.audit_log_repo import AuditLogRepo
 from .ports.company_repo import CompanyRepo
 from .ports.document_repo import DocumentRepo
 from .ports.email_sender import EmailSender
@@ -168,6 +169,13 @@ def get_numbering_repo(db=Depends(get_db)) -> NumberingRepo:
 
 def get_ledger_entry_repo(db=Depends(get_db)) -> LedgerEntryRepo:
     return repo.SqlLedgerEntryRepo(db)
+
+
+# Audit trail (Module 6, Phase C4). Tenant-data — same request-scoped RLS
+# session. The engine services write an audit row through this on every
+# state-changing action (post / cancel / reverse / period lock+unlock / FY close).
+def get_audit_log_repo(db=Depends(get_db)) -> AuditLogRepo:
+    return repo.SqlAuditLogRepo(db)
 
 
 # ---------------------------------------------------------------------------

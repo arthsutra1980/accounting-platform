@@ -53,7 +53,8 @@ def test_cancel_nets_to_zero_and_flags_original(db, set_tenant):
     assert original.number == "J0001"
 
     result = corrections.cancel_voucher(ports=h.posting_ports(db),
-                                        voucher_id=original.id)
+                                        voucher_id=original.id,
+                                        reason="entered in error")
 
     # original: cancelled, number RETAINED, linked to its contra
     assert result.status == "cancelled"
@@ -84,7 +85,8 @@ def test_reverse_unwinds_and_keeps_original_posted(db, set_tenant):
 
     rev_date = dt.date(2026, 5, 20)                      # a later month, same FY
     reversal = corrections.reverse_voucher(
-        ports=h.posting_ports(db), voucher_id=original.id, reversal_date=rev_date)
+        ports=h.posting_ports(db), voucher_id=original.id, reversal_date=rev_date,
+        reason="reversed in a later month")
 
     # a NEW reversal voucher, own number, dated the reversal date
     assert reversal.status == "posted"
@@ -115,19 +117,20 @@ def test_cannot_correct_non_posted(db, set_tenant):
 
     with pytest.raises(corrections.CorrectionError):
         corrections.cancel_voucher(ports=h.posting_ports(db),
-                                   voucher_id=draft.id)
+                                   voucher_id=draft.id, reason="x")
     with pytest.raises(corrections.CorrectionError):
         corrections.reverse_voucher(ports=h.posting_ports(db),
-                                    voucher_id=draft.id, reversal_date=_APR)
+                                    voucher_id=draft.id, reversal_date=_APR,
+                                    reason="x")
 
     # and a voucher cannot be reversed twice
     posted = h.post(db, draft.id)
     corrections.reverse_voucher(ports=h.posting_ports(db), voucher_id=posted.id,
-                                reversal_date=dt.date(2026, 5, 1))
+                                reversal_date=dt.date(2026, 5, 1), reason="x")
     with pytest.raises(corrections.CorrectionError):
         corrections.reverse_voucher(ports=h.posting_ports(db),
                                     voucher_id=posted.id,
-                                    reversal_date=dt.date(2026, 6, 1))
+                                    reversal_date=dt.date(2026, 6, 1), reason="x")
 
 
 # --- guard: cancelling into a locked month is refused -------------------------
@@ -144,6 +147,6 @@ def test_cancel_into_locked_month_refused(db, set_tenant):
                         fy_id=fy.id, month=1)
     with pytest.raises(corrections.posting.PeriodLocked):
         corrections.cancel_voucher(ports=h.posting_ports(db),
-                                   voucher_id=original.id)
+                                   voucher_id=original.id, reason="x")
     # original untouched — still posted
     assert repo.SqlVoucherRepo(db).get(original.id).status == "posted"

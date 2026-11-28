@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from app.ports import dto
+from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_entry_repo import LedgerEntryRepo
@@ -36,12 +37,23 @@ from app.ports.ledger_repo import LedgerRepo
 from app.ports.numbering_repo import NumberingRepo
 from app.ports.voucher_repo import DraftLineInput, VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
+from app.services import audit as _audit
 from app.services import posting, vouchers
 
 
 class CorrectionError(ValueError):
-    """A voucher cannot be cancelled/reversed (not posted, or already
-    corrected)."""
+    """A voucher cannot be cancelled/reversed (not posted, already corrected, or
+    no ``reason`` was given — a posted-voucher correction requires one, C4.3)."""
+
+
+def _require_reason(reason: Optional[str]) -> str:
+    """A posted-voucher correction must carry a reason (ADR-0025 #6 audit trail /
+    maker-checker). Raises ``CorrectionError`` on a missing/blank one."""
+    if reason is None or not reason.strip():
+        raise CorrectionError(
+            "a reason is required to cancel or reverse a posted voucher "
+            "(the audit trail records it)")
+    return reason.strip()
 
 
 @dataclass(frozen=True)
@@ -92,15 +104,22 @@ def _load_posted(voucher_repo: VoucherRepo,
 
 
 def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
+                   reason: Optional[str] = None,
                    posted_by: Optional[uuid.UUID] = None,
                    posted_at: Optional[datetime] = None,
-                   narration: Optional[str] = None) -> dto.Voucher:
+                   narration: Optional[str] = None,
+                   audit_repo: Optional[AuditLogRepo] = None) -> dto.Voucher:
     """Cancel a posted voucher (C3.3): post a same-dated contra, flip the
     original to ``cancelled``, link it. Returns the refreshed original.
 
-    Raises ``CorrectionError`` (not posted) / ``posting.PeriodLocked`` (the
-    original's month is locked) — on any refusal the whole transaction rolls back
-    and nothing changes."""
+    ``reason`` is required (C4.3) — a posted-voucher correction is audited. When
+    ``audit_repo`` is given, one ``voucher.cancel`` row is written (the internal
+    contra post is NOT separately audited, so the action leaves exactly one row).
+
+    Raises ``CorrectionError`` (not posted / no reason) / ``posting.PeriodLocked``
+    (the original's month is locked) — on any refusal the whole transaction rolls
+    back and nothing changes."""
+    reason = _require_reason(reason)
     original = _load_posted(ports.voucher_repo, voucher_id)
 
     contra = vouchers.create_draft(
@@ -111,6 +130,7 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         narration=narration or f"Cancellation of voucher {original.number}",
         created_by=posted_by)
     # Same-dated contra → its post enforces "original's period must be open".
+    # No audit_repo: the cancel action records the single audit row below.
     posting.post_voucher(voucher_id=contra.id, posted_by=posted_by,
                          posted_at=posted_at, **ports.as_kwargs())
 
@@ -122,23 +142,36 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
             f"voucher {voucher_id} is no longer posted; cancellation aborted")
     refreshed = ports.voucher_repo.get(original.id)
     assert refreshed is not None
+    if audit_repo is not None:
+        audit_repo.record(
+            org_id=original.org_id, company_id=original.company_id,
+            actor_user_id=posted_by, entity_type=_audit.ENTITY_VOUCHER,
+            entity_id=original.id, action=_audit.ACTION_CANCEL,
+            before=_audit.voucher_snapshot(original),
+            after=_audit.voucher_snapshot(refreshed), reason=reason)
     return refreshed
 
 
 def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
-                    reversal_date: date_t,
+                    reversal_date: date_t, reason: Optional[str] = None,
                     posted_by: Optional[uuid.UUID] = None,
                     posted_at: Optional[datetime] = None,
-                    narration: Optional[str] = None) -> dto.Voucher:
+                    narration: Optional[str] = None,
+                    audit_repo: Optional[AuditLogRepo] = None) -> dto.Voucher:
     """Reverse a posted voucher as of ``reversal_date`` (C3.4): post a NEW
     reversal voucher (own number) with the contra lines dated the reversal date,
     cross-link it, and leave the original ``posted``. Returns the reversal
     voucher.
 
+    ``reason`` is required (C4.3). When ``audit_repo`` is given, one
+    ``voucher.reverse`` row is written against the original (the internal
+    reversal post is NOT separately audited).
+
     ``reversal_date`` must fall within the original's financial year (the
     reversal shares the original's ``fy_id``); the post resolves/locks that FY's
-    period. Raises ``CorrectionError`` (not posted, or already reversed) /
-    ``posting.PeriodLocked``."""
+    period. Raises ``CorrectionError`` (not posted / no reason / already
+    reversed) / ``posting.PeriodLocked``."""
+    reason = _require_reason(reason)
     original = _load_posted(ports.voucher_repo, voucher_id)
     if original.reversal_voucher_id is not None:
         raise CorrectionError(
@@ -152,6 +185,7 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         lines=_contra_lines(original),
         narration=narration or f"Reversal of voucher {original.number}",
         created_by=posted_by)
+    # No audit_repo: the reverse action records the single audit row below.
     posting.post_voucher(voucher_id=reversal.id, posted_by=posted_by,
                          posted_at=posted_at, **ports.as_kwargs())
 
@@ -160,4 +194,13 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
     ports.voucher_repo.set_reversal_link(original.id, reversal.id)
     refreshed = ports.voucher_repo.get(reversal.id)
     assert refreshed is not None
+    if audit_repo is not None:
+        after = ports.voucher_repo.get(original.id)
+        assert after is not None
+        audit_repo.record(
+            org_id=original.org_id, company_id=original.company_id,
+            actor_user_id=posted_by, entity_type=_audit.ENTITY_VOUCHER,
+            entity_id=original.id, action=_audit.ACTION_REVERSE,
+            before=_audit.voucher_snapshot(original),
+            after=_audit.voucher_snapshot(after), reason=reason)
     return refreshed

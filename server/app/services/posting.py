@@ -38,6 +38,7 @@ from typing import Optional
 from app.domain import periods
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
+from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_entry_repo import LedgerEntryInput, LedgerEntryRepo
@@ -45,6 +46,7 @@ from app.ports.ledger_repo import LedgerRepo
 from app.ports.numbering_repo import NumberingRepo
 from app.ports.voucher_repo import VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
+from app.services import audit as _audit
 
 
 class PostingError(ValueError):
@@ -120,7 +122,8 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  financial_year_repo: FinancialYearRepo,
                  period_repo: FinancialPeriodRepo, voucher_id: uuid.UUID,
                  posted_by: Optional[uuid.UUID] = None,
-                 posted_at: Optional[datetime] = None) -> dto.Voucher:
+                 posted_at: Optional[datetime] = None,
+                 audit_repo: Optional[AuditLogRepo] = None) -> dto.Voucher:
     """Post a draft voucher into the immutable journal, idempotently (C2).
 
     Returns the posted voucher (with its gapless ``number``, ``status='posted'``
@@ -128,6 +131,12 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
     returns it unchanged. Raises ``LookupError`` (unknown id), ``PostingError``
     (not a draft), ``UnbalancedVoucher`` / ``InvalidLedgerReference`` (refused —
     writes nothing). Runs inside the caller's transaction (P7).
+
+    When ``audit_repo`` is given (the direct post path, C4.3), one
+    ``voucher.post`` audit row is written on a successful fresh post — NOT on the
+    idempotent no-op, and NOT for the internal contra posts of cancel/reverse/
+    FY-close (those callers pass no ``audit_repo`` and record their own one row
+    for the whole action, so each engine action leaves exactly one audit row).
     """
     voucher = voucher_repo.get(voucher_id)
     if voucher is None:
@@ -184,4 +193,14 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
 
     posted = voucher_repo.get(voucher_id)
     assert posted is not None
+
+    # C4.3 — audit the post (direct path only; internal contra posts pass no
+    # audit_repo so the correction/close action records the single row).
+    if audit_repo is not None:
+        audit_repo.record(
+            org_id=posted.org_id, company_id=posted.company_id,
+            actor_user_id=posted_by, entity_type=_audit.ENTITY_VOUCHER,
+            entity_id=posted.id, action=_audit.ACTION_POST,
+            before=_audit.voucher_snapshot(voucher),
+            after=_audit.voucher_snapshot(posted))
     return posted

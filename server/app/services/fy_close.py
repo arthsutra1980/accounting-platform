@@ -36,7 +36,9 @@ from app.domain import coa, periods as _p
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
+from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.voucher_repo import DraftLineInput
+from app.services import audit as _audit
 from app.services import corrections, periods as period_svc, posting, vouchers
 
 
@@ -154,7 +156,8 @@ def close_financial_year(*, ports: corrections.PostingPorts,
                          group_repo: AccountGroupRepo,
                          prior_fy_id: uuid.UUID, new_fy_id: uuid.UUID,
                          actor_user_id: Optional[uuid.UUID] = None,
-                         posted_at: Optional[datetime] = None
+                         posted_at: Optional[datetime] = None,
+                         audit_repo: Optional[AuditLogRepo] = None
                          ) -> Optional[dto.Voucher]:
     """Close ``prior_fy`` and open ``new_fy`` (C3.5). Locks all 12 of the prior
     FY's periods, marks it ``closed``, and generates the new FY's opening_balance
@@ -192,8 +195,15 @@ def close_financial_year(*, ports: corrections.PostingPorts,
             ports.period_repo.set_status(
                 period.id, status=_p.PERIOD_LOCKED, locked_by=actor_user_id,
                 locked_at=posted_at or datetime.now())
-    fy_repo.set_status(prior_fy.id, _p.FY_CLOSED)
-    # TODO C4: write an audit_logs row (actor_user_id, 'fy.close', before/after).
+    closed = fy_repo.set_status(prior_fy.id, _p.FY_CLOSED)
+    if audit_repo is not None:
+        after = _audit.fy_snapshot(closed)
+        after["opening_voucher_id"] = None if opening is None else str(opening.id)
+        audit_repo.record(
+            org_id=prior_fy.org_id, company_id=prior_fy.company_id,
+            actor_user_id=actor_user_id, entity_type=_audit.ENTITY_FY,
+            entity_id=prior_fy.id, action=_audit.ACTION_FY_CLOSE,
+            before=_audit.fy_snapshot(prior_fy), after=after)
     return opening
 
 
@@ -201,7 +211,8 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
                                group_repo: AccountGroupRepo,
                                prior_fy_id: uuid.UUID, new_fy_id: uuid.UUID,
                                actor_user_id: Optional[uuid.UUID] = None,
-                               posted_at: Optional[datetime] = None
+                               posted_at: Optional[datetime] = None,
+                               audit_repo: Optional[AuditLogRepo] = None
                                ) -> Optional[dto.Voucher]:
     """Re-derive the new FY's opening voucher after an authorised prior-period
     adjustment (C3.6). Allowed only while the prior FY is ``closed`` (not finally
@@ -232,24 +243,35 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
     stale = _find_opening_voucher(ports, new_fy, opening_vtype.id)
     if stale is not None:
         # Cancel the stale opening (same-dated contra, nets to 0); the new FY is
-        # open so this is allowed.
+        # open so this is allowed. No audit_repo — the regenerate action records
+        # the single audit row below, not the internal cancel.
         corrections.cancel_voucher(
             ports=ports, voucher_id=stale.id, posted_by=actor_user_id,
             posted_at=posted_at,
+            reason=f"Opening balances superseded (FY {prior_fy.label})",
             narration=f"Superseded opening balances (FY {prior_fy.label})")
 
     opening = _generate_opening(
         ports=ports, group_repo=group_repo, prior_fy=prior_fy, new_fy=new_fy,
         posted_by=actor_user_id, posted_at=posted_at)
-    # TODO C4: write an audit_logs row (actor_user_id, 'fy.opening.regenerate').
+    if audit_repo is not None:
+        audit_repo.record(
+            org_id=new_fy.org_id, company_id=new_fy.company_id,
+            actor_user_id=actor_user_id, entity_type=_audit.ENTITY_FY,
+            entity_id=prior_fy.id, action=_audit.ACTION_FY_OPENING_REGEN,
+            before=None,
+            after={"opening_voucher_id":
+                   None if opening is None else str(opening.id)})
     return opening
 
 
 def lock_financial_year(*, ports: corrections.PostingPorts, fy_id: uuid.UUID,
-                        actor_user_id: Optional[uuid.UUID] = None
+                        actor_user_id: Optional[uuid.UUID] = None,
+                        audit_repo: Optional[AuditLogRepo] = None
                         ) -> dto.FinancialYear:
     """Finally lock a ``closed`` FY (C3.6): its periods stay locked and its
     opening balances become fixed (regeneration/unlock refused thereafter).
+    When ``audit_repo`` is given, writes one ``fy.lock`` audit row (C4.3).
     Raises ``CloseError`` if the FY is not ``closed``."""
     fy_repo = ports.financial_year_repo
     fy = fy_repo.get(fy_id)
@@ -260,5 +282,10 @@ def lock_financial_year(*, ports: corrections.PostingPorts, fy_id: uuid.UUID,
             f"financial year {fy.label} is {fy.status!r}; only a closed FY can "
             f"be finally locked")
     locked = fy_repo.set_status(fy.id, _p.FY_LOCKED)
-    # TODO C4: write an audit_logs row (actor_user_id, 'fy.lock').
+    if audit_repo is not None:
+        audit_repo.record(
+            org_id=fy.org_id, company_id=fy.company_id,
+            actor_user_id=actor_user_id, entity_type=_audit.ENTITY_FY,
+            entity_id=fy.id, action=_audit.ACTION_FY_LOCK,
+            before=_audit.fy_snapshot(fy), after=_audit.fy_snapshot(locked))
     return locked

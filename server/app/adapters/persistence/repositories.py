@@ -98,6 +98,14 @@ def _ledger_entry(e: m.LedgerEntry) -> dto.LedgerEntry:
         posted_by=e.posted_by, posted_at=e.posted_at)
 
 
+def _audit_log(a: m.AuditLog) -> dto.AuditLog:
+    return dto.AuditLog(
+        id=a.id, org_id=a.org_id, company_id=a.company_id,
+        actor_user_id=a.actor_user_id, entity_type=a.entity_type,
+        entity_id=a.entity_id, action=a.action, before_json=a.before_json,
+        after_json=a.after_json, reason=a.reason, created_at=a.created_at)
+
+
 def _document(d: m.Document) -> dto.Document:
     return dto.Document(id=d.id, org_id=d.org_id, company_id=d.company_id,
                         filename=d.filename, storage_ref=d.storage_ref,
@@ -997,15 +1005,70 @@ class SqlLedgerEntryRepo:
                 .order_by(m.LedgerEntry.entry_date, m.LedgerEntry.line_no))
         return [_ledger_entry(e) for e in self._s.scalars(stmt)]
 
-    def ledger_balances(self, fy_id: uuid.UUID) -> List[LedgerBalance]:
+    def list_for_ledger(self, ledger_id: uuid.UUID, *,
+                        fy_id: Optional[uuid.UUID] = None,
+                        as_of: Optional[date] = None) -> List[dto.LedgerEntry]:
+        # One ledger's posted lines (oldest first) for the ledger view (C4.4).
+        # Uses the (company_id, ledger_id) index; RLS scopes to the company.
+        stmt = select(m.LedgerEntry).where(m.LedgerEntry.ledger_id == ledger_id)
+        if fy_id is not None:
+            stmt = stmt.where(m.LedgerEntry.fy_id == fy_id)
+        if as_of is not None:
+            stmt = stmt.where(m.LedgerEntry.entry_date <= as_of)
+        stmt = stmt.order_by(m.LedgerEntry.entry_date, m.LedgerEntry.line_no)
+        return [_ledger_entry(e) for e in self._s.scalars(stmt)]
+
+    def ledger_balances(self, fy_id: uuid.UUID, *,
+                        as_of: Optional[date] = None) -> List[LedgerBalance]:
         # Per-ledger SUM(debit)/SUM(credit) over a FY's posted journal, in
         # Decimal (NUMERIC aggregates stay Decimal). Uses the (company_id,
         # ledger_id) index via the fy filter; RLS already scopes to the company.
+        # ``as_of`` confines the sum to entries dated on or before that date
+        # (the as-of-date trial balance, C4.1).
         stmt = (select(m.LedgerEntry.ledger_id,
                        func.coalesce(func.sum(m.LedgerEntry.debit), 0),
                        func.coalesce(func.sum(m.LedgerEntry.credit), 0))
-                .where(m.LedgerEntry.fy_id == fy_id)
-                .group_by(m.LedgerEntry.ledger_id))
+                .where(m.LedgerEntry.fy_id == fy_id))
+        if as_of is not None:
+            stmt = stmt.where(m.LedgerEntry.entry_date <= as_of)
+        stmt = stmt.group_by(m.LedgerEntry.ledger_id)
         return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
                               credit_total=Decimal(c))
                 for lid, d, c in self._s.execute(stmt)]
+
+
+# ---------------------------------------------------------------------------
+# Audit trail (Phase C4) — append-only. The sole write is ``record`` (called by
+# the engine services on a state change); reads feed the audit drill-down. RLS
+# already scopes every query to the active company; ``record`` writes org/company
+# so the RLS WITH CHECK is satisfied.
+# ---------------------------------------------------------------------------
+class SqlAuditLogRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def record(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               actor_user_id: Optional[uuid.UUID], entity_type: str,
+               entity_id: uuid.UUID, action: str,
+               before: Optional[dict] = None, after: Optional[dict] = None,
+               reason: Optional[str] = None) -> dto.AuditLog:
+        a = m.AuditLog(
+            org_id=org_id, company_id=company_id, actor_user_id=actor_user_id,
+            entity_type=entity_type, entity_id=entity_id, action=action,
+            before_json=before, after_json=after, reason=reason)
+        self._s.add(a)
+        self._s.flush()
+        self._s.refresh(a)
+        return _audit_log(a)
+
+    def list_for_company(self, company_id: uuid.UUID, *,
+                         entity_type: Optional[str] = None,
+                         entity_id: Optional[uuid.UUID] = None
+                         ) -> List[dto.AuditLog]:
+        stmt = select(m.AuditLog).where(m.AuditLog.company_id == company_id)
+        if entity_type is not None:
+            stmt = stmt.where(m.AuditLog.entity_type == entity_type)
+        if entity_id is not None:
+            stmt = stmt.where(m.AuditLog.entity_id == entity_id)
+        stmt = stmt.order_by(m.AuditLog.created_at.desc())
+        return [_audit_log(a) for a in self._s.scalars(stmt)]

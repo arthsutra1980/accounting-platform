@@ -22,19 +22,37 @@ COMPANY_READ = "company:read"
 USERS_MANAGE = "users:manage"      # invite / assign / revoke (Users & access)
 ORG_MANAGE = "org:manage"          # create companies, manage the org
 
-_ALL = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ, USERS_MANAGE, ORG_MANAGE}
+# Accounting engine (Module 6, Phase C4.4). Maker-checker (SRS §6, ADR-0016):
+# the *maker* creates/edits drafts; the *checker* posts/corrects and controls
+# periods. Reports (trial balance, ledger view) follow the read grant.
+VOUCHERS_READ = "vouchers:read"    # view vouchers (drafts + posted)
+VOUCHERS_WRITE = "vouchers:write"  # create / edit / delete a DRAFT (maker)
+VOUCHERS_POST = "vouchers:post"    # post / cancel / reverse (checker)
+PERIODS_MANAGE = "periods:manage"  # create FY, period lock/unlock, FY close/lock
+REPORTS_READ = "reports:read"      # trial balance, ledger view
+
+_ENGINE_ALL = {VOUCHERS_READ, VOUCHERS_WRITE, VOUCHERS_POST, PERIODS_MANAGE,
+               REPORTS_READ}
+
+_ALL = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ, USERS_MANAGE,
+        ORG_MANAGE} | _ENGINE_ALL
 _BOOKKEEPER = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ}
+# Maker: capture + edit drafts and read; cannot post/correct or lock periods.
+_MAKER = _BOOKKEEPER | {VOUCHERS_READ, VOUCHERS_WRITE, REPORTS_READ}
+# Checker: everything a maker can do, plus post/cancel/reverse + period control.
+_CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE}
 
 # role key -> permission set
 ROLE_PERMISSIONS: dict[str, Set[str]] = {
     "platform_admin": set(_ALL),
     "org_admin": set(_ALL),
-    "ca_professional": set(_BOOKKEEPER),
-    "accountant": set(_BOOKKEEPER),
-    "business_owner": set(_BOOKKEEPER),
-    "finance_manager": set(_BOOKKEEPER),
-    "data_entry_operator": set(_BOOKKEEPER),
-    "auditor": {DOCUMENTS_READ, COMPANY_READ},   # read-only
+    "ca_professional": set(_CHECKER),
+    "accountant": set(_MAKER),
+    "business_owner": set(_CHECKER),
+    "finance_manager": set(_CHECKER),
+    "data_entry_operator": set(_MAKER),
+    # Read-only: can view vouchers + reports, but change nothing.
+    "auditor": {DOCUMENTS_READ, COMPANY_READ, VOUCHERS_READ, REPORTS_READ},
 }
 
 
