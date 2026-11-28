@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional, Protocol
 
@@ -84,4 +84,21 @@ class VoucherRepo(Protocol):
     def delete(self, voucher_id: uuid.UUID) -> bool:
         """Delete a voucher; its lines cascade. Returns False if it did not
         exist."""
+        ...
+
+    def mark_posted(self, voucher_id: uuid.UUID, *,
+                    posted_by: Optional[uuid.UUID],
+                    posted_at: datetime) -> int:
+        """The guarded one-way draft→posted transition (ADR-0025 #4):
+        ``UPDATE vouchers SET status='posted', posted_by, posted_at
+        WHERE id=? AND status='draft'``. Returns the affected row count — **1**
+        if this call claimed the voucher, **0** if it was already posted or not a
+        draft (the idempotency / concurrency guard). The row lock it takes
+        serialises concurrent posts of the same voucher."""
+        ...
+
+    def set_number(self, voucher_id: uuid.UUID, number: str) -> None:
+        """Stamp the gapless voucher number assigned at post (C2.2), inside the
+        posting transaction. Only called after ``mark_posted`` claimed the
+        voucher."""
         ...

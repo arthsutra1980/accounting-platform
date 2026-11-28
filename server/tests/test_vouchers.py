@@ -91,8 +91,12 @@ def test_create_draft_has_lines_and_no_ledger(db, set_tenant):
     assert v.lines[0].debit == Decimal("100.00")
     assert v.lines[1].credit == Decimal("100.00")
 
-    # drafts write no ledger_entries — the table does not even exist yet (C2).
-    assert not inspect(db.get_bind()).has_table("ledger_entries")
+    # drafts write no ledger_entries (the immutable journal is POST-only, C2).
+    assert inspect(db.get_bind()).has_table("ledger_entries")  # exists since C2
+    entry_count = db.execute(
+        text("SELECT count(*) FROM ledger_entries WHERE voucher_id=:i"),
+        {"i": v.id}).scalar()
+    assert entry_count == 0
 
 
 # --- C1.2: editing a draft; a posted voucher is immutable --------------------

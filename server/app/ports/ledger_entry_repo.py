@@ -1,0 +1,58 @@
+"""Port: the immutable posted journal (Phase C2, ADR-0020).
+
+``ledger_entries`` is append-only — the book of record. This port deliberately
+exposes **no update or delete**: the only write is ``add_entries`` (called once,
+inside the posting transaction, by ``app.services.posting``), and the DB trigger
+added in the C2 migration rejects any UPDATE/DELETE even via direct SQL (C2.5).
+Reads are for verification / trial balance (C4). Money crosses as ``Decimal``
+(ADR-0021).
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date as date_t
+from datetime import datetime
+from decimal import Decimal
+from typing import List, Optional, Protocol
+
+from .dto import LedgerEntry
+
+_ZERO = Decimal("0.00")
+
+
+@dataclass(frozen=True)
+class LedgerEntryInput:
+    """One posted journal line to append (already Decimal-quantized). ``line_no``
+    mirrors the source draft line; ``period_id`` is NULL until C3 wires periods."""
+
+    ledger_id: uuid.UUID
+    line_no: int
+    entry_date: date_t
+    debit: Decimal = _ZERO
+    credit: Decimal = _ZERO
+    narration: Optional[str] = None
+    bill_ref: Optional[str] = None
+    bill_type: Optional[str] = None
+    cost_centre_id: Optional[uuid.UUID] = None
+    period_id: Optional[uuid.UUID] = None
+
+
+class LedgerEntryRepo(Protocol):
+    def add_entries(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                    fy_id: uuid.UUID, voucher_id: uuid.UUID,
+                    posted_by: Optional[uuid.UUID],
+                    posted_at: datetime,
+                    entries: List[LedgerEntryInput]) -> List[LedgerEntry]:
+        """Append the posted journal for one voucher (the sole writer). The
+        ``(voucher_id, line_no)`` UNIQUE makes a replayed posting set collide, so
+        a double-post writes at most one journal."""
+        ...
+
+    def list_for_voucher(self, voucher_id: uuid.UUID) -> List[LedgerEntry]:
+        """The posted journal lines for one voucher (ordered by ``line_no``)."""
+        ...
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[LedgerEntry]:
+        """Every posted journal line for a company (verification / tests)."""
+        ...

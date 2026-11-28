@@ -176,6 +176,29 @@ class Voucher:
 
 
 @dataclass(frozen=True)
+class LedgerEntry:
+    """One immutable posted journal line (ADR-0020). A read snapshot of a
+    ``ledger_entries`` row; the posted journal is never mutated through a DTO."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    voucher_id: uuid.UUID
+    ledger_id: uuid.UUID
+    period_id: Optional[uuid.UUID]
+    line_no: int
+    entry_date: date
+    debit: Decimal
+    credit: Decimal
+    narration: Optional[str]
+    bill_ref: Optional[str]
+    bill_type: Optional[str]
+    cost_centre_id: Optional[uuid.UUID]
+    posted_by: Optional[uuid.UUID]
+    posted_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
 class Document:
     id: uuid.UUID
     org_id: uuid.UUID

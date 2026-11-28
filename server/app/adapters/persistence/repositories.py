@@ -20,8 +20,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.clients import fill_state_code
+from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
+from app.ports.ledger_entry_repo import LedgerEntryInput
 from app.ports.ledger_repo import DuplicateLedgerName
 from app.ports.party_repo import DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
@@ -83,6 +85,16 @@ def _voucher(v: m.Voucher) -> dto.Voucher:
         reversal_voucher_id=v.reversal_voucher_id, created_by=v.created_by,
         posted_by=v.posted_by, posted_at=v.posted_at, created_at=v.created_at,
         lines=[_voucher_line(ln) for ln in v.lines])
+
+
+def _ledger_entry(e: m.LedgerEntry) -> dto.LedgerEntry:
+    return dto.LedgerEntry(
+        id=e.id, org_id=e.org_id, company_id=e.company_id, fy_id=e.fy_id,
+        voucher_id=e.voucher_id, ledger_id=e.ledger_id, period_id=e.period_id,
+        line_no=e.line_no, entry_date=e.entry_date, debit=e.debit,
+        credit=e.credit, narration=e.narration, bill_ref=e.bill_ref,
+        bill_type=e.bill_type, cost_centre_id=e.cost_centre_id,
+        posted_by=e.posted_by, posted_at=e.posted_at)
 
 
 def _document(d: m.Document) -> dto.Document:
@@ -756,3 +768,115 @@ class SqlVoucherRepo:
         self._s.delete(v)
         self._s.flush()
         return True
+
+    def mark_posted(self, voucher_id: uuid.UUID, *,
+                    posted_by: Optional[uuid.UUID],
+                    posted_at: datetime) -> int:
+        # The guarded, atomic draft→posted transition (ADR-0025 #4). A single
+        # conditional UPDATE: the DB re-evaluates ``status='draft'`` while
+        # holding the row lock, so two concurrent posts of the same voucher can
+        # never both match — the first flips it to 'posted', the second sees 0
+        # rows. ``synchronize_session='fetch'`` keeps any in-session Voucher
+        # object consistent with the new status.
+        result = self._s.execute(
+            update(m.Voucher)
+            .where(m.Voucher.id == voucher_id, m.Voucher.status == "draft")
+            .values(status="posted", posted_by=posted_by, posted_at=posted_at)
+            .execution_options(synchronize_session="fetch"))
+        self._s.flush()
+        return result.rowcount
+
+    def set_number(self, voucher_id: uuid.UUID, number: str) -> None:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            raise LookupError(f"voucher {voucher_id} not found")
+        v.number = number
+        self._s.flush()
+
+
+# ---------------------------------------------------------------------------
+# Gapless voucher numbering (Phase C2.2, ADR-0025 #3). The series counter row is
+# SELECT … FOR UPDATE'd (find-or-create on first use) so concurrent posts of one
+# series are serialised and numbers are consecutive + gapless; the increment
+# lives in the caller's posting transaction, so a rollback releases the number.
+# ---------------------------------------------------------------------------
+class SqlNumberingRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def next_number(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                    voucher_type_id: uuid.UUID, fy_id: uuid.UUID,
+                    prefix: str, width: int) -> str:
+        # Lock the series row (create it on first use for this company×type×FY).
+        seq = self._s.scalar(
+            select(m.VoucherNumberSequence)
+            .where(m.VoucherNumberSequence.company_id == company_id,
+                   m.VoucherNumberSequence.voucher_type_id == voucher_type_id,
+                   m.VoucherNumberSequence.fy_id == fy_id)
+            .with_for_update())
+        if seq is None:
+            # First number of this series. Insert, then re-SELECT FOR UPDATE so
+            # the row is lock-held for this transaction (a concurrent inserter
+            # collides on the series UNIQUE and retries into the locked branch).
+            try:
+                with self._s.begin_nested():
+                    seq = m.VoucherNumberSequence(
+                        org_id=org_id, company_id=company_id,
+                        voucher_type_id=voucher_type_id, fy_id=fy_id,
+                        last_number=0, prefix=prefix, width=width)
+                    self._s.add(seq)
+                    self._s.flush()
+            except IntegrityError:
+                seq = None
+            seq = self._s.scalar(
+                select(m.VoucherNumberSequence)
+                .where(m.VoucherNumberSequence.company_id == company_id,
+                       m.VoucherNumberSequence.voucher_type_id == voucher_type_id,
+                       m.VoucherNumberSequence.fy_id == fy_id)
+                .with_for_update())
+        seq.last_number += 1
+        self._s.flush()
+        return format_voucher_number(seq.prefix, seq.last_number, seq.width)
+
+
+# ---------------------------------------------------------------------------
+# The immutable posted journal (Phase C2, ADR-0020). Append-only: the sole write
+# is add_entries (one voucher's journal, at POST); no update/delete exists here
+# and the DB trigger (C2 migration) rejects mutation even via raw SQL. Reads feed
+# verification + the trial balance (C4). RLS already scopes every query.
+# ---------------------------------------------------------------------------
+class SqlLedgerEntryRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def add_entries(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                    fy_id: uuid.UUID, voucher_id: uuid.UUID,
+                    posted_by: Optional[uuid.UUID], posted_at: datetime,
+                    entries: List[LedgerEntryInput]) -> List[dto.LedgerEntry]:
+        rows = [
+            m.LedgerEntry(
+                org_id=org_id, company_id=company_id, fy_id=fy_id,
+                voucher_id=voucher_id, ledger_id=e.ledger_id,
+                period_id=e.period_id, line_no=e.line_no,
+                entry_date=e.entry_date, debit=e.debit, credit=e.credit,
+                narration=e.narration, bill_ref=e.bill_ref,
+                bill_type=e.bill_type, cost_centre_id=e.cost_centre_id,
+                posted_by=posted_by, posted_at=posted_at)
+            for e in entries]
+        self._s.add_all(rows)
+        self._s.flush()
+        for r in rows:
+            self._s.refresh(r)
+        return [_ledger_entry(r) for r in rows]
+
+    def list_for_voucher(self, voucher_id: uuid.UUID) -> List[dto.LedgerEntry]:
+        stmt = (select(m.LedgerEntry)
+                .where(m.LedgerEntry.voucher_id == voucher_id)
+                .order_by(m.LedgerEntry.line_no))
+        return [_ledger_entry(e) for e in self._s.scalars(stmt)]
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[dto.LedgerEntry]:
+        stmt = (select(m.LedgerEntry)
+                .where(m.LedgerEntry.company_id == company_id)
+                .order_by(m.LedgerEntry.entry_date, m.LedgerEntry.line_no))
+        return [_ledger_entry(e) for e in self._s.scalars(stmt)]

@@ -37,7 +37,9 @@ from .ports.financial_year_repo import FinancialYearRepo
 from .ports.identity_provider import IdentityProvider
 from .ports.invitation_repo import InvitationRepo
 from .ports.invoice_extractor import InvoiceExtractor
+from .ports.ledger_entry_repo import LedgerEntryRepo
 from .ports.ledger_repo import LedgerRepo
+from .ports.numbering_repo import NumberingRepo
 from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
@@ -147,6 +149,18 @@ def get_voucher_type_repo(db=Depends(get_db)) -> VoucherTypeRepo:
 # request's RLS-scoped session like the masters-lite repos.
 def get_voucher_repo(db=Depends(get_db)) -> VoucherRepo:
     return repo.SqlVoucherRepo(db)
+
+
+# Posting engine (Module 6, Phase C2): the gapless numbering counter and the
+# immutable journal. Tenant-data — same request-scoped RLS session. The posting
+# service (app.services.posting) composes these with the voucher/type/ledger
+# repos inside the request's one transaction.
+def get_numbering_repo(db=Depends(get_db)) -> NumberingRepo:
+    return repo.SqlNumberingRepo(db)
+
+
+def get_ledger_entry_repo(db=Depends(get_db)) -> LedgerEntryRepo:
+    return repo.SqlLedgerEntryRepo(db)
 
 
 # ---------------------------------------------------------------------------

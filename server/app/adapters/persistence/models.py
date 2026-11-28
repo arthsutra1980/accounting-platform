@@ -562,3 +562,80 @@ class VoucherLine(Base):
     cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
 
     voucher: Mapped["Voucher"] = relationship(back_populates="lines")
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — the immutable journal (Module 6, Phase C2). The two-tier
+# ledger's SECOND tier (ADR-0020): the append-only book of record. Written ONCE,
+# atomically, at POST (the posting service, ``app.services.posting``) and never
+# UPDATEd or DELETEd — the immutability is guaranteed structurally by a DB
+# trigger (the C2 migration), not by runtime discipline. All balances / trial
+# balance / reports derive from this table by aggregation (ADR-0020 §2), so there
+# is no stored running balance to drift. Grain = one row per posted voucher line
+# (voucher × ledger × side), mirroring the draft ``voucher_lines`` plus posting
+# metadata. Money is ``NUMERIC(18,2)`` ↔ ``Decimal`` (ADR-0021), never float.
+# ---------------------------------------------------------------------------
+class LedgerEntry(Base):
+    """One immutable posted Dr/Cr line (ADR-0020 §1/§2). Append-only: there is no
+    ``updated_at`` and the repository exposes no update/delete; a BEFORE UPDATE OR
+    DELETE trigger (C2.5) rejects any mutation even via direct SQL.
+
+    Carries the posting metadata the draft line lacks: ``fy_id``, ``entry_date``
+    (the posted voucher's date), ``period_id`` (the monthly period — **nullable
+    and left NULL until C3**, which builds ``financial_periods`` and stamps it;
+    there is deliberately **no FK** on it yet), ``posted_by`` / ``posted_at``.
+    ``line_no`` mirrors the source draft line and, with the
+    ``uq_ledger_entries_voucher_line`` UNIQUE, structurally guarantees **one
+    posted journal per voucher** (ADR-0025 #4's partial-unique guard — a second
+    posting set for the same voucher collides), behind the posting service's
+    conditional ``status='draft'`` transition.
+
+    ``bill_ref`` / ``bill_type`` (ADR-0025 #7) and ``cost_centre_id`` (ADR-0025
+    #8) are carried from the draft line as captured seams; their engines are
+    deferred. ``cost_centre_id`` carries no FK (the master does not exist yet),
+    mirroring ``voucher_lines``.
+    """
+
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        # Exactly one of debit/credit non-zero, same as the draft line
+        # (ADR-0020 §3) — the posted journal is a clean Dr/Cr fact table.
+        CheckConstraint("(debit = 0) <> (credit = 0)", name="dr_xor_cr"),
+        # One posted journal per voucher: a replayed posting set collides here
+        # (ADR-0025 #4 partial-unique guard, behind the status-transition guard).
+        UniqueConstraint("voucher_id", "line_no",
+                         name="uq_ledger_entries_voucher_line"),
+        # Balance aggregation (trial balance, ledger view — C4).
+        Index("ix_ledger_entries_company_ledger", "company_id", "ledger_id"),
+        Index("ix_ledger_entries_company_entry_date", "company_id", "entry_date"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    ledger_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("ledgers.id", ondelete="RESTRICT"),
+        nullable=False)
+    # Monthly period (ADR-0025 #6). C3 builds financial_periods + the FK and
+    # stamps this; NULL + no FK until then (TODO C3: wire period_id → periods).
+    period_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    entry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    debit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    credit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    narration: Mapped[Optional[str]] = mapped_column(Text)
+    bill_ref: Mapped[Optional[str]] = mapped_column(String(64))
+    bill_type: Mapped[Optional[str]] = mapped_column(String(16))
+    cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+    posted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())

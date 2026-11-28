@@ -1,0 +1,146 @@
+"""Posting engine (Phase C2.2–C2.4) — the sole writer of the immutable journal.
+
+Turns a balanced ``draft`` voucher into posted ``ledger_entries`` (ADR-0020), in
+**one DB transaction**, idempotently (ADR-0025 #4), with a gapless number
+assigned at post (ADR-0025 #3). The transaction is the caller's (``get_db`` opens
+one per request; a test shares one): this service only orchestrates the ports, so
+either everything commits or — on any refusal — the whole post rolls back and
+**nothing is written** (C2.4). Domain stays ORM-free (P3); money routes through
+``app.domain.money``.
+
+The post, in order:
+  1. **Validate first** (C2.4): the voucher must be a ``draft`` with lines that
+     balance (``SUM(debit) = SUM(credit)`` in ``Decimal``) and reference only
+     valid ledgers of this company. A failure raises before any write, so the
+     transaction rolls back having written nothing.
+  2. **Claim** (C2.3, idempotency): the guarded ``UPDATE … WHERE status='draft'``
+     (``VoucherRepo.mark_posted``). Exactly one caller claims a given voucher; a
+     second/concurrent post sees 0 rows affected and returns the already-posted
+     voucher unchanged — a true no-op (writes no second journal).
+  3. **Number** (C2.2): allocate the next gapless series number under the
+     row-locked counter and stamp it on the voucher — inside this same
+     transaction, so a rollback releases the number (no gap).
+  4. **Journal** (ADR-0020): append one ``ledger_entries`` row per draft line,
+     mirroring its ledger + Dr/Cr + bill/cost-centre seams, with posting
+     metadata. ``period_id`` is left NULL until C3 wires ``financial_periods``.
+
+Posting is never an edit: corrections to a posted voucher go through
+cancel/reverse (C3), never by mutating ``ledger_entries`` (the DB trigger from
+the C2 migration forbids it structurally).
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from app.domain.money import ZERO, quantize_money
+from app.ports import dto
+from app.ports.ledger_entry_repo import LedgerEntryInput, LedgerEntryRepo
+from app.ports.ledger_repo import LedgerRepo
+from app.ports.numbering_repo import NumberingRepo
+from app.ports.voucher_repo import VoucherRepo
+from app.ports.voucher_type_repo import VoucherTypeRepo
+
+
+class PostingError(ValueError):
+    """A voucher cannot be posted (not a draft, or a broken reference). The post
+    transaction rolls back, writing nothing (C2.4)."""
+
+
+class UnbalancedVoucher(PostingError):
+    """Posting was refused because ``SUM(debit) != SUM(credit)`` (ADR-0020)."""
+
+
+class InvalidLedgerReference(PostingError):
+    """A line references a ledger that does not exist in this company."""
+
+
+def _validate(voucher: dto.Voucher, ledgers: LedgerRepo) -> None:
+    """Refuse an empty, unbalanced, or bad-reference voucher BEFORE any write.
+
+    Raises (``UnbalancedVoucher`` / ``InvalidLedgerReference``) so the posting
+    transaction rolls back having written nothing (C2.4).
+    """
+    if not voucher.lines:
+        raise UnbalancedVoucher(
+            f"voucher {voucher.id} has no lines; nothing to post")
+    for ln in voucher.lines:
+        led = ledgers.get(ln.ledger_id)
+        if led is None or led.company_id != voucher.company_id:
+            raise InvalidLedgerReference(
+                f"voucher {voucher.id} line {ln.line_no} references ledger "
+                f"{ln.ledger_id} which is not a valid ledger of this company")
+    total_debit = sum((ln.debit for ln in voucher.lines), ZERO)
+    total_credit = sum((ln.credit for ln in voucher.lines), ZERO)
+    if quantize_money(total_debit) != quantize_money(total_credit):
+        raise UnbalancedVoucher(
+            f"voucher {voucher.id} is unbalanced: debit {total_debit} != "
+            f"credit {total_credit}; posting refused (ADR-0020)")
+
+
+def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
+                 entry_repo: LedgerEntryRepo, voucher_type_repo: VoucherTypeRepo,
+                 ledger_repo: LedgerRepo, voucher_id: uuid.UUID,
+                 posted_by: Optional[uuid.UUID] = None,
+                 posted_at: Optional[datetime] = None) -> dto.Voucher:
+    """Post a draft voucher into the immutable journal, idempotently (C2).
+
+    Returns the posted voucher (with its gapless ``number``, ``status='posted'``
+    and posting stamps). Posting an already-posted voucher is a no-op that
+    returns it unchanged. Raises ``LookupError`` (unknown id), ``PostingError``
+    (not a draft), ``UnbalancedVoucher`` / ``InvalidLedgerReference`` (refused —
+    writes nothing). Runs inside the caller's transaction (P7).
+    """
+    voucher = voucher_repo.get(voucher_id)
+    if voucher is None:
+        raise LookupError(f"voucher {voucher_id} not found")
+    if voucher.status == "posted":
+        return voucher                       # idempotent: already posted
+    if voucher.status != "draft":
+        raise PostingError(
+            f"voucher {voucher_id} is {voucher.status!r}; only a draft can be "
+            f"posted (corrections go through cancel/reverse — C3)")
+
+    # C2.4 — validate before mutating anything, so a refusal writes nothing.
+    _validate(voucher, ledger_repo)
+
+    # C2.3 — guarded, atomic claim of the voucher (idempotency + concurrency).
+    posted_at = posted_at or datetime.now(timezone.utc)
+    claimed = voucher_repo.mark_posted(
+        voucher_id, posted_by=posted_by, posted_at=posted_at)
+    if claimed == 0:
+        # Lost the race (a concurrent post already claimed it) → no-op.
+        already = voucher_repo.get(voucher_id)
+        assert already is not None
+        return already
+
+    # C2.2 — assign the gapless number inside this transaction.
+    vtype = voucher_type_repo.get(voucher.voucher_type_id)
+    if vtype is None:
+        raise PostingError(
+            f"voucher type {voucher.voucher_type_id} not found for "
+            f"voucher {voucher_id}")
+    number = numbering_repo.next_number(
+        org_id=voucher.org_id, company_id=voucher.company_id,
+        voucher_type_id=voucher.voucher_type_id, fy_id=voucher.fy_id,
+        prefix=vtype.number_prefix, width=vtype.number_width)
+    voucher_repo.set_number(voucher_id, number)
+
+    # ADR-0020 — append the immutable journal mirroring the draft lines. The
+    # monthly period (period_id) is stamped NULL until C3 wires it (TODO C3).
+    entries = [
+        LedgerEntryInput(
+            ledger_id=ln.ledger_id, line_no=ln.line_no, entry_date=voucher.date,
+            debit=ln.debit, credit=ln.credit, narration=ln.narration,
+            bill_ref=ln.bill_ref, bill_type=ln.bill_type,
+            cost_centre_id=ln.cost_centre_id, period_id=None)
+        for ln in voucher.lines]
+    entry_repo.add_entries(
+        org_id=voucher.org_id, company_id=voucher.company_id,
+        fy_id=voucher.fy_id, voucher_id=voucher_id, posted_by=posted_by,
+        posted_at=posted_at, entries=entries)
+
+    posted = voucher_repo.get(voucher_id)
+    assert posted is not None
+    return posted
