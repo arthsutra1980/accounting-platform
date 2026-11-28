@@ -43,6 +43,7 @@ from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
 from .ports.session_store import SessionStore
 from .ports.user_repo import UserRepo
+from .ports.voucher_repo import VoucherRepo
 from .ports.voucher_type_repo import VoucherTypeRepo
 from .settings import Settings
 
@@ -140,6 +141,12 @@ def get_ledger_repo(db=Depends(get_db)) -> LedgerRepo:
 
 def get_voucher_type_repo(db=Depends(get_db)) -> VoucherTypeRepo:
     return repo.SqlVoucherTypeRepo(db)
+
+
+# Voucher + draft lines (Module 6, Phase C1). Tenant-data — binds to the
+# request's RLS-scoped session like the masters-lite repos.
+def get_voucher_repo(db=Depends(get_db)) -> VoucherRepo:
+    return repo.SqlVoucherRepo(db)
 
 
 # ---------------------------------------------------------------------------

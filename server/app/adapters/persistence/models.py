@@ -24,8 +24,11 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import (Boolean, Date, DateTime, ForeignKey, Index, Integer,
-                        String, Text, UniqueConstraint, func, text)
+from decimal import Decimal
+
+from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, ForeignKey,
+                        Index, Integer, Numeric, String, Text,
+                        UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -440,3 +443,122 @@ class VoucherNumberSequence(Base):
                                         server_default=text("''"))
     width: Mapped[int] = mapped_column(Integer, nullable=False,
                                        server_default=text("4"))
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — vouchers + draft lines (Module 6, Phase C1). The two-tier
+# ledger's FIRST tier (ADR-0020): a voucher is captured/edited as mutable draft
+# ``voucher_lines``; the immutable ``ledger_entries`` tier (C2) is written only
+# at POST. A draft touches no ledger. Money enters here — ``debit``/``credit``
+# are ``NUMERIC(18,2)`` ↔ Python ``Decimal`` (ADR-0021), never float.
+# ---------------------------------------------------------------------------
+class Voucher(TimestampMixin, Base):
+    """A voucher header (ADR-0020 §6). Created as a ``draft`` with mutable
+    ``voucher_lines`` and NO ledger impact; ``number`` is NULL until POST (C2),
+    which stamps ``posted_by``/``posted_at`` and writes the immutable journal.
+
+    Corrections never edit a posted voucher — the self-referential links record a
+    cancellation (same-dated contra, original → ``cancelled``,
+    ``cancelled_by_voucher_id``) or a reversal (new dated voucher;
+    ``reverses_voucher_id`` on the reversal, ``reversal_voucher_id`` on the
+    original, which stays ``posted``) — ADR-0025 #5. Those flows are built in C3;
+    the columns are the seam.
+
+    ``source`` + ``source_document_id`` carry the idempotency unit for the
+    extraction→draft bridge (ADR-0025 #4): a UNIQUE
+    ``(company_id, source, source_document_id, voucher_type_id)`` stops a replayed
+    pipeline spawning duplicate drafts. ``source_document_id`` is NULL for manual
+    vouchers, so (NULLs distinct) manual entry is never deduped — only an
+    extraction tied to a real document is.
+    """
+
+    __tablename__ = "vouchers"
+    __table_args__ = (
+        UniqueConstraint("company_id", "source", "source_document_id",
+                         "voucher_type_id",
+                         name="uq_vouchers_source_document"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    voucher_type_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("voucher_types.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    # NULL until POST — abandoned drafts must not burn a gapless number (ADR-0025 #3).
+    number: Mapped[Optional[str]] = mapped_column(String(32))
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    # draft | posted | cancelled | reversed
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'draft'"))
+    narration: Mapped[Optional[str]] = mapped_column(Text)
+    # manual | extraction
+    source: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'manual'"))
+    source_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"))
+    cancelled_by_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
+    reverses_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
+    reversal_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    posted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    posted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    lines: Mapped[list["VoucherLine"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan",
+        order_by="VoucherLine.line_no")
+
+
+class VoucherLine(Base):
+    """One Dr/Cr line of a voucher's draft (ADR-0020 §1/§3). Mutable only while
+    the parent voucher is ``draft``; deleting the voucher cascades its lines.
+
+    ``debit`` / ``credit`` are ``NUMERIC(18,2)`` (↔ ``Decimal``, ADR-0021);
+    **exactly one is non-zero** per line (the ``ck_voucher_lines_dr_xor_cr`` CHECK,
+    ADR-0020 §3). Tax is modelled as its own lines against the tax-head ledgers,
+    not as columns — so a line is purely an amount against one ledger. ``bill_ref``
+    /``bill_type`` (ADR-0025 #7) and ``cost_centre_id`` (ADR-0025 #8) are captured
+    seams; their engines are deferred. ``cost_centre_id`` carries no FK on purpose
+    — the ``cost_centres`` master does not exist yet.
+
+    Carries ``org_id`` + ``company_id`` so the uniform tenant RLS policy applies
+    to the child table too (ADR-0013/0016), mirroring ``ledger_entries``.
+    """
+
+    __tablename__ = "voucher_lines"
+    __table_args__ = (
+        # ADR-0020 §3: exactly one of debit/credit is non-zero on every line.
+        CheckConstraint("(debit = 0) <> (credit = 0)", name="dr_xor_cr"),
+        UniqueConstraint("voucher_id", "line_no",
+                         name="uq_voucher_lines_voucher_line_no"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    ledger_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("ledgers.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    debit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    credit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    narration: Mapped[Optional[str]] = mapped_column(Text)
+    bill_ref: Mapped[Optional[str]] = mapped_column(String(64))
+    # new | against | advance | on_account
+    bill_type: Mapped[Optional[str]] = mapped_column(String(16))
+    cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+
+    voucher: Mapped["Voucher"] = relationship(back_populates="lines")

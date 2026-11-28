@@ -13,7 +13,8 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Optional
+from decimal import Decimal
+from typing import List, Optional
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,45 @@ class VoucherType:
     number_prefix: str
     number_width: int
     is_system: bool
+
+
+@dataclass(frozen=True)
+class VoucherLine:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    voucher_id: uuid.UUID
+    ledger_id: uuid.UUID
+    line_no: int
+    debit: Decimal
+    credit: Decimal
+    narration: Optional[str]
+    bill_ref: Optional[str]
+    bill_type: Optional[str]
+    cost_centre_id: Optional[uuid.UUID]
+
+
+@dataclass(frozen=True)
+class Voucher:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    voucher_type_id: uuid.UUID
+    number: Optional[str]
+    date: date
+    status: str
+    narration: Optional[str]
+    source: str
+    source_document_id: Optional[uuid.UUID]
+    cancelled_by_voucher_id: Optional[uuid.UUID]
+    reverses_voucher_id: Optional[uuid.UUID]
+    reversal_voucher_id: Optional[uuid.UUID]
+    created_by: Optional[uuid.UUID]
+    posted_by: Optional[uuid.UUID]
+    posted_at: Optional[datetime]
+    created_at: Optional[datetime] = None
+    lines: List[VoucherLine] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

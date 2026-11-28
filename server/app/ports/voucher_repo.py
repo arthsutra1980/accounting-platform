@@ -1,0 +1,87 @@
+"""Port: vouchers + their draft lines (Phase C1).
+
+Tenant-data under RLS. A voucher is created as a ``draft`` with mutable
+``voucher_lines`` and NO ledger impact (ADR-0020 — the immutable ``ledger_entries``
+tier is written only at POST, C2). This port covers the draft tier: create / edit
+/ delete a draft with lines, look one up (by id or by its extraction
+source-document key), and sum its lines.
+
+Money crosses this port as ``Decimal`` (ADR-0021) — the service quantizes via
+``app.domain.money`` before handing lines here; the adapter persists them to the
+``NUMERIC(18,2)`` columns and the DB CHECK (exactly one of debit/credit non-zero)
+is the structural backstop.
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import List, Optional, Protocol
+
+from .dto import Voucher
+
+_ZERO = Decimal("0.00")
+
+
+class DuplicateVoucherSource(ValueError):
+    """A draft already exists for this ``(company, source, source_document_id,
+    voucher_type)`` — the extraction idempotency key (ADR-0025 #4). Callers catch
+    this to return the existing draft rather than create a duplicate."""
+
+
+@dataclass(frozen=True)
+class DraftLineInput:
+    """One draft line as handed to the repo (already Decimal-quantized by the
+    service). ``line_no`` is assigned by the adapter from the list order, so the
+    caller just supplies the lines in the order they should appear."""
+
+    ledger_id: uuid.UUID
+    debit: Decimal = _ZERO
+    credit: Decimal = _ZERO
+    narration: Optional[str] = None
+    bill_ref: Optional[str] = None
+    bill_type: Optional[str] = None
+    cost_centre_id: Optional[uuid.UUID] = None
+
+
+class VoucherRepo(Protocol):
+    def get(self, voucher_id: uuid.UUID) -> Optional[Voucher]:
+        """The voucher with its lines (ordered by ``line_no``), or None."""
+        ...
+
+    def find_by_source_document(
+        self, *, company_id: uuid.UUID, source: str,
+        source_document_id: uuid.UUID,
+        voucher_type_id: uuid.UUID) -> Optional[Voucher]:
+        """The existing voucher for this extraction idempotency key, if any."""
+        ...
+
+    def list_for_company(self, company_id: uuid.UUID,
+                         status: Optional[str] = None) -> List[Voucher]: ...
+
+    def create_draft(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                     fy_id: uuid.UUID, voucher_type_id: uuid.UUID,
+                     date: date, lines: List[DraftLineInput],
+                     narration: Optional[str] = None, source: str = "manual",
+                     source_document_id: Optional[uuid.UUID] = None,
+                     created_by: Optional[uuid.UUID] = None) -> Voucher:
+        """Insert a ``draft`` voucher (number NULL, no ledger impact) + its lines.
+        Raises ``DuplicateVoucherSource`` on the idempotency-key clash."""
+        ...
+
+    def replace_lines(self, voucher_id: uuid.UUID,
+                      lines: List[DraftLineInput]) -> Voucher:
+        """Swap all of a draft's lines for ``lines`` (re-numbered from 1)."""
+        ...
+
+    def update_header(self, voucher_id: uuid.UUID, *,
+                      date: Optional[date] = None,
+                      narration: Optional[str] = None) -> Voucher:
+        """Edit a draft's header fields (date / narration)."""
+        ...
+
+    def delete(self, voucher_id: uuid.UUID) -> bool:
+        """Delete a voucher; its lines cascade. Returns False if it did not
+        exist."""
+        ...

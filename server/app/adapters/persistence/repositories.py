@@ -24,6 +24,7 @@ from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.ledger_repo import DuplicateLedgerName
 from app.ports.party_repo import DuplicatePartyName
+from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 
 from . import models as m
 
@@ -60,6 +61,28 @@ def _invitation(i: m.UserInvitation) -> dto.Invitation:
                           grants=list(i.grants or []), token_hash=i.token_hash,
                           status=i.status, expires_at=i.expires_at,
                           invited_by=i.invited_by)
+
+
+def _voucher_line(ln: m.VoucherLine) -> dto.VoucherLine:
+    return dto.VoucherLine(
+        id=ln.id, org_id=ln.org_id, company_id=ln.company_id,
+        voucher_id=ln.voucher_id, ledger_id=ln.ledger_id, line_no=ln.line_no,
+        debit=ln.debit, credit=ln.credit, narration=ln.narration,
+        bill_ref=ln.bill_ref, bill_type=ln.bill_type,
+        cost_centre_id=ln.cost_centre_id)
+
+
+def _voucher(v: m.Voucher) -> dto.Voucher:
+    return dto.Voucher(
+        id=v.id, org_id=v.org_id, company_id=v.company_id, fy_id=v.fy_id,
+        voucher_type_id=v.voucher_type_id, number=v.number, date=v.date,
+        status=v.status, narration=v.narration, source=v.source,
+        source_document_id=v.source_document_id,
+        cancelled_by_voucher_id=v.cancelled_by_voucher_id,
+        reverses_voucher_id=v.reverses_voucher_id,
+        reversal_voucher_id=v.reversal_voucher_id, created_by=v.created_by,
+        posted_by=v.posted_by, posted_at=v.posted_at, created_at=v.created_at,
+        lines=[_voucher_line(ln) for ln in v.lines])
 
 
 def _document(d: m.Document) -> dto.Document:
@@ -626,3 +649,110 @@ class SqlVoucherTypeRepo:
         self._s.flush()
         self._s.refresh(v)
         return _voucher_type(v)
+
+
+# ---------------------------------------------------------------------------
+# Voucher + draft lines (Phase C1) — the mutable draft tier (ADR-0020). Create
+# writes a `draft` (number NULL) and its lines in one flush; it never touches
+# `ledger_entries` (that tier is C2). The extraction idempotency-key clash is
+# caught in a SAVEPOINT and mapped to DuplicateVoucherSource (mirrors the other
+# create methods). Line order defines `line_no` (1-based).
+# ---------------------------------------------------------------------------
+class SqlVoucherRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def _orm_lines(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                   lines: List[DraftLineInput]) -> List[m.VoucherLine]:
+        return [
+            m.VoucherLine(
+                org_id=org_id, company_id=company_id, line_no=i,
+                ledger_id=ln.ledger_id, debit=ln.debit, credit=ln.credit,
+                narration=ln.narration, bill_ref=ln.bill_ref,
+                bill_type=ln.bill_type, cost_centre_id=ln.cost_centre_id)
+            for i, ln in enumerate(lines, start=1)]
+
+    def get(self, voucher_id: uuid.UUID) -> Optional[dto.Voucher]:
+        v = self._s.get(m.Voucher, voucher_id)
+        return _voucher(v) if v else None
+
+    def find_by_source_document(
+            self, *, company_id: uuid.UUID, source: str,
+            source_document_id: uuid.UUID,
+            voucher_type_id: uuid.UUID) -> Optional[dto.Voucher]:
+        v = self._s.scalar(select(m.Voucher).where(
+            m.Voucher.company_id == company_id, m.Voucher.source == source,
+            m.Voucher.source_document_id == source_document_id,
+            m.Voucher.voucher_type_id == voucher_type_id))
+        return _voucher(v) if v else None
+
+    def list_for_company(self, company_id: uuid.UUID,
+                         status: Optional[str] = None) -> List[dto.Voucher]:
+        stmt = select(m.Voucher).where(m.Voucher.company_id == company_id)
+        if status is not None:
+            stmt = stmt.where(m.Voucher.status == status)
+        stmt = stmt.order_by(m.Voucher.created_at)
+        return [_voucher(v) for v in self._s.scalars(stmt)]
+
+    def create_draft(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                     fy_id: uuid.UUID, voucher_type_id: uuid.UUID,
+                     date: date, lines: List[DraftLineInput],
+                     narration: Optional[str] = None, source: str = "manual",
+                     source_document_id: Optional[uuid.UUID] = None,
+                     created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
+        v = m.Voucher(
+            org_id=org_id, company_id=company_id, fy_id=fy_id,
+            voucher_type_id=voucher_type_id, number=None, date=date,
+            status="draft", narration=narration, source=source,
+            source_document_id=source_document_id, created_by=created_by,
+            lines=self._orm_lines(org_id=org_id, company_id=company_id,
+                                  lines=lines))
+        try:
+            with self._s.begin_nested():
+                self._s.add(v)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise DuplicateVoucherSource(
+                "A draft already exists for this source document and voucher "
+                "type in this company.") from exc
+        self._s.refresh(v)
+        return _voucher(v)
+
+    def replace_lines(self, voucher_id: uuid.UUID,
+                      lines: List[DraftLineInput]) -> dto.Voucher:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            raise LookupError(f"voucher {voucher_id} not found")
+        # Delete the current lines and flush FIRST, so the re-numbered new lines
+        # (line_no 1..n) cannot collide with old ones on the (voucher_id,
+        # line_no) unique key within a single flush (INSERTs would otherwise run
+        # before the orphan DELETEs).
+        for ln in list(v.lines):
+            self._s.delete(ln)
+        self._s.flush()
+        v.lines = self._orm_lines(org_id=v.org_id, company_id=v.company_id,
+                                  lines=lines)
+        self._s.flush()
+        self._s.refresh(v)
+        return _voucher(v)
+
+    def update_header(self, voucher_id: uuid.UUID, *,
+                      date: Optional[date] = None,
+                      narration: Optional[str] = None) -> dto.Voucher:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            raise LookupError(f"voucher {voucher_id} not found")
+        if date is not None:
+            v.date = date
+        if narration is not None:
+            v.narration = narration
+        self._s.flush()
+        return _voucher(v)
+
+    def delete(self, voucher_id: uuid.UUID) -> bool:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            return False
+        self._s.delete(v)
+        self._s.flush()
+        return True
