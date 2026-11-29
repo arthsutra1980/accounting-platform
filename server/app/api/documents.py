@@ -10,7 +10,9 @@ gained the tenant context and the document write.
 Plan 0005: uploads are checked by content before anything reads them and the
 original bytes are kept (D0, ADR-0022); upload responses carry each file's
 document id, a reviewed reading can be saved back onto it (D1.0), and the bridge
-route turns that reading into draft vouchers without posting them (D1.2).
+route turns that reading into draft vouchers without posting them (D1.2). The
+same invoice file sent to a company again returns the document it already has
+(D1.3).
 """
 from __future__ import annotations
 
@@ -107,9 +109,9 @@ def _read_uploads(files: List[UploadFile], accepted,
 
 def _persist(docs, blobs: BlobStorage, on_rollback, session: SessionData,
              results: List[tuple[_Upload, List[Invoice], str]],
-             kind: str) -> JSONResponse:
-    """Save one document (row + original bytes) per file and build the upload
-    response. A storage failure fails the whole request: the raised error rolls
+             kind: str) -> List[dict]:
+    """Save one document (row + original bytes) per file and return its upload
+    response entry. A storage failure fails the whole request: the raised error rolls
     the transaction back and removes any bytes already stored."""
     documents = []
     for upload, invoices, status_ in results:
@@ -127,10 +129,23 @@ def _persist(docs, blobs: BlobStorage, on_rollback, session: SessionData,
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "Could not store the uploaded file; nothing was saved") from exc
-        documents.append({"id": str(document.id), "filename": document.filename,
-                          "status": document.status,
-                          "invoices": [i.model_dump() for i in invoices]})
-    return JSONResponse({"documents": documents})
+        documents.append(_upload_entry(
+            document, [i.model_dump() for i in invoices]))
+    return documents
+
+
+def _upload_entry(document: dto.Document, invoices: list) -> dict:
+    return {"id": str(document.id), "filename": document.filename,
+            "status": document.status, "invoices": invoices,
+            "duplicate": False}
+
+
+def _stored_entry(document: dto.Document) -> dict:
+    """The upload entry for a document saved by an earlier request, with its
+    current status and reading."""
+    reading = document.extraction_json
+    stored = reading.get("invoices") if isinstance(reading, dict) else None
+    return _upload_entry(document, stored if isinstance(stored, list) else [])
 
 
 _UPLOAD_ERRORS = {
@@ -153,15 +168,30 @@ def extract(extractor: Extractor, company: Company, session: WriteCtx,
     """Read each uploaded PDF / PNG / JPEG into classified invoices, scoped to
     the active company, and keep one document (reading + original) per file.
 
+    A file the company already holds (same bytes) is not read or saved again:
+    its entry is the existing document, with ``duplicate: true``. A document
+    whose extraction ``failed`` does not count, so that file can be retried.
+
     **Response changed (D1.0.2):** was a flat ``Invoice[]``; now
-    ``{documents: [{id, filename, status, invoices}]}``."""
+    ``{documents: [{id, filename, status, invoices, duplicate}]}``."""
     uploads = _read_uploads(files, _INVOICE_TYPES, settings)
+    digests = [document_storage.content_digest(u.data) for u in uploads]
+    stored = document_storage.find_stored_uploads(
+        docs, session.active_company_id, digests, kind="invoice")
     results: list[tuple[_Upload, List[Invoice], str]] = []
+    # per file, in order: (index into results, or None if stored; is a repeat)
+    slots: list[tuple[int | None, bool]] = []
+    read_at: dict[str, int] = {}                 # read earlier in this request
     with use_company(company):
-        for u in uploads:
+        for u, digest in zip(uploads, digests):
+            if digest in stored or digest in read_at:
+                slots.append((read_at.get(digest), True))
+                continue
+            slots.append((len(results), False))
             try:
                 invs = process_file(extractor, u.data, u.filename)
                 results.append((u, invs, document_status.EXTRACTED))
+                read_at[digest] = len(results) - 1
             except Exception as exc:  # noqa: BLE001 - surface as a per-file error
                 inv = Invoice(source_file=u.filename, direction="unknown")
                 inv.exceptions.append(Exception_(
@@ -171,7 +201,15 @@ def extract(extractor: Extractor, company: Company, session: WriteCtx,
         all_invoices = [i for _, invs, _ in results for i in invs]
         flag_duplicates(all_invoices)
         flag_stock_conflicts(all_invoices)
-    return _persist(docs, blobs, on_rollback, session, results, kind="invoice")
+    saved = _persist(docs, blobs, on_rollback, session, results,
+                     kind="invoice")
+
+    # one entry per file, in upload order
+    entries = [
+        {**(_stored_entry(stored[digest]) if at is None else saved[at]),
+         "duplicate": repeat}
+        for digest, (at, repeat) in zip(digests, slots)]
+    return JSONResponse({"documents": entries})
 
 
 # ---- GSTR-2A import (SOP 11.3) ---------------------------------------------
@@ -188,7 +226,8 @@ def import_gstr2a(company: Company, session: WriteCtx,
     reconciliation input (``/reconcile``) and are never bridged into vouchers.
 
     **Response changed (D1.0.2):** was a flat ``Invoice[]``; now
-    ``{documents: [{id, filename, status, invoices}]}``."""
+    ``{documents: [{id, filename, status, invoices, duplicate}]}``
+    (``duplicate`` is always false here)."""
     uploads = _read_uploads(files, _GSTR2A_TYPES, settings)
     results: list[tuple[_Upload, List[Invoice], str]] = []
 
@@ -218,7 +257,8 @@ def import_gstr2a(company: Company, session: WriteCtx,
         all_invoices = [i for _, invs, _ in results for i in invs]
         flag_duplicates(all_invoices)
         flag_stock_conflicts(all_invoices)
-    return _persist(docs, blobs, on_rollback, session, results, kind="gstr2a")
+    return JSONResponse({"documents": _persist(
+        docs, blobs, on_rollback, session, results, kind="gstr2a")})
 
 
 # ---- GSTR-2A vs books reconciliation (SOP 12) ------------------------------
@@ -344,8 +384,11 @@ def bridge_reviewed_document(
         period_repo=Depends(get_financial_period_repo)):
     """Make a **draft** voucher from each invoice in the document's saved
     reading; nothing is posted. Answers 200 with one result per invoice, so some
-    can fail while the rest are saved. Calling it again returns the vouchers
-    already made as ``existing`` and retries the others."""
+    can fail while the rest are saved. Calling it again never changes a voucher:
+    live ones come back as ``existing`` with their current status, a deleted
+    draft is made again, a cancelled voucher is reported as a
+    ``VOUCHER_CANCELLED`` error (with its id) and not replaced, and the other
+    invoices are retried."""
     d = docs.get(document_id)
     # RLS hides other tenants; the company check backs it up, because foreign-key
     # checks bypass RLS and would not stop a voucher naming a foreign document.

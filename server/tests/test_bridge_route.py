@@ -432,7 +432,7 @@ def test_the_invoice_cap_is_enforced(client, engine, env, monkeypatch):
     assert len(_items(client, doc)) == 2           # exactly at the cap is fine
 
 
-# --- re-bridge safety (full semantics are D1.3) -----------------------------
+# --- re-bridge safety (more in test_rebridge.py) ----------------------------
 def test_rebridge_never_touches_or_duplicates_an_existing_voucher(client, env):
     doc = _document(client, _reading("Seller One"), _reading("Seller Two"))
     posted, edited = (i["voucher_id"] for i in _items(client, doc))
@@ -452,17 +452,6 @@ def test_rebridge_never_touches_or_duplicates_an_existing_voucher(client, env):
                    json={"invoices": [{"direction": "sale"}, {}]})
     assert r.status_code == 200, r.text
     assert [i["voucher_id"] for i in _items(client, doc)] == [posted, edited]
-
-    # cancelled: reported as it is, not recreated, status never regresses
-    r = client.post(f"/api/v1/vouchers/{posted}/cancel",
-                    json={"reason": "entered in error"})
-    assert r.status_code == 200, r.text
-    items = _items(client, doc)
-    assert (items[0]["status"], items[0]["voucher_status"]) == (
-        "existing", "cancelled")
-    assert _status(client, doc) == "bridged"
-    assert len(_drafts(client)) == 1
-
 
 # --- D1.2.2: tenancy + authz ------------------------------------------------
 def test_another_companys_document_is_404(client, env):

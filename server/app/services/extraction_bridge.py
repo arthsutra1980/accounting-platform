@@ -80,6 +80,17 @@ INVALID_READING = "INVALID_READING"
 INVALID_LINES = "INVALID_LINES"
 BRIDGE_ERROR = "BRIDGE_ERROR"
 INTERNAL_ERROR = "INTERNAL_ERROR"
+# The invoice's voucher was cancelled; the bridge never books it again.
+VOUCHER_CANCELLED = "VOUCHER_CANCELLED"
+
+_CANCELLED = "cancelled"
+_CANCELLED_MESSAGE = (
+    "this invoice's voucher was cancelled, so bridging will not book it again; "
+    "if it should be booked, enter a manual voucher")
+
+
+class SourceVoucherCancelled(bridge.BridgeError):
+    """The voucher already made for this invoice + type is cancelled."""
 
 # Per-direction constants: voucher-type code, party-type label, and the generic
 # system control-ledger code used when the invoice names no party.
@@ -185,6 +196,17 @@ class _Resolver:
             registration_type=inv.party_registration_type or "Regular")
 
 
+def _live_draft_for(voucher_repo: VoucherRepo,
+                    **key) -> Optional[dto.Voucher]:
+    """The voucher already made under this idempotency key, if any. A cancelled
+    one is not a booking to hand back, but it still holds the key, so a second
+    can never be made: refuse."""
+    found = voucher_repo.find_by_source_document(**key)
+    if found is not None and found.status == _CANCELLED:
+        raise SourceVoucherCancelled(_CANCELLED_MESSAGE)
+    return found
+
+
 def extraction_to_draft(
         *, invoice, org_id: uuid.UUID, company_id: uuid.UUID,
         fy_id: uuid.UUID, source_document_id: uuid.UUID,
@@ -198,11 +220,14 @@ def extraction_to_draft(
     ``source_document_id``. ``source_item_key`` is the invoice's zero-based
     position in that document's ``extraction_json["invoices"]``. Idempotent: a
     second bridge of the same document + position + voucher type returns the
-    existing draft without creating anything (C5.5).
+    existing voucher, with whatever status it now has, without creating or
+    changing anything (C5.5). Deleting a draft frees its key; cancelling a
+    voucher does not.
 
     Raises ``BridgeError`` (bad direction / missing date / masters not seeded),
-    ``UnresolvedLedgerName`` (a journal name with no ledger), or
-    ``BridgeImbalance`` (a non-artifact Decimal imbalance).
+    ``UnresolvedLedgerName`` (a journal name with no ledger),
+    ``BridgeImbalance`` (a non-artifact Decimal imbalance) or
+    ``SourceVoucherCancelled``.
     """
     direction = invoice.direction
     if direction not in _DIRECTION:
@@ -217,11 +242,11 @@ def extraction_to_draft(
             f"voucher type {_DIRECTION[direction]['vt_code']} is not seeded for "
             f"this company; run the masters seed first")
 
-    # Idempotency (C5.5): a draft already bridged for this invoice + type.
-    existing = voucher_repo.find_by_source_document(
-        company_id=company_id, source=SOURCE_EXTRACTION,
-        source_document_id=source_document_id,
-        source_item_key=source_item_key, voucher_type_id=vtype.id)
+    # Idempotency (C5.5): a voucher already made for this invoice + type.
+    key = dict(company_id=company_id, source=SOURCE_EXTRACTION,
+               source_document_id=source_document_id,
+               source_item_key=source_item_key, voucher_type_id=vtype.id)
+    existing = _live_draft_for(voucher_repo, **key)
     if existing is not None:
         return existing
 
@@ -265,10 +290,7 @@ def extraction_to_draft(
     except DuplicateVoucherSource:
         # Lost a race to a concurrent bridge of the same invoice — return the
         # draft the winner created (still exactly one draft, C5.5).
-        won = voucher_repo.find_by_source_document(
-            company_id=company_id, source=SOURCE_EXTRACTION,
-            source_document_id=source_document_id,
-            source_item_key=source_item_key, voucher_type_id=vtype.id)
+        won = _live_draft_for(voucher_repo, **key)
         assert won is not None  # the clash proves it exists
         return won
 
@@ -426,9 +448,14 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
     the document belongs to that company. The document row is locked until the
     transaction ends and re-read under the lock.
 
-    An invoice that already has a voucher, of any type or status, is reported
-    ``existing`` and left untouched — so flipping its direction cannot book it a
-    second time. The status becomes ``bridged`` when every invoice in the reading
+    Re-bridging never overwrites or regenerates a voucher (D1.3.2). An invoice
+    with a live (not cancelled) voucher, of any type, is reported ``existing``
+    with that voucher's current status and left untouched — an edited draft keeps
+    its edits, a posted voucher is not resynced, and flipping the direction
+    cannot book it a second time. A deleted draft is gone, so its invoice is
+    bridged afresh from the current reading. An invoice whose only voucher is
+    cancelled gets a ``VOUCHER_CANCELLED`` error naming it, and nothing is made,
+    whatever its direction now is. The status becomes ``bridged`` when every invoice in the reading
     has a voucher that is not cancelled, else ``partially_bridged`` (an
     unbridgeable invoice counts as not booked); it never moves backwards.
 
@@ -441,22 +468,27 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
         raise LookupError(f"document {document.id} not found")
     stored = _check_document(locked)
 
-    made: dict = {}
+    live: dict = {}                       # position → its voucher
+    cancelled: dict = {}                  # position → a cancelled voucher
     for v in ports.voucher_repo.list_for_source_document(
             company_id=locked.company_id, source_document_id=locked.id):
         if v.source != SOURCE_EXTRACTION:
             continue
-        # a live voucher wins over a cancelled one at the same position
-        if (v.source_item_key not in made
-                or made[v.source_item_key].status == "cancelled"):
-            made[v.source_item_key] = v
+        held = cancelled if v.status == _CANCELLED else live
+        held.setdefault(v.source_item_key, v)
 
     results: List[ItemResult] = []
     for index, raw in enumerate(stored):
-        existing = made.get(index)
+        existing = live.get(index)
         if existing is not None:
             results.append(ItemResult(index, ITEM_EXISTING, existing.id,
                                       existing.status))
+            continue
+        void = cancelled.get(index)
+        if void is not None:
+            results.append(ItemResult(
+                index, ITEM_ERROR, void.id, void.status,
+                error_code=VOUCHER_CANCELLED, message=_CANCELLED_MESSAGE))
             continue
         try:
             with savepoint():
@@ -489,9 +521,7 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
         raise NothingToBridge("no invoice in this document can be bridged",
                               results)
 
-    complete = all(
-        r.status != ITEM_ERROR and r.voucher_status != "cancelled"
-        for r in results)
+    complete = all(r.status != ITEM_ERROR for r in results)
     target = (document_status.BRIDGED if complete
               else document_status.PARTIALLY_BRIDGED)
     # Conditional on the current status, so a bridged document stays bridged.

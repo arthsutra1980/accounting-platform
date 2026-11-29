@@ -22,6 +22,15 @@ class DocumentRepo(Protocol):
         and reviewing one document cannot interleave."""
         ...
 
+    def find_by_content_for_upload(self, company_id: uuid.UUID, *,
+                                   content_sha256: str,
+                                   kind: str) -> Optional[Document]:
+        """The company's oldest document of ``kind`` holding these bytes, not
+        counting ``failed`` ones. First locks (company, hash) until the
+        transaction ends, so two uploads of one file cannot both find nothing.
+        Never matches another company's row."""
+        ...
+
     def list_for_company(self, company_id: uuid.UUID) -> List[Document]:
         """Documents for a company (RLS already scopes to the active company)."""
         ...

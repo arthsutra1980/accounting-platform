@@ -246,6 +246,10 @@ class Document(TimestampMixin, Base):
             "status IN ('uploaded', 'extracted', 'reviewed', "
             "'partially_bridged', 'bridged', 'failed')",
             name="status_valid"),
+        # duplicate-upload lookup (D1.3.1). Not unique: failed uploads may
+        # repeat, and rows from before D1.3 may already hold the same bytes.
+        Index("ix_documents_company_content_sha256", "company_id",
+              "content_sha256"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

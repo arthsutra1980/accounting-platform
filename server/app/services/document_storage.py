@@ -10,7 +10,7 @@ import hashlib
 import logging
 import uuid
 from datetime import date, datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, Dict, Iterable, Optional
 
 from app.domain.upload_types import ALLOWED_EXTENSIONS, FileType
 from app.ports import dto
@@ -41,6 +41,29 @@ def storage_key(org_id: uuid.UUID, company_id: uuid.UUID,
             f"{on:%Y}/{on:%m}/{document_id}.{ext}")
 
 
+def content_digest(data: bytes) -> str:
+    """The ``documents.content_sha256`` of an uploaded file."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def find_stored_uploads(docs: DocumentRepo, company_id: uuid.UUID,
+                        digests: Iterable[str], *,
+                        kind: str) -> Dict[str, dto.Document]:
+    """Which of these files the company already holds, by digest (D1.3.1).
+
+    Each digest stays locked until the caller's transaction ends, so saving the
+    others cannot race an upload of the same bytes. Locked in sorted order, so
+    two batches sharing files cannot deadlock.
+    """
+    found: Dict[str, dto.Document] = {}
+    for digest in sorted(set(digests)):
+        document = docs.find_by_content_for_upload(
+            company_id, content_sha256=digest, kind=kind)
+        if document is not None:
+            found[digest] = document
+    return found
+
+
 def create_document_with_original(
         docs: DocumentRepo, blobs: BlobStorage, *, on_rollback: OnRollback,
         org_id: uuid.UUID, company_id: uuid.UUID, filename: str, data: bytes,
@@ -57,7 +80,7 @@ def create_document_with_original(
     document = docs.create(
         org_id=org_id, company_id=company_id, filename=filename, kind=kind,
         status=status, created_by=created_by, extraction_json=extraction_json,
-        content_sha256=hashlib.sha256(data).hexdigest(), byte_size=len(data),
+        content_sha256=content_digest(data), byte_size=len(data),
         content_type=file_type.content_type)
     ref = blobs.put(
         storage_key(org_id, company_id, document.id, file_type.ext), data,

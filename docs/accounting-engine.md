@@ -64,11 +64,19 @@ bytes, keep the original behind the `BlobStorage` port and record its SHA-256, s
 If the original cannot be stored, nothing is saved. Both return one entry per file:
 
 ```json
-{"documents": [{"id": "…", "filename": "…", "status": "extracted", "invoices": []}]}
+{"documents": [{"id": "…", "filename": "…", "status": "extracted", "invoices": [], "duplicate": false}]}
 ```
 
 This replaced a flat invoice array, which is a **breaking change** for clients.
 Snapshot: [openapi-documents.json](api/openapi-documents.json).
+
+**Duplicate uploads.** When a company sends `/extract` a file it already holds (same SHA-256,
+whatever the name), nothing is read or saved. That file's entry is the existing document, with its
+current status and reading and `duplicate: true`. This also applies to a repeat within one request.
+A `failed` document does not count, so the file can be retried. Companies are matched separately, so
+one never learns what another has uploaded. A per-file lock held until commit stops two simultaneous
+uploads both saving it; the database index is not unique. GSTR-2A imports are not deduplicated.
+Only identical bytes match: a re-scan of the same paper invoice is a different file.
 
 `PUT /api/v1/documents/{id}/extraction` saves the reviewed reading. Send one entry per stored
 invoice, in order. Only printed fields are taken; tax, journal and warnings are recomputed. An
@@ -94,8 +102,20 @@ party or ledger, and the rest are kept. The answer is `200` with one entry per i
             "error_code": null, "message": null}]}
 ```
 
-`status` is `created`, `existing` or `error`. An invoice that already has a voucher, of any type or
-status, is `existing` and is left untouched.
+`status` is `created`, `existing` or `error`.
+
+**Bridging again** never overwrites or regenerates a voucher:
+
+| The invoice's voucher is | Result |
+|---|---|
+| A draft, edited by hand or not | `existing`, `voucher_status: draft`; the draft is left as it is |
+| Posted (reversed ones included) | `existing`, `voucher_status: posted`; not updated from the reading, not returned to draft |
+| Deleted (only a draft can be) | `created`: a new draft from the current reading. This is how to discard and redo |
+| Cancelled | `error` `VOUCHER_CANCELLED`, with that voucher's id and status; nothing is made |
+
+This holds whatever the invoice's direction is now, except after a delete, so flipping it cannot book
+it twice. A cancelled voucher keeps its idempotency key; to book that invoice after all, enter a
+manual voucher.
 
 | `error_code` | Meaning |
 |---|---|
@@ -106,6 +126,7 @@ status, is `existing` and is left untouched.
 | `UNRESOLVED_NAME` | A journal name has no ledger, or a party name clashes with another ledger |
 | `INVALID_READING`, `INVALID_LINES`, `BRIDGE_ERROR` | The stored invoice or its lines are unusable, or the masters are not seeded |
 | `INTERNAL_ERROR` | The invoice could not be saved; details are only in the server log |
+| `VOUCHER_CANCELLED` | The invoice's voucher was cancelled. The only error that carries a `voucher_id` and `voucher_status` |
 
 | Response | When |
 |---|---|

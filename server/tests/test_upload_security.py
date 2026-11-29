@@ -308,7 +308,7 @@ def test_storage_failure_saves_nothing_and_removes_earlier_bytes(client, engine,
     client.app.dependency_overrides[deps.get_blob_storage] = lambda: failing
     r = _post(client, "/api/v1/extract",
               ("one.pdf", PDF, "application/pdf"),
-              ("two.pdf", PDF, "application/pdf"))
+              ("two.pdf", PDF + b" two", "application/pdf"))
     assert r.status_code == 503 and "nothing was saved" in r.text
     assert failing.puts == 2
     assert _rows(engine, org_id, a) == [] and _stored_files(client) == []

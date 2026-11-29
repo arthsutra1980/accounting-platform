@@ -20,6 +20,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.domain import document_status
 from app.domain.clients import fill_state_code
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
@@ -470,6 +471,24 @@ class SqlDocumentRepo:
         # inserts that only reference it.
         d = self._s.get(m.Document, document_id, populate_existing=True,
                         with_for_update={"key_share": True})
+        return _document(d) if d else None
+
+    def find_by_content_for_upload(self, company_id: uuid.UUID, *,
+                                   content_sha256: str,
+                                   kind: str) -> Optional[dto.Document]:
+        # An advisory lock, because there may be no row to lock yet. The key
+        # includes the company, so tenants never wait on each other.
+        self._s.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(
+            f"document-content:{company_id}:{content_sha256}", 0))))
+        # a separate statement, so it sees what the previous lock holder committed
+        d = self._s.scalar(
+            select(m.Document)
+            .where(m.Document.company_id == company_id,
+                   m.Document.content_sha256 == content_sha256,
+                   m.Document.kind == kind,
+                   m.Document.status != document_status.FAILED)
+            .order_by(m.Document.created_at, m.Document.id)
+            .limit(1))
         return _document(d) if d else None
 
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.Document]:

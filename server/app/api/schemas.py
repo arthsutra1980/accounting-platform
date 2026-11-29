@@ -16,11 +16,14 @@ class InvoiceBatch(BaseModel):
 
 # --- documents: upload results + reviewed reading (plan 0005, D1.0) ---------
 class UploadedDocumentOut(BaseModel):
-    """One uploaded file and the invoices read from it."""
+    """One uploaded file and the invoices read from it. When ``duplicate`` is
+    true nothing was saved: the other fields are those of the document that
+    already holds these bytes."""
     id: uuid.UUID
     filename: str
-    status: str                            # extracted | failed
+    status: str                            # see app.domain.document_status
     invoices: List[Invoice]
+    duplicate: bool
 
 
 class UploadResultOut(BaseModel):
@@ -90,7 +93,8 @@ class ReviewedExtractionIn(BaseModel):
 
 
 class BridgeItemOut(BaseModel):
-    """What the bridge did with the invoice at ``invoice_index``."""
+    """What the bridge did with the invoice at ``invoice_index``. An error has no
+    voucher, except ``VOUCHER_CANCELLED``, which names the cancelled one."""
     invoice_index: int
     status: Literal["created", "existing", "error"]
     voucher_id: Optional[uuid.UUID]
