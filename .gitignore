@@ -16,6 +16,12 @@ venv/
 *.key.json
 service-account*.json
 
+# Operational config (non-sensitive adapter/system config; per-environment).
+# Edit config.yaml freely without a commit; the committed template is tracked.
+config.yaml
+**/config.yaml
+!config.example.yaml
+
 # Data (SQLite lives on a volume, never in the repo)
 *.db
 *.db-wal
