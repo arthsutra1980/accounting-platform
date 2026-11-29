@@ -1,7 +1,7 @@
-"""Plan 0005 D3.0 — two concurrent reversals of one voucher (real txns).
+"""Plan 0005 D3.0 — concurrent corrections of one voucher (real txns).
 
 Both threads are held at a barrier AFTER they have read the original as not yet
-reversed, so each run exercises the real race. Exactly one may post a reversal.
+corrected, so each run exercises the real race. Exactly one may correct it.
 Skips when ``TEST_DATABASE_URL`` is unset.
 """
 from __future__ import annotations
@@ -9,7 +9,9 @@ from __future__ import annotations
 import datetime as dt
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from typing import Optional
 
+import pytest
 from sqlalchemy import text
 
 import _c3_helpers as h
@@ -24,19 +26,46 @@ _LED = (coa.CODE_SUNDRY_DEBTORS, coa.CODE_OUTPUT_CGST)
 
 
 class _GatedVoucherRepo(repo.SqlVoucherRepo):
-    """Waits for the other thread once the reversal draft exists."""
+    """Waits for the other thread once the contra draft exists; the thread given
+    an ``after`` event then also waits for the other one to finish."""
 
-    def __init__(self, session, gate: threading.Barrier) -> None:
+    def __init__(self, session, gate: threading.Barrier,
+                 after: Optional[threading.Event] = None) -> None:
         super().__init__(session)
         self._gate = gate
+        self._after = after
 
     def create_draft(self, **kwargs):
         draft = super().create_draft(**kwargs)
         self._gate.wait(timeout=30)
+        if self._after is not None:
+            assert self._after.wait(timeout=30)
         return draft
 
 
-def test_concurrent_reversals_post_exactly_one(fresh_db_url):  # noqa: F811
+def _reverse(ports, voucher_id):
+    return corrections.reverse_voucher(
+        ports=ports, voucher_id=voucher_id, reversal_date=dt.date(2026, 5, 1),
+        reason="race")
+
+
+def _cancel(ports, voucher_id):
+    return corrections.cancel_voucher(ports=ports, voucher_id=voucher_id,
+                                      reason="race")
+
+
+# ``first`` = which action commits while the other still holds its stale read;
+# None = both run on freely, contending for the same locks.
+@pytest.mark.parametrize("actions,first", [
+    ((_reverse, _reverse), None),
+    ((_cancel, _reverse), 0),
+    ((_cancel, _reverse), 1),
+    ((_cancel, _reverse), None),
+    ((_cancel, _cancel), None),
+], ids=["reverse-reverse", "cancel-wins", "reverse-wins", "cancel-reverse",
+        "cancel-cancel"])
+def test_concurrent_corrections_apply_exactly_one(
+        fresh_db_url, actions, first):  # noqa: F811
     engine = make_engine(fresh_db_url)
     factory = make_session_factory(engine)
 
@@ -58,44 +87,55 @@ def test_concurrent_reversals_post_exactly_one(fresh_db_url):  # noqa: F811
         s.commit()
 
     gate = threading.Barrier(2)
+    finished = threading.Event()
 
-    def _reverse(_):
-        with factory() as s:
-            s.begin()
-            set_rls_context(s, org_id, company_id)
-            kwargs = h.posting_kwargs(s)
-            kwargs["voucher_repo"] = _GatedVoucherRepo(s, gate)
-            try:
-                reversal = corrections.reverse_voucher(
-                    ports=corrections.PostingPorts(**kwargs),
-                    voucher_id=original_id, reversal_date=dt.date(2026, 5, 1),
-                    reason="race")
-            except corrections.CorrectionError as exc:
-                s.rollback()
-                return exc
-            s.commit()
-            return reversal
+    def _run(position):
+        after = finished if first not in (None, position) else None
+        try:
+            with factory() as s:
+                s.begin()
+                set_rls_context(s, org_id, company_id)
+                kwargs = h.posting_kwargs(s)
+                kwargs["voucher_repo"] = _GatedVoucherRepo(s, gate, after)
+                try:
+                    actions[position](corrections.PostingPorts(**kwargs),
+                                      original_id)
+                except corrections.CorrectionError as exc:
+                    s.rollback()
+                    return exc
+                s.commit()
+                return None
+        finally:
+            if first == position:
+                finished.set()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(_reverse, range(2)))
+        results = list(pool.map(_run, range(2)))
 
-    refused = [r for r in results
-               if isinstance(r, corrections.CorrectionError)]
-    winners = [r for r in results if r not in refused]
-    assert len(refused) == 1 and len(winners) == 1, results
-    winner = winners[0]
-    assert winner.number == "J0002"
+    # one applied (None), the other refused — never both, never a DB error
+    winners = [i for i, r in enumerate(results) if r is None]
+    assert len(winners) == 1, results
+    if first is not None:
+        assert winners == [first]
 
     with factory() as s:
         s.begin()
         set_rls_context(s, org_id, company_id)
-        # the original + one reversal: the loser left no voucher and no journal
+        # the original + one contra: the loser left no voucher and no journal
         assert s.execute(text("SELECT count(*) FROM vouchers")).scalar() == 2
         assert s.execute(
             text("SELECT count(*) FROM ledger_entries")).scalar() == 4
-        original = repo.SqlVoucherRepo(s).get(original_id)
-        assert original.status == "posted"
-        assert original.reversal_voucher_id == winner.id
+        vrepo = repo.SqlVoucherRepo(s)
+        original = vrepo.get(original_id)
+        if actions[winners[0]] is _reverse:
+            assert original.status == "posted"
+            assert original.cancelled_by_voucher_id is None
+            contra = vrepo.get(original.reversal_voucher_id)
+        else:
+            assert original.status == "cancelled"
+            assert original.reversal_voucher_id is None
+            contra = vrepo.get(original.cancelled_by_voucher_id)
+        assert contra.status == "posted" and contra.number == "J0002"
         # ...and burned no number
         assert s.execute(text(
             "SELECT last_number FROM voucher_number_sequences")).scalar() == 2

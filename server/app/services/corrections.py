@@ -116,11 +116,15 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
     ``audit_repo`` is given, one ``voucher.cancel`` row is written (the internal
     contra post is NOT separately audited, so the action leaves exactly one row).
 
-    Raises ``CorrectionError`` (not posted / no reason) / ``posting.PeriodLocked``
-    (the original's month is locked) — on any refusal the whole transaction rolls
-    back and nothing changes."""
+    Raises ``CorrectionError`` (not posted / already reversed / no reason) /
+    ``posting.PeriodLocked`` (the original's month is locked). On any refusal the
+    caller must roll the transaction back; nothing then changes."""
     reason = _require_reason(reason)
     original = _load_posted(ports.voucher_repo, voucher_id)
+    if original.reversal_voucher_id is not None:
+        raise CorrectionError(
+            f"voucher {voucher_id} has been reversed by "
+            f"{original.reversal_voucher_id}; it cannot also be cancelled")
 
     contra = vouchers.create_draft(
         ports.voucher_repo, org_id=original.org_id,
@@ -132,17 +136,20 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         voucher_type_repo=ports.voucher_type_repo,
         narration=narration or f"Cancellation of voucher {original.number}",
         created_by=posted_by)
+    # Claim the original BEFORE posting, in the same lock order as
+    # reverse_voucher (voucher row, then number series) so the two cannot
+    # deadlock. The checks above are only fast refusals.
+    claimed = ports.voucher_repo.mark_cancelled(
+        original.id, cancelled_by_voucher_id=contra.id)
+    if claimed == 0:
+        # A concurrent cancellation or reversal got there first.
+        raise CorrectionError(
+            f"voucher {voucher_id} is already cancelled or reversed; "
+            f"cancellation aborted")
     # Same-dated contra → its post enforces "original's period must be open".
     # No audit_repo: the cancel action records the single audit row below.
     posting.post_voucher(voucher_id=contra.id, posted_by=posted_by,
                          posted_at=posted_at, **ports.as_kwargs())
-
-    claimed = ports.voucher_repo.mark_cancelled(
-        original.id, cancelled_by_voucher_id=contra.id)
-    if claimed == 0:
-        # The original stopped being 'posted' under us (concurrent correction).
-        raise CorrectionError(
-            f"voucher {voucher_id} is no longer posted; cancellation aborted")
     refreshed = ports.voucher_repo.get(original.id)
     assert refreshed is not None
     if audit_repo is not None:

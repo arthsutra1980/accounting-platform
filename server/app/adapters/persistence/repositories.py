@@ -964,11 +964,13 @@ class SqlVoucherRepo:
     def mark_cancelled(self, voucher_id: uuid.UUID, *,
                        cancelled_by_voucher_id: uuid.UUID) -> int:
         # Guarded posted→cancelled transition (ADR-0025 #5). Conditional on
-        # status='posted' so only a live posted voucher is ever cancelled; the
-        # number is left untouched (retained + flagged, not reused).
+        # status='posted' so only a live posted voucher is ever cancelled, and
+        # on there being no reversal so one is never unwound twice; the number
+        # is left untouched (retained + flagged, not reused).
         result = self._s.execute(
             update(m.Voucher)
-            .where(m.Voucher.id == voucher_id, m.Voucher.status == "posted")
+            .where(m.Voucher.id == voucher_id, m.Voucher.status == "posted",
+                   m.Voucher.reversal_voucher_id.is_(None))
             .values(status="cancelled",
                     cancelled_by_voucher_id=cancelled_by_voucher_id)
             .execution_options(synchronize_session="fetch"))

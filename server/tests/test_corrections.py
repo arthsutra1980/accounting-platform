@@ -147,8 +147,9 @@ def test_cancel_into_locked_month_refused(db, set_tenant):
                         period_repo=repo.SqlFinancialPeriodRepo(db),
                         fy_id=fy.id, month=1)
     with pytest.raises(corrections.posting.PeriodLocked):
-        corrections.cancel_voucher(ports=h.posting_ports(db),
-                                   voucher_id=original.id, reason="x")
+        with db.begin_nested():                  # a refusal rolls back
+            corrections.cancel_voucher(ports=h.posting_ports(db),
+                                       voucher_id=original.id, reason="x")
     # original untouched — still posted
     assert repo.SqlVoucherRepo(db).get(original.id).status == "posted"
 
@@ -171,3 +172,33 @@ def test_second_reversal_of_one_voucher_is_rejected_by_the_database(
     with pytest.raises(IntegrityError, match="uq_vouchers_reverses_voucher_id"):
         with db.begin_nested():
             repo.SqlVoucherRepo(db).set_reverses_link(other_id, original_id)
+
+
+# --- guard: a reversed voucher cannot also be cancelled -----------------------
+def test_cannot_cancel_a_reversed_voucher(db, set_tenant):
+    org_id, a, _b = h.two_companies(db)
+    set_tenant(org_id, a)
+    fy, jrnl, led = _setup(db, org_id, a)
+    original = h.post(db, h.make_draft(
+        db, org_id, a, fy.id, jrnl.id, date=_APR,
+        lines=h.balanced_lines(led, *_LED)).id)
+    reversal = corrections.reverse_voucher(
+        ports=h.posting_ports(db), voucher_id=original.id,
+        reversal_date=dt.date(2026, 5, 1), reason="x")
+    vrepo, entries = repo.SqlVoucherRepo(db), repo.SqlLedgerEntryRepo(db)
+    vouchers_before = len(vrepo.list_for_company(a))
+    entries_before = len(entries.list_for_company(a))
+
+    with pytest.raises(corrections.CorrectionError, match=str(reversal.id)):
+        corrections.cancel_voucher(ports=h.posting_ports(db),
+                                   voucher_id=original.id, reason="x")
+
+    # no contra and no extra journal: the reversal is the only unwind
+    assert len(vrepo.list_for_company(a)) == vouchers_before
+    assert len(entries.list_for_company(a)) == entries_before
+    assert vrepo.get(original.id).status == "posted"
+    assert _net(db, led[coa.CODE_SUNDRY_DEBTORS],
+                [original.id, reversal.id]) == Decimal("0.00")
+    # ...and the guarded transition refuses too, for a caller with a stale read
+    assert vrepo.mark_cancelled(
+        original.id, cancelled_by_voucher_id=reversal.id) == 0

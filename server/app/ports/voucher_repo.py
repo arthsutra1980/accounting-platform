@@ -115,10 +115,11 @@ class VoucherRepo(Protocol):
                        cancelled_by_voucher_id: uuid.UUID) -> int:
         """The guarded ``posted → cancelled`` transition (ADR-0025 #5, C3.3):
         ``UPDATE vouchers SET status='cancelled', cancelled_by_voucher_id=?
-        WHERE id=? AND status='posted'``. Returns the affected row count — **1**
-        if this call cancelled the voucher, **0** if it was not ``posted`` (so a
-        draft / already-cancelled / reversed voucher is never cancelled). The
-        number is retained (never cleared) — flagged cancelled, not reused."""
+        WHERE id=? AND status='posted' AND reversal_voucher_id IS NULL``.
+        Returns the affected row count — **1** if this call cancelled the
+        voucher, **0** if it was not ``posted`` or has been reversed (so a draft
+        / already-cancelled / reversed voucher is never cancelled). The number is
+        retained (never cleared) — flagged cancelled, not reused."""
         ...
 
     def set_reverses_link(self, voucher_id: uuid.UUID,
