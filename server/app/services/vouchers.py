@@ -25,6 +25,7 @@ from typing import List, Optional
 from app.domain import periods
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
+from app.ports.document_repo import DocumentRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.voucher_repo import DraftLineInput, VoucherRepo
@@ -119,6 +120,7 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  ledger_repo: Optional[LedgerRepo] = None,
                  financial_year_repo: Optional[FinancialYearRepo] = None,
                  voucher_type_repo: Optional[VoucherTypeRepo] = None,
+                 document_repo: Optional[DocumentRepo] = None,
                  narration: Optional[str] = None,
                  source: str = "manual",
                  source_document_id: Optional[uuid.UUID] = None,
@@ -152,6 +154,12 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                               voucher_type_repo.get(voucher_type_id), company_id)
     if ledger_repo is not None:
         _validate_line_ledgers(prepared, company_id, ledger_repo)
+    if document_repo is not None and source_document_id is not None:
+        # Postgres FK checks bypass RLS, so a caller could otherwise stamp an
+        # extraction draft with another company's source_document_id (see
+        # CrossCompanyReference). Validate it belongs to this company too.
+        _require_same_company("source document", source_document_id,
+                              document_repo.get(source_document_id), company_id)
     return repo.create_draft(
         org_id=org_id, company_id=company_id, fy_id=fy_id,
         voucher_type_id=voucher_type_id, date=date, lines=prepared,

@@ -27,6 +27,7 @@ from typing import Annotated, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.deps import (get_account_group_repo, get_audit_log_repo,
+                      get_document_repo,
                       get_financial_period_repo, get_financial_year_repo,
                       get_ledger_entry_repo, get_ledger_repo,
                       get_numbering_repo, get_voucher_repo,
@@ -123,7 +124,8 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
                    voucher_repo=Depends(get_voucher_repo),
                    ledger_repo=Depends(get_ledger_repo),
                    financial_year_repo=Depends(get_financial_year_repo),
-                   voucher_type_repo=Depends(get_voucher_type_repo)):
+                   voucher_type_repo=Depends(get_voucher_type_repo),
+                   document_repo=Depends(get_document_repo)):
     """Create a draft voucher (no ledger impact until POST)."""
     try:
         v = vouchers.create_draft(
@@ -132,7 +134,7 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
             voucher_type_id=body.voucher_type_id,
             date=_parse_date(body.date, "date"), lines=_lines(body.lines),
             ledger_repo=ledger_repo, financial_year_repo=financial_year_repo,
-            voucher_type_repo=voucher_type_repo,
+            voucher_type_repo=voucher_type_repo, document_repo=document_repo,
             narration=body.narration, source=body.source,
             source_document_id=body.source_document_id,
             source_item_key=body.source_item_key,

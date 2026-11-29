@@ -22,7 +22,9 @@ from app.services import extraction_bridge as eb
 from app.services import masters_seed, periods
 from app.services.extraction import extraction_payload
 from shared.models import Invoice, LineItem
-from test_accounting_api import _create_fy, _new_client, _signin
+from test_accounting_api import (_balanced_draft_body, _create_fy,
+                                 _journal_type, _ledgers_by_code, _new_client,
+                                 _signin)
 from test_documents import _upload
 
 
@@ -590,3 +592,25 @@ def test_concurrent_bridges_of_one_document_are_serialised(engine, client):
     assert [r.status for r in first] == ["created"]
     assert [(r.status, r.voucher_id) for r in second] == [
         ("existing", first[0].voucher_id)]
+
+
+def test_create_voucher_rejects_another_companys_source_document(env, client):
+    """`POST /vouchers` with source='extraction' must not accept another
+    company's `source_document_id`. Postgres FK checks bypass RLS, so without the
+    ownership check a crafted extraction voucher could be stamped with company A's
+    document while posted in company B — the same FK-bypasses-RLS class as the
+    other master refs (see vouchers.CrossCompanyReference)."""
+    # env makes active company A; this document belongs to A.
+    doc_a = _document(client, _reading())
+
+    # Switch to company B (same org) and seed its own masters via its FY.
+    client.post("/api/v1/session/active-company", json={"company_id": env["b"]})
+    fy_b = _create_fy(client)
+    body = _balanced_draft_body(fy_b, _journal_type(client),
+                                _ledgers_by_code(client))
+    body.update(source="extraction", source_document_id=doc_a, source_item_key=0)
+
+    # B's own fy/voucher-type/ledgers are valid; only the source document is A's.
+    r = client.post("/api/v1/vouchers", json=body)
+    assert r.status_code == 404, r.text
+    assert client.get("/api/v1/vouchers").json()["vouchers"] == []
