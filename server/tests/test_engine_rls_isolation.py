@@ -102,7 +102,7 @@ def _populate(db, org_id, company_id):
         org_id=org_id, company_id=company_id, filename="invoice.pdf")
     bridged = extraction_bridge.extraction_to_draft(
         invoice=_invoice(), org_id=org_id, company_id=company_id, fy_id=fy.id,
-        source_document_id=document.id, **_bridge_repos(db))
+        source_document_id=document.id, source_item_key=0, **_bridge_repos(db))
     posted = h.post(db, bridged.id, audit_repo=repo.SqlAuditLogRepo(db))
 
     vtypes = repo.SqlVoucherTypeRepo(db)
@@ -289,7 +289,7 @@ def test_repository_reads_cannot_reach_another_company(db, tenants):
             vrepo.get(a.posted.id), vrepo.get(a.draft.id),
             vrepo.find_by_source_document(
                 company_id=cid, source="extraction",
-                source_document_id=a.document_id,
+                source_document_id=a.document_id, source_item_key=0,
                 voucher_type_id=a.posted.voucher_type_id)):
         assert found is None
 
@@ -301,6 +301,9 @@ def test_repository_reads_cannot_reach_another_company(db, tenants):
             entries.list_for_voucher(a.posted.id),
             entries.list_for_ledger(a.control.id, fy_id=a.fy.id),
             entries.ledger_balances(a.fy.id), audit.list_for_company(cid),
+            fys.find_for_date(cid, _DATE),
+            vrepo.list_for_source_document(
+                company_id=cid, source_document_id=a.document_id),
             audit.list_for_company(cid, entity_id=a.posted.id)):
         assert listed == []
 
@@ -386,7 +389,8 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
             lambda: extraction_bridge.extraction_to_draft(
                 invoice=_invoice(), org_id=tenants.org_id,
                 company_id=a.company_id, fy_id=a.fy.id,
-                source_document_id=a.document_id, **_bridge_repos(db)))
+                source_document_id=a.document_id, source_item_key=0,
+                **_bridge_repos(db)))
     _expect(db, LookupError, lambda: masters_seed.resolve_purchase_nominal(
         org_id=tenants.org_id, company_id=a.company_id, rate=18.0,
         groups=groups, ledgers=repo.SqlLedgerRepo(db)))

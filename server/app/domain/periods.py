@@ -50,6 +50,11 @@ def fy_month_index(fy_start: date, entry_date: date) -> int:
     return index
 
 
+def date_in_range(start: date, end: date, entry_date: date) -> bool:
+    """Whether ``entry_date`` lies in the inclusive ``[start, end]`` range."""
+    return start <= entry_date <= end
+
+
 def is_balance_sheet(nature: str) -> bool:
     """True for an asset/liability/equity ledger (carried forward at FY close)."""
     return nature in BALANCE_SHEET_NATURES

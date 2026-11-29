@@ -26,7 +26,7 @@ from typing import Optional
 
 from decimal import Decimal
 
-from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, ForeignKey,
+from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
                         Index, Integer, Numeric, String, Text,
                         UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
@@ -235,11 +235,18 @@ class Document(TimestampMixin, Base):
     The first tenant-data table (ADR-0018) and the seed for Module 3. ``org_id``
     + ``company_id`` carry the tenant; RLS filters every query to the active
     company. ``extraction_json`` holds the pipeline's result verbatim (the
-    pipeline itself is unchanged, P5). ``storage_ref`` is where the bytes live
-    when object storage lands (a future ADR); null in Phase-0.
+    pipeline itself is unchanged, P5). ``storage_ref`` is the ``scheme:key`` of
+    the retained original (ADR-0022).
     """
 
     __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint("byte_size >= 0", name="byte_size_nonneg"),
+        CheckConstraint(
+            "status IN ('uploaded', 'extracted', 'reviewed', "
+            "'partially_bridged', 'bridged', 'failed')",
+            name="status_valid"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     org_id: Mapped[uuid.UUID] = mapped_column(
@@ -250,12 +257,17 @@ class Document(TimestampMixin, Base):
         nullable=False, index=True)
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
     storage_ref: Mapped[Optional[str]] = mapped_column(String(1024))
+    # Integrity facts about the stored original (ADR-0022); NULL on rows that
+    # predate byte retention. content_type is sniffed from the bytes.
+    content_sha256: Mapped[Optional[str]] = mapped_column(CHAR(64))
+    byte_size: Mapped[Optional[int]] = mapped_column(BigInteger)
+    content_type: Mapped[Optional[str]] = mapped_column(String(128))
     # invoice | gstr2a | ...
     kind: Mapped[str] = mapped_column(String(32), nullable=False,
                                      server_default=text("'invoice'"))
     extraction_json: Mapped[Optional[dict]] = mapped_column(JSONB)
-    # uploaded | extracted | failed
-    status: Mapped[str] = mapped_column(String(16), nullable=False,
+    # app.domain.document_status
+    status: Mapped[str] = mapped_column(String(32), nullable=False,
                                        server_default=text("'uploaded'"))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
@@ -494,10 +506,11 @@ class Voucher(TimestampMixin, Base):
     original, which stays ``posted``) — ADR-0025 #5. Those flows are built in C3;
     the columns are the seam.
 
-    ``source`` + ``source_document_id`` carry the idempotency unit for the
-    extraction→draft bridge (ADR-0025 #4): a UNIQUE
-    ``(company_id, source, source_document_id, voucher_type_id)`` stops a replayed
-    pipeline spawning duplicate drafts. ``source_document_id`` is NULL for manual
+    ``source`` + ``source_document_id`` + ``source_item_key`` carry the
+    idempotency unit for the extraction→draft bridge (ADR-0025 #4): a UNIQUE
+    ``(company_id, source, source_document_id, source_item_key,
+    voucher_type_id)`` stops a replayed pipeline spawning duplicate drafts, while
+    several invoices of one document stay distinct. ``source_document_id`` is NULL for manual
     vouchers, so (NULLs distinct) manual entry is never deduped — only an
     extraction tied to a real document is.
     """
@@ -505,8 +518,13 @@ class Voucher(TimestampMixin, Base):
     __tablename__ = "vouchers"
     __table_args__ = (
         UniqueConstraint("company_id", "source", "source_document_id",
-                         "voucher_type_id",
+                         "source_item_key", "voucher_type_id",
                          name="uq_vouchers_source_document"),
+        CheckConstraint(
+            "(source = 'extraction') = (source_item_key IS NOT NULL)",
+            name="source_item_key_matches_source"),
+        CheckConstraint("source_item_key >= 0",
+                        name="source_item_key_nonneg"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -530,6 +548,9 @@ class Voucher(TimestampMixin, Base):
                                         server_default=text("'manual'"))
     source_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"))
+    # Which invoice of the source document: its position in extraction_json.
+    # Set exactly when source='extraction'.
+    source_item_key: Mapped[Optional[int]] = mapped_column(Integer)
     cancelled_by_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
     reverses_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(

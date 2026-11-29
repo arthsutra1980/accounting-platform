@@ -25,7 +25,16 @@ class DocumentRepo(Protocol):
                kind: str = "invoice", status: str = "uploaded",
                created_by: Optional[uuid.UUID] = None,
                extraction_json: Optional[dict] = None,
-               storage_ref: Optional[str] = None) -> Document: ...
+               storage_ref: Optional[str] = None,
+               content_sha256: Optional[str] = None,
+               byte_size: Optional[int] = None,
+               content_type: Optional[str] = None) -> Document: ...
+
+    def set_storage_ref(self, document_id: uuid.UUID,
+                        storage_ref: str) -> Document:
+        """Point a row at its stored original (``scheme:key``). Separate from
+        ``create`` because the key contains the new row's id."""
+        ...
 
     def update_extraction(self, document_id: uuid.UUID, *,
                           extraction_json: Optional[dict],

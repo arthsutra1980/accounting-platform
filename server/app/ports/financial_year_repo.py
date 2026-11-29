@@ -22,6 +22,13 @@ class FinancialYearRepo(Protocol):
         """The FY with this label (e.g. "2026-27") for the company, if any."""
         ...
 
+    def find_for_date(self, company_id: uuid.UUID,
+                      on: date) -> List[FinancialYear]:
+        """Every FY of the company whose inclusive ``[start_date, end_date]``
+        contains ``on``. A list because overlap is not forbidden; the caller
+        (``services.fy_resolver``) decides what zero or several mean."""
+        ...
+
     def list_for_company(self, company_id: uuid.UUID) -> List[FinancialYear]: ...
 
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,

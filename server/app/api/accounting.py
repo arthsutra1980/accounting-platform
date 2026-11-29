@@ -120,6 +120,7 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
             voucher_type_repo=voucher_type_repo,
             narration=body.narration, source=body.source,
             source_document_id=body.source_document_id,
+            source_item_key=body.source_item_key,
             created_by=session.user_id)
     except vouchers.CrossCompanyReference as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -155,13 +156,15 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
                  session: WriteCtx,
                  _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
                  voucher_repo=Depends(get_voucher_repo),
-                 ledger_repo=Depends(get_ledger_repo)):
+                 ledger_repo=Depends(get_ledger_repo),
+                 financial_year_repo=Depends(get_financial_year_repo)):
     """Edit a draft's header and/or replace its lines (drafts only)."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     try:
         v = vouchers.edit_draft(
             voucher_repo, voucher_id, ledger_repo=ledger_repo,
+            financial_year_repo=financial_year_repo,
             date=_parse_date(body.date, "date") if body.date else None,
             narration=body.narration,
             lines=_lines(body.lines) if body.lines is not None else None)
@@ -247,6 +250,8 @@ def cancel_voucher(voucher_id: uuid.UUID, body: CancelVoucherIn,
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except corrections.CorrectionError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except vouchers.VoucherValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     return {"voucher": voucher_dict(v)}
 
 
@@ -278,6 +283,8 @@ def reverse_voucher(voucher_id: uuid.UUID, body: ReverseVoucherIn,
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except corrections.CorrectionError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except vouchers.VoucherValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     return {"voucher": voucher_dict(v)}
 
 

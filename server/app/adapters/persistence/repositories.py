@@ -81,6 +81,7 @@ def _voucher(v: m.Voucher) -> dto.Voucher:
         voucher_type_id=v.voucher_type_id, number=v.number, date=v.date,
         status=v.status, narration=v.narration, source=v.source,
         source_document_id=v.source_document_id,
+        source_item_key=v.source_item_key,
         cancelled_by_voucher_id=v.cancelled_by_voucher_id,
         reverses_voucher_id=v.reverses_voucher_id,
         reversal_voucher_id=v.reversal_voucher_id, created_by=v.created_by,
@@ -111,7 +112,9 @@ def _document(d: m.Document) -> dto.Document:
                         filename=d.filename, storage_ref=d.storage_ref,
                         kind=d.kind, extraction_json=d.extraction_json,
                         status=d.status, created_by=d.created_by,
-                        created_at=d.created_at)
+                        created_at=d.created_at,
+                        content_sha256=d.content_sha256,
+                        byte_size=d.byte_size, content_type=d.content_type)
 
 
 def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:
@@ -470,13 +473,27 @@ class SqlDocumentRepo:
                kind: str = "invoice", status: str = "uploaded",
                created_by: Optional[uuid.UUID] = None,
                extraction_json: Optional[dict] = None,
-               storage_ref: Optional[str] = None) -> dto.Document:
+               storage_ref: Optional[str] = None,
+               content_sha256: Optional[str] = None,
+               byte_size: Optional[int] = None,
+               content_type: Optional[str] = None) -> dto.Document:
         d = m.Document(org_id=org_id, company_id=company_id, filename=filename,
                        kind=kind, status=status, created_by=created_by,
-                       extraction_json=extraction_json, storage_ref=storage_ref)
+                       extraction_json=extraction_json, storage_ref=storage_ref,
+                       content_sha256=content_sha256, byte_size=byte_size,
+                       content_type=content_type)
         self._s.add(d)
         self._s.flush()
         self._s.refresh(d)
+        return _document(d)
+
+    def set_storage_ref(self, document_id: uuid.UUID,
+                        storage_ref: str) -> dto.Document:
+        d = self._s.get(m.Document, document_id)
+        if d is None:
+            raise LookupError(f"document {document_id} not found")
+        d.storage_ref = storage_ref
+        self._s.flush()
         return _document(d)
 
     def update_extraction(self, document_id: uuid.UUID, *,
@@ -512,6 +529,15 @@ class SqlFinancialYearRepo:
             m.FinancialYear.company_id == company_id,
             m.FinancialYear.label == label))
         return _financial_year(f) if f else None
+
+    def find_for_date(self, company_id: uuid.UUID,
+                      on: date) -> List[dto.FinancialYear]:
+        stmt = (select(m.FinancialYear)
+                .where(m.FinancialYear.company_id == company_id,
+                       m.FinancialYear.start_date <= on,
+                       m.FinancialYear.end_date >= on)
+                .order_by(m.FinancialYear.start_date))
+        return [_financial_year(f) for f in self._s.scalars(stmt)]
 
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.FinancialYear]:
         stmt = (select(m.FinancialYear)
@@ -784,13 +810,24 @@ class SqlVoucherRepo:
 
     def find_by_source_document(
             self, *, company_id: uuid.UUID, source: str,
-            source_document_id: uuid.UUID,
+            source_document_id: uuid.UUID, source_item_key: int,
             voucher_type_id: uuid.UUID) -> Optional[dto.Voucher]:
         v = self._s.scalar(select(m.Voucher).where(
             m.Voucher.company_id == company_id, m.Voucher.source == source,
             m.Voucher.source_document_id == source_document_id,
+            m.Voucher.source_item_key == source_item_key,
             m.Voucher.voucher_type_id == voucher_type_id))
         return _voucher(v) if v else None
+
+    def list_for_source_document(
+            self, *, company_id: uuid.UUID,
+            source_document_id: uuid.UUID) -> List[dto.Voucher]:
+        stmt = (select(m.Voucher)
+                .where(m.Voucher.company_id == company_id,
+                       m.Voucher.source_document_id == source_document_id)
+                .order_by(m.Voucher.source_item_key, m.Voucher.created_at,
+                          m.Voucher.id))
+        return [_voucher(v) for v in self._s.scalars(stmt)]
 
     def list_for_company(self, company_id: uuid.UUID,
                          status: Optional[str] = None) -> List[dto.Voucher]:
@@ -805,12 +842,14 @@ class SqlVoucherRepo:
                      date: date, lines: List[DraftLineInput],
                      narration: Optional[str] = None, source: str = "manual",
                      source_document_id: Optional[uuid.UUID] = None,
+                     source_item_key: Optional[int] = None,
                      created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
         v = m.Voucher(
             org_id=org_id, company_id=company_id, fy_id=fy_id,
             voucher_type_id=voucher_type_id, number=None, date=date,
             status="draft", narration=narration, source=source,
-            source_document_id=source_document_id, created_by=created_by,
+            source_document_id=source_document_id,
+            source_item_key=source_item_key, created_by=created_by,
             lines=self._orm_lines(org_id=org_id, company_id=company_id,
                                   lines=lines))
         try:

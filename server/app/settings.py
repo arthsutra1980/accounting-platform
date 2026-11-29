@@ -106,6 +106,20 @@ class Settings(BaseSettings):
     # env; this is forward config for the reader wiring.
     llm_provider: str = "gemini"
 
+    # --- document originals (ADR-0022) -------------------------------------
+    # "local" is the only backend so far (R2 is deferred) and is for dev /
+    # single-node use: see adapters/storage/local_disk.py. STORAGE_DIR must be
+    # outside the web root and the repo, on a durable volume if originals are
+    # to survive a redeploy.
+    storage_backend: str = "local"
+    storage_dir: str = str(Path.home() / ".ledgerflow" / "blobs")
+
+    # --- upload limits (/extract, /import/gstr2a) --------------------------
+    max_upload_file_bytes: int = 25 * 1024 * 1024
+    max_upload_files: int = 50
+    max_upload_request_bytes: int = 100 * 1024 * 1024
+    max_xlsx_uncompressed_bytes: int = 100 * 1024 * 1024
+
     @property
     def cors_origin_list(self) -> list[str]:
         """`cors_origins` as a list, splitting on commas and dropping blanks."""

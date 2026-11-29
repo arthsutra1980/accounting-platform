@@ -1,16 +1,92 @@
 """Request bodies for the server API."""
 from __future__ import annotations
 
+import math
 import uuid
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from shared.models import Invoice
 
 
 class InvoiceBatch(BaseModel):
     invoices: List[Invoice]
+
+
+# --- documents: upload results + reviewed reading (plan 0005, D1.0) ---------
+class UploadedDocumentOut(BaseModel):
+    """One uploaded file and the invoices read from it."""
+    id: uuid.UUID
+    filename: str
+    status: str                            # extracted | failed
+    invoices: List[Invoice]
+
+
+class UploadResultOut(BaseModel):
+    """Response of ``/extract`` and ``/import/gstr2a``, in upload order."""
+    documents: List[UploadedDocumentOut]
+
+
+class ReviewedLineItemIn(BaseModel):
+    """One line as printed. The nominal ``ledger`` is derived, so not accepted."""
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    description: str = ""
+    hsn_sac: str = ""
+    quantity: Optional[float] = None
+    unit: str = ""
+    rate: Optional[float] = None
+    disc_pct: Optional[float] = None
+    taxable_value: Optional[float] = None
+    gst_rate: Optional[float] = None
+    amount: Optional[float] = None
+
+
+class ReviewedInvoiceIn(BaseModel):
+    """The editable (printed) facts of one invoice. An omitted or null field is
+    left as stored. Other ``Invoice`` fields sent by a client (journal, tax,
+    exceptions, …) are ignored: the server recomputes them."""
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    direction: Optional[Literal["purchase", "sale", "unknown"]] = None
+    party_name: Optional[str] = None
+    party_gstin: Optional[str] = None
+    party_state_code: Optional[str] = None
+    party_state: Optional[str] = None
+    party_address: Optional[str] = None
+    party_pincode: Optional[str] = None
+    party_registration_type: Optional[str] = None
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None     # YYYY-MM-DD
+    place_of_supply: Optional[str] = None
+    place_of_supply_code: Optional[str] = None
+    items: Optional[List[ReviewedLineItemIn]] = None
+    taxable_total: Optional[float] = None  # only used when there are no items
+    invoice_total: Optional[float] = None
+
+
+def _defuse_non_finite(value):
+    """Swap NaN / Infinity for ``{}``, which fails type validation just the same.
+    Left in place, FastAPI's 422 body would echo it, fail to serialise it as
+    JSON and answer 500 instead."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return {}
+    if isinstance(value, dict):
+        return {k: _defuse_non_finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_defuse_non_finite(v) for v in value]
+    return value
+
+
+class ReviewedExtractionIn(BaseModel):
+    """One entry per stored invoice, in the stored order."""
+    invoices: List[ReviewedInvoiceIn]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _finite_only(cls, data):
+        return _defuse_non_finite(data)
 
 
 # --- onboarding & management (ADR-0016/0017) --------------------------------
@@ -90,6 +166,9 @@ class VoucherDraftIn(BaseModel):
     narration: Optional[str] = None
     source: Literal["manual", "extraction"] = "manual"
     source_document_id: Optional[uuid.UUID] = None
+    # Required when source='extraction' (the invoice's position in the
+    # document's reading), rejected otherwise.
+    source_item_key: Optional[int] = Field(None, ge=0, le=2**31 - 1)
 
 
 class VoucherDraftEditIn(BaseModel):

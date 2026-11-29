@@ -181,6 +181,7 @@ class Voucher:
     narration: Optional[str]
     source: str
     source_document_id: Optional[uuid.UUID]
+    source_item_key: Optional[int]
     cancelled_by_voucher_id: Optional[uuid.UUID]
     reverses_voucher_id: Optional[uuid.UUID]
     reversal_voucher_id: Optional[uuid.UUID]
@@ -245,3 +246,6 @@ class Document:
     status: str
     created_by: Optional[uuid.UUID]
     created_at: Optional[datetime] = None
+    content_sha256: Optional[str] = None
+    byte_size: Optional[int] = None
+    content_type: Optional[str] = None

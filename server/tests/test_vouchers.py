@@ -229,14 +229,17 @@ def test_source_document_unique_key(db, set_tenant):
     vouchers.create_draft(
         vrepo, org_id=org_id, company_id=a, fy_id=fy.id,
         voucher_type_id=jrnl.id, date=_DATE, source="extraction",
-        source_document_id=doc.id, lines=_balanced_lines(led))
+        source_document_id=doc.id, source_item_key=0,
+        lines=_balanced_lines(led))
 
-    # a second draft for the SAME (company, source, document, type) is rejected
+    # a second draft for the SAME (company, source, document, item, type) is
+    # rejected
     with pytest.raises(DuplicateVoucherSource):
         vouchers.create_draft(
             vrepo, org_id=org_id, company_id=a, fy_id=fy.id,
             voucher_type_id=jrnl.id, date=_DATE, source="extraction",
-            source_document_id=doc.id, lines=_balanced_lines(led))
+            source_document_id=doc.id, source_item_key=0,
+            lines=_balanced_lines(led))
 
     # manual drafts (source_document_id NULL) are NOT deduped — NULLs distinct
     m1 = vouchers.create_draft(
@@ -250,7 +253,7 @@ def test_source_document_unique_key(db, set_tenant):
     # find_by_source_document resolves the deduped extraction draft
     found = vrepo.find_by_source_document(
         company_id=a, source="extraction", source_document_id=doc.id,
-        voucher_type_id=jrnl.id)
+        source_item_key=0, voucher_type_id=jrnl.id)
     assert found is not None and found.source_document_id == doc.id
 
 

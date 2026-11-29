@@ -19,9 +19,11 @@ What it does (ADR-0025 #4, design.md "Extraction → draft-voucher bridge"):
   * Converts the float amounts to ``Decimal`` and re-verifies ``Dr == Cr``,
     absorbing any paisa float artifact into the Round Off line ONLY
     (``bridge.rebalance_via_round_off``). Does NOT recompute GST (P4).
-  * Wires ``source='extraction'`` + ``source_document_id``; a re-bridge of the
-    same document + voucher type returns the existing draft (idempotent, C5.5),
-    guaranteed by the C1 ``UNIQUE(company, source, source_document_id, type)``.
+  * Wires ``source='extraction'`` + ``source_document_id`` + ``source_item_key``
+    (the invoice's position in the document's ``extraction_json``); a re-bridge
+    of the same invoice + voucher type returns the existing draft (idempotent,
+    C5.5), guaranteed by
+    ``UNIQUE(company, source, source_document_id, source_item_key, type)``.
 
 ORM-free (P3): orchestrates the repository ports only; all money via
 ``app.domain.money`` / ``app.domain.bridge``.
@@ -152,14 +154,17 @@ class _Resolver:
 def extraction_to_draft(
         *, invoice, org_id: uuid.UUID, company_id: uuid.UUID,
         fy_id: uuid.UUID, source_document_id: uuid.UUID,
+        source_item_key: int,
         voucher_repo: VoucherRepo, voucher_type_repo: VoucherTypeRepo,
         ledger_repo: LedgerRepo, account_group_repo: AccountGroupRepo,
         party_repo: PartyRepo, financial_year_repo: FinancialYearRepo,
         created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
     """Bridge a classified ``invoice`` into a balanced **draft** voucher
     (``source='extraction'``) for ``company_id`` / ``fy_id``, linked to
-    ``source_document_id``. Idempotent: a second bridge of the same document +
-    voucher type returns the existing draft without creating anything (C5.5).
+    ``source_document_id``. ``source_item_key`` is the invoice's zero-based
+    position in that document's ``extraction_json["invoices"]``. Idempotent: a
+    second bridge of the same document + position + voucher type returns the
+    existing draft without creating anything (C5.5).
 
     Raises ``BridgeError`` (bad direction / missing date / masters not seeded),
     ``UnresolvedLedgerName`` (a journal name with no ledger), or
@@ -178,10 +183,11 @@ def extraction_to_draft(
             f"voucher type {_DIRECTION[direction]['vt_code']} is not seeded for "
             f"this company; run the masters seed first")
 
-    # Idempotency (C5.5): a draft already bridged for this document + type.
+    # Idempotency (C5.5): a draft already bridged for this invoice + type.
     existing = voucher_repo.find_by_source_document(
         company_id=company_id, source=SOURCE_EXTRACTION,
-        source_document_id=source_document_id, voucher_type_id=vtype.id)
+        source_document_id=source_document_id,
+        source_item_key=source_item_key, voucher_type_id=vtype.id)
     if existing is not None:
         return existing
 
@@ -220,12 +226,14 @@ def extraction_to_draft(
             ledger_repo=ledger_repo, financial_year_repo=financial_year_repo,
             voucher_type_repo=voucher_type_repo,
             narration=narration, source=SOURCE_EXTRACTION,
-            source_document_id=source_document_id, created_by=created_by)
+            source_document_id=source_document_id,
+            source_item_key=source_item_key, created_by=created_by)
     except DuplicateVoucherSource:
-        # Lost a race to a concurrent bridge of the same document — return the
+        # Lost a race to a concurrent bridge of the same invoice — return the
         # draft the winner created (still exactly one draft, C5.5).
         won = voucher_repo.find_by_source_document(
             company_id=company_id, source=SOURCE_EXTRACTION,
-            source_document_id=source_document_id, voucher_type_id=vtype.id)
+            source_document_id=source_document_id,
+            source_item_key=source_item_key, voucher_type_id=vtype.id)
         assert won is not None  # the clash proves it exists
         return won

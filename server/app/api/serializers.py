@@ -54,6 +54,7 @@ def voucher_dict(v: dto.Voucher) -> dict:
             "date": v.date.isoformat(), "status": v.status,
             "narration": v.narration, "source": v.source,
             "source_document_id": _opt(v.source_document_id),
+        "source_item_key": v.source_item_key,
             "cancelled_by_voucher_id": _opt(v.cancelled_by_voucher_id),
             "reverses_voucher_id": _opt(v.reverses_voucher_id),
             "reversal_voucher_id": _opt(v.reversal_voucher_id),

@@ -70,7 +70,7 @@ def _bridge(db, org_id, company_id, fy_id, invoice):
         filename=f"{invoice.invoice_number}.pdf")
     return extraction_bridge.extraction_to_draft(
         invoice=invoice, org_id=org_id, company_id=company_id, fy_id=fy_id,
-        source_document_id=document.id,
+        source_document_id=document.id, source_item_key=0,
         voucher_repo=repo.SqlVoucherRepo(db),
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
@@ -141,7 +141,8 @@ def test_stage_6_to_10_bridge_review_post_trial_balance_reverse(db, set_tenant):
     # re-running the bridge after posting returns the posted voucher, no new one
     replay = extraction_bridge.extraction_to_draft(
         invoice=purchase_invoice, org_id=org_id, company_id=a, fy_id=fy.id,
-        source_document_id=purchase.source_document_id, voucher_repo=vrepo,
+        source_document_id=purchase.source_document_id, source_item_key=0,
+        voucher_repo=vrepo,
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
         account_group_repo=repo.SqlAccountGroupRepo(db),

@@ -21,13 +21,15 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.adapters.persistence import repositories as repo
 from app.domain import bridge, coa
 from app.domain import config as cfg
 from app.domain.money import ZERO
 from app.services import extraction_bridge as eb
-from app.services import masters_seed
+from app.services import masters_seed, vouchers
 from shared.models import Invoice, JournalLine
 
 _DATE = "2026-04-10"
@@ -63,7 +65,7 @@ def _document(db, org_id, company_id):
 def _bridge(db, org_id, company_id, fy, inv, doc_id, **extra):
     return eb.extraction_to_draft(
         invoice=inv, org_id=org_id, company_id=company_id, fy_id=fy.id,
-        source_document_id=doc_id,
+        source_document_id=doc_id, source_item_key=extra.pop("item", 0),
         voucher_repo=repo.SqlVoucherRepo(db),
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
@@ -312,4 +314,54 @@ def test_bad_direction_refused(db, set_tenant):
     inv = _intra_purchase()
     inv.direction = "unknown"
     with pytest.raises(bridge.BridgeError):
+        _bridge(db, org_id, a, fy, inv, doc.id)
+
+
+# --- plan 0005 D1.0.1: several invoices of one document stay distinct --------
+def test_three_same_direction_invoices_make_three_drafts(db, set_tenant):
+    org_id, a, _b = _two_companies(db)
+    set_tenant(org_id, a)
+    _seed(db, org_id, a)
+    fy = _fy(db, org_id, a)
+    doc = _document(db, org_id, a)
+    # numbers are missing / duplicated on purpose: position is the identity
+    invoices = [_intra_purchase(number=n) for n in ("", "INV-1", "INV-1")]
+
+    def _bridge_all():
+        return [_bridge(db, org_id, a, fy, inv, doc.id, item=i).id
+                for i, inv in enumerate(invoices)]
+
+    first = _bridge_all()
+    assert len(set(first)) == 3
+    assert _bridge_all() == first            # re-bridge returns the same three
+
+    rows = repo.SqlVoucherRepo(db).list_for_source_document(
+        company_id=a, source_document_id=doc.id)
+    assert [v.source_item_key for v in rows] == [0, 1, 2]
+    assert [v.id for v in rows] == first
+
+
+@pytest.mark.parametrize("source,key", [("extraction", None), ("manual", 0)])
+def test_db_enforces_item_key_matches_source(db, set_tenant, source, key):
+    """The CHECK backstops the service rule."""
+    org_id, a, _b = _two_companies(db)
+    set_tenant(org_id, a)
+    _seed(db, org_id, a)
+    fy = _fy(db, org_id, a)
+    doc = _document(db, org_id, a)
+    v = _bridge(db, org_id, a, fy, _intra_purchase(), doc.id)
+    with pytest.raises(IntegrityError, match="source_item_key_matches_source"):
+        db.execute(text("UPDATE vouchers SET source=:s, source_item_key=:k "
+                        "WHERE id=:i"), {"s": source, "k": key, "i": v.id})
+
+
+def test_bridge_refuses_a_date_outside_the_given_fy(db, set_tenant):
+    org_id, a, _b = _two_companies(db)
+    set_tenant(org_id, a)
+    _seed(db, org_id, a)
+    fy = _fy(db, org_id, a)
+    doc = _document(db, org_id, a)
+    inv = _intra_purchase()
+    inv.invoice_date = "2027-04-01"
+    with pytest.raises(vouchers.DateOutsideFinancialYear):
         _bridge(db, org_id, a, fy, inv, doc.id)

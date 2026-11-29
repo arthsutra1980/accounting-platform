@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import re
+from itertools import islice
 from typing import Dict, List, Optional
 
 from openpyxl import load_workbook
@@ -62,6 +63,10 @@ _ALIASES: Dict[str, tuple] = {
 }
 
 _REQUIRED = ("gstin", "invoice_number", "invoice_date", "taxable_value")
+
+# Read limits, far above a real 2A download (about 25 columns).
+_MAX_ROWS = 100_000          # across all sheets read
+_MAX_COLUMNS = 128
 
 
 def _norm(s) -> str:
@@ -146,8 +151,17 @@ def parse_gstr2a(file_bytes: bytes, filename: str) -> List[Invoice]:
     if not sheets:
         sheets = list(wb.worksheets)          # unnamed/renamed export — try all
 
+    row_budget = _MAX_ROWS
     for ws in sheets:
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        # read_only openpyxl pads every row and column out to the furthest cell,
+        # so a tiny file with one far-away cell would expand to billions.
+        rows = [list(r) for r in islice(
+            ws.iter_rows(values_only=True, max_col=_MAX_COLUMNS),
+            row_budget + 1)]
+        if len(rows) > row_budget:
+            raise ValueError(
+                f"workbook has more than {_MAX_ROWS} rows; split the download")
+        row_budget -= len(rows)
         if not rows:
             continue
         colmap, header_at = _find_header(rows)

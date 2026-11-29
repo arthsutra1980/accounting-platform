@@ -12,9 +12,23 @@ from __future__ import annotations
 
 from typing import List
 
-from app.domain.classify import classify
+from app.domain.classify import CLASSIFIER_VERSION, classify
 from app.ports.invoice_extractor import InvoiceExtractor
 from shared.models import Invoice, Exception_, TaxBreakup
+
+
+# Shape of documents.extraction_json. Rows written before D1.0 carry neither
+# version key.
+EXTRACTION_SCHEMA_VERSION = 1
+
+
+def extraction_payload(invoices: List[Invoice]) -> dict:
+    """The ``documents.extraction_json`` value for a list of classified
+    invoices. An invoice's position in this list is its identity within the
+    document (``vouchers.source_item_key``), so the list is never reordered."""
+    return {"schema_version": EXTRACTION_SCHEMA_VERSION,
+            "classifier_version": CLASSIFIER_VERSION,
+            "invoices": [i.model_dump() for i in invoices]}
 
 
 def process_file(extractor: InvoiceExtractor, file_bytes: bytes,

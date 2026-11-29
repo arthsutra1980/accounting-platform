@@ -22,6 +22,7 @@ from datetime import date as date_t
 from decimal import Decimal
 from typing import List, Optional
 
+from app.domain import periods
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.financial_year_repo import FinancialYearRepo
@@ -51,6 +52,18 @@ class CrossCompanyReference(VoucherValidationError):
     rejected at save time. Subclasses ``VoucherValidationError`` so existing
     callers still catch it; the API maps it to 404 (the reference is not visible
     to this tenant), matching the id-addressed routes."""
+
+
+class DateOutsideFinancialYear(VoucherValidationError):
+    """The voucher date is not within its financial year's date range."""
+
+
+def _require_date_in_fy(entry_date: date_t, fy: dto.FinancialYear) -> None:
+    if not periods.date_in_range(fy.start_date, fy.end_date, entry_date):
+        raise DateOutsideFinancialYear(
+            f"date {entry_date.isoformat()} is outside financial year "
+            f"{fy.label} ({fy.start_date.isoformat()} to "
+            f"{fy.end_date.isoformat()})")
 
 
 def _prepare_lines(lines: List[DraftLineInput]) -> List[DraftLineInput]:
@@ -109,12 +122,16 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  narration: Optional[str] = None,
                  source: str = "manual",
                  source_document_id: Optional[uuid.UUID] = None,
+                 source_item_key: Optional[int] = None,
                  created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
     """Create a ``draft`` voucher (number NULL, no ledger impact) with validated,
     quantized lines. Raises ``VoucherValidationError`` for bad lines,
     ``CrossCompanyReference`` if a supplied master reference does not belong to
-    ``company_id``; propagates ``DuplicateVoucherSource`` on the extraction
-    idempotency-key clash.
+    ``company_id``, ``DateOutsideFinancialYear`` if ``date`` is not within the
+    financial year's range (checked when ``financial_year_repo`` is given);
+    propagates ``DuplicateVoucherSource`` on the extraction idempotency-key
+    clash. ``source_item_key`` is required for ``source='extraction'`` and
+    forbidden otherwise.
 
     Each master repo is optional and the cross-company check for it runs only
     when it is given — the same convention this codebase uses for ``audit_repo``.
@@ -122,9 +139,14 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
     corrections and FY-close) passes all three, so the FK-bypasses-RLS gap (see
     ``CrossCompanyReference``) is closed wherever an untrusted id could enter."""
     prepared = _prepare_lines(lines)
+    if (source == "extraction") != (source_item_key is not None):
+        raise VoucherValidationError(
+            "source_item_key is required for an extraction voucher and not "
+            "allowed on any other")
     if financial_year_repo is not None:
-        _require_same_company("financial year", fy_id,
-                              financial_year_repo.get(fy_id), company_id)
+        fy = financial_year_repo.get(fy_id)
+        _require_same_company("financial year", fy_id, fy, company_id)
+        _require_date_in_fy(date, fy)
     if voucher_type_repo is not None:
         _require_same_company("voucher type", voucher_type_id,
                               voucher_type_repo.get(voucher_type_id), company_id)
@@ -134,18 +156,22 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
         org_id=org_id, company_id=company_id, fy_id=fy_id,
         voucher_type_id=voucher_type_id, date=date, lines=prepared,
         narration=narration, source=source,
-        source_document_id=source_document_id, created_by=created_by)
+        source_document_id=source_document_id,
+        source_item_key=source_item_key, created_by=created_by)
 
 
 def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,
                ledger_repo: Optional[LedgerRepo] = None,
+               financial_year_repo: Optional[FinancialYearRepo] = None,
                date: Optional[date_t] = None, narration: Optional[str] = None,
                lines: Optional[List[DraftLineInput]] = None) -> dto.Voucher:
     """Edit a draft's header and/or replace its lines. Refuses a non-draft
     (``VoucherNotDraft``); unknown id raises ``LookupError``. When ``lines`` are
     replaced and ``ledger_repo`` is given, each new line's ledger is checked
     against the draft's own company, so an edit cannot swap in a cross-tenant
-    ledger (``CrossCompanyReference``)."""
+    ledger (``CrossCompanyReference``). A new ``date`` must stay within the
+    draft's financial year (``DateOutsideFinancialYear``, checked when
+    ``financial_year_repo`` is given)."""
     v = repo.get(voucher_id)
     if v is None:
         raise LookupError(f"voucher {voucher_id} not found")
@@ -153,6 +179,10 @@ def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,
         raise VoucherNotDraft(
             f"voucher {voucher_id} is {v.status!r}, not a draft; posted vouchers "
             f"are corrected by cancel/reverse, never edited")
+    if date is not None and financial_year_repo is not None:
+        fy = financial_year_repo.get(v.fy_id)
+        _require_same_company("financial year", v.fy_id, fy, v.company_id)
+        _require_date_in_fy(date, fy)
     if date is not None or narration is not None:
         repo.update_header(voucher_id, date=date, narration=narration)
     if lines is not None:

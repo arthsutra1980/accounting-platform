@@ -38,7 +38,7 @@ def test_extract_persists_one_company_scoped_document(client):
     # active company is B (last created); switch to A
     client.post("/api/v1/session/active-company", json={"company_id": a})
     r = _upload(client)
-    assert r.status_code == 200 and len(r.json()) == 1
+    assert r.status_code == 200 and len(r.json()["documents"]) == 1
 
     docs = client.get("/api/v1/documents").json()["documents"]
     assert len(docs) == 1
@@ -62,9 +62,9 @@ def test_documents_are_isolated_by_company(client):
 def test_active_company_drives_classification(client):
     org_id, a, b = _org_two_companies(client)
     client.post("/api/v1/session/active-company", json={"company_id": a})
-    inv_a = _upload(client).json()[0]
+    inv_a = _upload(client).json()["documents"][0]["invoices"][0]
     client.post("/api/v1/session/active-company", json={"company_id": b})
-    inv_b = _upload(client).json()[0]
+    inv_b = _upload(client).json()["documents"][0]["invoices"][0]
     # a purchase's place of supply is the *buyer* company's state — proves the
     # request read the active company, not a process-global.
     assert inv_a["place_of_supply_code"] == "27"

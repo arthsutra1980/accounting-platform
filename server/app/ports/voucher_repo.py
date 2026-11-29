@@ -26,8 +26,9 @@ _ZERO = Decimal("0.00")
 
 class DuplicateVoucherSource(ValueError):
     """A draft already exists for this ``(company, source, source_document_id,
-    voucher_type)`` — the extraction idempotency key (ADR-0025 #4). Callers catch
-    this to return the existing draft rather than create a duplicate."""
+    source_item_key, voucher_type)`` — the extraction idempotency key (ADR-0025
+    #4). Callers catch this to return the existing draft rather than create a
+    duplicate."""
 
 
 @dataclass(frozen=True)
@@ -52,9 +53,15 @@ class VoucherRepo(Protocol):
 
     def find_by_source_document(
         self, *, company_id: uuid.UUID, source: str,
-        source_document_id: uuid.UUID,
+        source_document_id: uuid.UUID, source_item_key: int,
         voucher_type_id: uuid.UUID) -> Optional[Voucher]:
         """The existing voucher for this extraction idempotency key, if any."""
+        ...
+
+    def list_for_source_document(
+        self, *, company_id: uuid.UUID,
+        source_document_id: uuid.UUID) -> List[Voucher]:
+        """Every voucher made from a document, ordered by ``source_item_key``."""
         ...
 
     def list_for_company(self, company_id: uuid.UUID,
@@ -65,6 +72,7 @@ class VoucherRepo(Protocol):
                      date: date, lines: List[DraftLineInput],
                      narration: Optional[str] = None, source: str = "manual",
                      source_document_id: Optional[uuid.UUID] = None,
+                     source_item_key: Optional[int] = None,
                      created_by: Optional[uuid.UUID] = None) -> Voucher:
         """Insert a ``draft`` voucher (number NULL, no ledger impact) + its lines.
         Raises ``DuplicateVoucherSource`` on the idempotency-key clash."""

@@ -29,8 +29,10 @@ from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
 from .adapters.sessions.redis_session_store import RedisSessionStore
+from .adapters.storage.local_disk import LocalDiskBlobStorage
 from .ports.account_group_repo import AccountGroupRepo
 from .ports.audit_log_repo import AuditLogRepo
+from .ports.blob_storage import BlobStorage
 from .ports.company_repo import CompanyRepo
 from .ports.document_repo import DocumentRepo
 from .ports.email_sender import EmailSender
@@ -49,6 +51,7 @@ from .ports.session_store import SessionStore
 from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
 from .ports.voucher_type_repo import VoucherTypeRepo
+from .services.document_storage import OnRollback
 from .settings import Settings
 
 
@@ -87,12 +90,31 @@ def get_db() -> Iterator[Session]:
     raises — a pooled connection can never carry one request's tenant scope into
     the next.
     """
-    session = get_session_factory()()
+    yield from transactional_session(get_session_factory())
+
+
+_ROLLBACK_HOOKS = "on_rollback"
+
+
+def transactional_session(factory: sessionmaker[Session]) -> Iterator[Session]:
+    """One session, one transaction. If it does not commit — the handler raised,
+    or the commit itself failed — the callbacks registered through
+    ``get_on_rollback`` run, undoing side effects outside the database."""
+    session = factory()
     try:
         with session.begin():
             yield session
+    except BaseException:
+        for undo in reversed(session.info.pop(_ROLLBACK_HOOKS, [])):
+            undo()
+        raise
     finally:
         session.close()
+
+
+def get_on_rollback(db=Depends(get_db)) -> OnRollback:
+    """Register an undo callback on the request's transaction."""
+    return lambda undo: db.info.setdefault(_ROLLBACK_HOOKS, []).append(undo)
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +234,18 @@ def get_email_sender() -> EmailSender:
     if s.email_provider == "resend":
         return ResendEmailSender(api_key=s.resend_api_key, sender=s.email_from)
     return LogEmailSender(sender=s.email_from)
+
+
+@lru_cache
+def get_blob_storage() -> BlobStorage:
+    """Where document originals are kept, selected by ``STORAGE_BACKEND``
+    (ADR-0022). Only the dev / single-node local-disk adapter exists so far."""
+    s = get_settings()
+    if s.storage_backend == "local":
+        return LocalDiskBlobStorage(s.storage_dir)
+    raise NotImplementedError(
+        f"STORAGE_BACKEND={s.storage_backend!r} is not available yet; the only "
+        f"adapter is 'local'.")
 
 
 @lru_cache
