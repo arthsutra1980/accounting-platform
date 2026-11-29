@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
@@ -10,11 +10,19 @@ import { useBatch } from "@/lib/store/batch";
 
 /** Upload files → extract → add the readings to the session batch. */
 export function useExtract() {
-  const add = useBatch((s) => s.add);
+  const addDocuments = useBatch((s) => s.addDocuments);
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: (files: File[]) => api.extract(files),
-    onSuccess: (invoices, files) => {
-      add(invoices, files);
+    onSuccess: ({ documents }, files) => {
+      addDocuments(documents, files);
+      qc.invalidateQueries({ queryKey: ["documents"] });
+      const invoices = documents.flatMap((d) => d.invoices);
+      const repeats = documents.filter((d) => d.duplicate).length;
+      if (repeats)
+        toast.info(
+          `${repeats} file${repeats === 1 ? " was" : "s were"} already uploaded — showing the saved reading`
+        );
       const errors = invoices.filter(
         (i) => reviewStatus(i.exceptions) === "error"
       ).length;
@@ -33,11 +41,14 @@ export function useExtract() {
 
 /** Import GSTR-2A workbook rows as purchase vouchers into the session batch. */
 export function useImportGstr2a() {
-  const add = useBatch((s) => s.add);
+  const addDocuments = useBatch((s) => s.addDocuments);
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: (files: File[]) => api.importGstr2a(files),
-    onSuccess: (invoices, files) => {
-      add(invoices, files);
+    onSuccess: ({ documents }, files) => {
+      addDocuments(documents, files);
+      qc.invalidateQueries({ queryKey: ["documents"] });
+      const invoices = documents.flatMap((d) => d.invoices);
       toast.success(
         `${invoices.length} GSTR-2A row${invoices.length === 1 ? "" : "s"} imported`
       );

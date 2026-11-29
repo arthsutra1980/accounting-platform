@@ -13,27 +13,38 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
  */
 const CREDENTIALS: RequestCredentials = "include";
 
-async function readDetail(res: Response): Promise<string | undefined> {
+async function readDetail(res: Response): Promise<unknown> {
   try {
     const body = await res.clone().json();
-    if (typeof body?.detail === "string") return body.detail;
+    return body?.detail;
   } catch {
     /* not JSON — nothing to surface */
   }
   return undefined;
 }
 
-async function raiseFor(res: Response, method: string, path: string): Promise<never> {
+async function raiseFor(
+  res: Response,
+  method: string,
+  path: string,
+  expected: number[] = []
+): Promise<never> {
   const detail = await readDetail(res);
+  const text = typeof detail === "string" ? detail : undefined;
   // developers see the real status + detail; users never do
-  console.error(`[api] ${method} ${path} → ${res.status}`, detail ?? "");
-  throw new ApiError(friendlyMessage(res.status, detail), res.status);
+  if (!expected.includes(res.status))
+    console.error(`[api] ${method} ${path} → ${res.status}`, detail ?? "");
+  throw new ApiError(friendlyMessage(res.status, text), res.status, detail);
 }
 
-/** Fetch JSON, mapping any failure to a sanitized ApiError. */
+/**
+ * Fetch JSON, mapping any failure to a sanitized ApiError. `expected` statuses
+ * still throw, but aren't logged: the caller handles them as a normal answer.
+ */
 export async function apiFetch<T>(
   path: string,
-  init?: RequestInit
+  init?: RequestInit,
+  expected?: number[]
 ): Promise<T> {
   const method = init?.method ?? "GET";
   let res: Response;
@@ -43,7 +54,7 @@ export async function apiFetch<T>(
     console.error(`[api] ${method} ${path} → network error`, err);
     throw new ApiError(friendlyMessage(0), 0);
   }
-  if (!res.ok) await raiseFor(res, method, path);
+  if (!res.ok) await raiseFor(res, method, path, expected);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }

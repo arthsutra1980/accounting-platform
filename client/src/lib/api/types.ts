@@ -144,3 +144,180 @@ export type ExportKind =
   | "vouchers-xml"
   | "recon-xlsx"
   | "recon-pdf";
+
+// ——— documents: upload, review, bridge (plan 0005) ——————————————————
+
+export interface UploadedDocument {
+  id: string;
+  filename: string;
+  status: string;
+  invoices: Invoice[];
+  /** true when these bytes were already stored; nothing new was saved */
+  duplicate: boolean;
+}
+
+/** Response of /extract and /import/gstr2a, one entry per file in order. */
+export interface UploadResult {
+  documents: UploadedDocument[];
+}
+
+export interface DocumentDetail {
+  id: string;
+  filename: string;
+  kind: string;
+  status: string;
+  extraction: { invoices?: Invoice[] } | null;
+  created_at: string | null;
+}
+
+/** The printed facts a reviewer may change; an omitted field is left as stored. */
+export type ReviewedInvoice = Partial<
+  Pick<
+    Invoice,
+    | "direction"
+    | "party_name"
+    | "party_gstin"
+    | "party_state_code"
+    | "party_state"
+    | "party_address"
+    | "party_pincode"
+    | "party_registration_type"
+    | "invoice_number"
+    | "invoice_date"
+    | "place_of_supply"
+    | "place_of_supply_code"
+    | "items"
+    | "taxable_total"
+    | "invoice_total"
+  >
+>;
+
+export interface BridgeItem {
+  invoice_index: number;
+  status: "created" | "existing" | "error";
+  voucher_id: string | null;
+  voucher_status: string | null;
+  error_code: string | null;
+  message: string | null;
+}
+
+// ——— accounting engine. Money is a decimal STRING (see lib/money.ts) ————
+
+export type VoucherStatus = "draft" | "posted" | "cancelled";
+
+export interface VoucherLine {
+  id: string;
+  ledger_id: string;
+  line_no: number;
+  debit: string;
+  credit: string;
+  narration: string | null;
+  bill_ref: string | null;
+  bill_type: string | null;
+  cost_centre_id: string | null;
+}
+
+export interface Voucher {
+  id: string;
+  fy_id: string;
+  voucher_type_id: string;
+  /** assigned when posted */
+  number: string | null;
+  date: string;
+  status: VoucherStatus;
+  narration: string | null;
+  source: "manual" | "extraction" | (string & {});
+  source_document_id: string | null;
+  source_item_key: number | null;
+  cancelled_by_voucher_id: string | null;
+  reverses_voucher_id: string | null;
+  reversal_voucher_id: string | null;
+  posted_by: string | null;
+  posted_at: string | null;
+  lines: VoucherLine[];
+}
+
+export interface VoucherType {
+  id: string;
+  name: string;
+  code: string;
+  nature: string;
+  number_prefix: string | null;
+  number_width: number;
+  is_system: boolean;
+}
+
+export interface Ledger {
+  id: string;
+  account_group_id: string;
+  party_id: string | null;
+  name: string;
+  code: string | null;
+  is_system: boolean;
+}
+
+export interface TrialBalanceLine {
+  ledger_id: string;
+  code: string | null;
+  name: string;
+  nature: string;
+  debit: string;
+  credit: string;
+}
+
+export interface TrialBalance {
+  fy_id: string;
+  as_of: string | null;
+  balanced: boolean;
+  total_debit: string;
+  total_credit: string;
+  lines: TrialBalanceLine[];
+}
+
+export interface LedgerEntry {
+  id: string;
+  voucher_id: string;
+  ledger_id: string;
+  line_no: number;
+  entry_date: string;
+  debit: string;
+  credit: string;
+  narration: string | null;
+}
+
+export interface LedgerView {
+  ledger_id: string;
+  code: string | null;
+  name: string;
+  nature: string;
+  total_debit: string;
+  total_credit: string;
+  net: string;
+  entries: LedgerEntry[];
+}
+
+export interface FinancialYear {
+  id: string;
+  label: string;
+  /** null when the year was inferred from vouchers (see listFinancialYears) */
+  start_date: string | null;
+  end_date: string | null;
+  status: string | null;
+}
+
+export interface FinancialYearInput {
+  label: string;
+  start_date: string;
+  end_date: string;
+}
+
+export interface CancelVoucherInput {
+  reason: string;
+  narration?: string;
+}
+
+export interface ReverseVoucherInput {
+  reversal_date: string;
+  reason: string;
+  narration?: string;
+}

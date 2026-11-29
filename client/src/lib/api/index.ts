@@ -1,11 +1,27 @@
 import { apiDownload, apiFetch, apiPost, apiUpload } from "./client";
+import { ApiError } from "./errors";
+import { financialYearsFromVouchers } from "@/lib/books";
 import type {
+  BridgeItem,
+  CancelVoucherInput,
   Client,
   ClientList,
   CompanyConfig,
+  DocumentDetail,
   ExportKind,
+  FinancialYear,
+  FinancialYearInput,
   Invoice,
+  Ledger,
+  LedgerView,
   ReconSummary,
+  ReverseVoucherInput,
+  ReviewedInvoice,
+  TrialBalance,
+  UploadResult,
+  Voucher,
+  VoucherStatus,
+  VoucherType,
 } from "./types";
 
 export * from "./types";
@@ -37,13 +53,99 @@ export const deleteClient = (id: number) =>
 
 // ——— extraction / import / recompute / reconcile ————————————————————
 export const extract = (files: File[]) =>
-  apiUpload<Invoice[]>("/api/v1/extract", files);
+  apiUpload<UploadResult>("/api/v1/extract", files);
 export const importGstr2a = (files: File[]) =>
-  apiUpload<Invoice[]>("/api/v1/import/gstr2a", files);
+  apiUpload<UploadResult>("/api/v1/import/gstr2a", files);
 export const recompute = (invoices: Invoice[]) =>
   apiPost<Invoice[]>("/api/v1/recompute", { invoices });
 export const reconcile = (invoices: Invoice[]) =>
   apiPost<ReconSummary>("/api/v1/reconcile", { invoices });
+
+// ——— stored documents → books ———————————————————————————————————————
+const id_ = encodeURIComponent;
+
+export const getDocument = (id: string) =>
+  apiFetch<DocumentDetail>(`/api/v1/documents/${id_(id)}`);
+/** One entry per stored invoice, in stored order. */
+export const putExtraction = (id: string, invoices: ReviewedInvoice[]) =>
+  apiFetch<DocumentDetail>(`/api/v1/documents/${id_(id)}/extraction`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ invoices }),
+  });
+export const bridgeDocument = (id: string) =>
+  apiPost<{ items: BridgeItem[] }>(
+    `/api/v1/documents/${id_(id)}/bridge`,
+    {}
+  ).then((r) => r.items);
+
+// ——— vouchers ———————————————————————————————————————————————————————
+type OneVoucher = { voucher: Voucher };
+const unwrapVoucher = (r: OneVoucher) => r.voucher;
+
+export const listVouchers = (status?: VoucherStatus) =>
+  apiFetch<{ vouchers: Voucher[] }>(
+    status ? `/api/v1/vouchers?status=${id_(status)}` : "/api/v1/vouchers"
+  ).then((r) => r.vouchers);
+export const getVoucher = (id: string) =>
+  apiFetch<OneVoucher>(`/api/v1/vouchers/${id_(id)}`).then(unwrapVoucher);
+export const postVoucher = (id: string) =>
+  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/post`, {}).then(
+    unwrapVoucher
+  );
+export const cancelVoucher = (id: string, input: CancelVoucherInput) =>
+  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/cancel`, input).then(
+    unwrapVoucher
+  );
+export const reverseVoucher = (id: string, input: ReverseVoucherInput) =>
+  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/reverse`, input).then(
+    unwrapVoucher
+  );
+
+// ——— masters + reports ——————————————————————————————————————————————
+export const listLedgers = () =>
+  apiFetch<{ ledgers: Ledger[] }>("/api/v1/ledgers").then((r) => r.ledgers);
+export const listVoucherTypes = () =>
+  apiFetch<{ voucher_types: VoucherType[] }>("/api/v1/voucher-types").then(
+    (r) => r.voucher_types
+  );
+export const getTrialBalance = (fyId: string) =>
+  apiFetch<{ trial_balance: TrialBalance }>(
+    `/api/v1/trial-balance?fy_id=${id_(fyId)}`
+  ).then((r) => r.trial_balance);
+export const getLedgerEntries = (ledgerId: string, fyId?: string) =>
+  apiFetch<{ ledger: LedgerView }>(
+    `/api/v1/ledgers/${id_(ledgerId)}/entries${
+      fyId ? `?fy_id=${id_(fyId)}` : ""
+    }`
+  ).then((r) => r.ledger);
+
+/**
+ * The engine has POST /financial-years but (as of plan 0005) no list route, so a
+ * 404/405 falls back to the years the company's vouchers sit in. A year with no
+ * voucher yet has nothing to report, so nothing on screen is lost.
+ */
+export async function listFinancialYears(): Promise<FinancialYear[]> {
+  const noRoute = [404, 405];
+  try {
+    const r = await apiFetch<{ financial_years: FinancialYear[] }>(
+      "/api/v1/financial-years",
+      undefined,
+      noRoute
+    );
+    return r.financial_years;
+  } catch (err) {
+    if (err instanceof ApiError && noRoute.includes(err.status))
+      return financialYearsFromVouchers(await listVouchers());
+    throw err;
+  }
+}
+/** Creates the year + its months, and seeds the chart of accounts if needed. */
+export const createFinancialYear = (input: FinancialYearInput) =>
+  apiPost<{ financial_year: FinancialYear }>(
+    "/api/v1/financial-years",
+    input
+  ).then((r) => r.financial_year);
 
 // ——— exports ————————————————————————————————————————————————————————
 export async function downloadExport(kind: ExportKind, invoices: Invoice[]) {

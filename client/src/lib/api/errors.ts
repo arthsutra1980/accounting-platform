@@ -10,10 +10,16 @@
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /**
+   * The backend's raw `detail`, for the few callers that know a route's detail
+   * is a curated domain message (bridge, post). Never render it blindly.
+   */
+  readonly detail?: unknown;
+  constructor(message: string, status: number, detail?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.detail = detail;
   }
 }
 

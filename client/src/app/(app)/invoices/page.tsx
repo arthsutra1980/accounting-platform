@@ -6,12 +6,18 @@ import { useQuery } from "@tanstack/react-query";
 import { FileText, Inbox, Plus, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  BridgeButton,
+  BridgeOutcomePanel,
+  useBridgeAction,
+} from "@/components/books/bridge-action";
 import { ExportMenu } from "@/components/invoices/export-menu";
 import { InvoiceTable } from "@/components/invoices/invoice-table";
 import { buttonClasses, Kbd } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import * as auth from "@/lib/api/auth";
+import type { DocumentRow } from "@/lib/api/auth-types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { SAMPLE_INVOICES } from "@/lib/sample-data";
 import { useBatch } from "@/lib/store/batch";
@@ -147,7 +153,7 @@ function SavedDocuments({ companyId }: { companyId: string | null }) {
       <h2 className="text-[13px] font-semibold uppercase tracking-wide text-muted-2">
         Saved documents
       </h2>
-      <div className="overflow-hidden rounded-[var(--radius)] border border-border bg-surface shadow-[var(--shadow-card)]">
+      <div className="overflow-x-auto rounded-[var(--radius)] border border-border bg-surface shadow-[var(--shadow-card)]">
         {!companyId ? (
           <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
             <span className="grid size-10 place-items-center rounded-full bg-brand-subtle text-brand">
@@ -187,33 +193,69 @@ function SavedDocuments({ companyId }: { companyId: string | null }) {
                 <th className="px-4 py-3 font-semibold">Kind</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
                 <th className="px-4 py-3 text-right font-semibold">Added</th>
+                <th className="px-4 py-3 text-right font-semibold">Books</th>
               </tr>
             </thead>
             <tbody>
               {data.map((d) => (
-                <tr key={d.id} className="border-b border-line-soft last:border-0">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-fg">{d.filename}</div>
-                    {d.invoice_number && (
-                      <div className="font-mono text-[12px] text-muted">
-                        {d.invoice_number}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 capitalize text-muted">{d.kind}</td>
-                  <td className="px-4 py-3 capitalize text-muted">{d.status}</td>
-                  <td className="px-4 py-3 text-right tabular text-muted">
-                    {d.created_at
-                      ? new Date(d.created_at).toLocaleDateString("en-IN")
-                      : "—"}
-                  </td>
-                </tr>
+                <SavedDocumentRow key={d.id} doc={d} />
               ))}
             </tbody>
           </table>
         )}
       </div>
     </section>
+  );
+}
+
+function SavedDocumentRow({ doc: d }: { doc: DocumentRow }) {
+  const state = useBridgeAction(d.id);
+  // the engine never books these; say so rather than offer a button
+  const unbookable =
+    d.kind !== "invoice"
+      ? "Reconciliation only"
+      : d.status === "failed"
+        ? "Can't book: reading failed"
+        : null;
+  const { bridge } = state;
+  const showOutcome = !bridge.isIdle;
+
+  return (
+    <>
+      <tr className="border-b border-line-soft last:border-0">
+        <td className="px-4 py-3">
+          <div className="font-medium text-fg">{d.filename}</div>
+          {d.invoice_number && (
+            <div className="font-mono text-[12px] text-muted">
+              {d.invoice_number}
+            </div>
+          )}
+        </td>
+        <td className="px-4 py-3 capitalize text-muted">{d.kind}</td>
+        <td className="px-4 py-3 capitalize text-muted">
+          {d.status.replace(/_/g, " ")}
+        </td>
+        <td className="px-4 py-3 text-right tabular text-muted">
+          {d.created_at
+            ? new Date(d.created_at).toLocaleDateString("en-IN")
+            : "—"}
+        </td>
+        <td className="whitespace-nowrap px-4 py-3 text-right">
+          {unbookable ? (
+            <span className="text-[12px] text-muted-2">{unbookable}</span>
+          ) : (
+            <BridgeButton state={state} variant="outline" />
+          )}
+        </td>
+      </tr>
+      {showOutcome && (
+        <tr className="border-b border-line-soft bg-surface-muted last:border-0">
+          <td colSpan={5} className="px-4 py-3">
+            <BridgeOutcomePanel state={state} />
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 

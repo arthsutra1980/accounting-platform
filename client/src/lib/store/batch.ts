@@ -12,7 +12,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 
-import type { Invoice } from "@/lib/api";
+import type { Invoice, UploadedDocument } from "@/lib/api";
 
 export interface BatchItem {
   id: string;
@@ -20,13 +20,23 @@ export interface BatchItem {
   dirty: boolean;
   /** Source file (in-memory only; absent after a refresh or for manual entries). */
   file?: File;
+  /** The stored document this reading came from (absent for manual entries). */
+  documentId?: string;
+  /** This invoice's position in that document's stored reading. */
+  docIndex?: number;
+  /** Changed by the reviewer; saved to the document before it is booked. */
+  edited?: boolean;
 }
 
 interface BatchState {
   items: BatchItem[];
   add: (invoices: Invoice[], files?: File[]) => string[];
+  /** Add upload results; `files` are in the same order as `documents`. */
+  addDocuments: (documents: UploadedDocument[], files?: File[]) => void;
   get: (id: string) => BatchItem | undefined;
   updateInvoice: (id: string, invoice: Invoice, dirty?: boolean) => void;
+  /** These edits are on the document now; don't send them again. */
+  markSaved: (saved: BatchItem[]) => void;
   remove: (id: string) => void;
   clear: () => void;
 }
@@ -56,12 +66,47 @@ export const useBatch = create<BatchState>()(
         return created.map((c) => c.id);
       },
 
+      addDocuments: (documents, files) =>
+        set((s) => {
+          // a re-upload returns the stored document: keep the copy (and any
+          // edits) already in this session
+          const seen = new Set(s.items.map((i) => i.documentId));
+          const created: BatchItem[] = [];
+          documents.forEach((doc, fileIndex) => {
+            if (seen.has(doc.id)) return;
+            seen.add(doc.id);
+            doc.invoices.forEach((invoice, docIndex) =>
+              created.push({
+                id: newId(),
+                invoice,
+                dirty: false,
+                file: files?.[fileIndex],
+                documentId: doc.id,
+                docIndex,
+              })
+            );
+          });
+          return { items: [...s.items, ...created] };
+        }),
+
       get: (id) => get().items.find((i) => i.id === id),
 
       updateInvoice: (id, invoice, dirty = true) =>
         set((s) => ({
           items: s.items.map((i) =>
-            i.id === id ? { ...i, invoice, dirty } : i
+            i.id === id
+              ? { ...i, invoice, dirty, edited: i.edited || dirty }
+              : i
+          ),
+        })),
+
+      markSaved: (saved) =>
+        set((s) => ({
+          // an item changed while the save was in flight stays unsaved
+          items: s.items.map((i) =>
+            saved.some((x) => x.id === i.id && x.invoice === i.invoice)
+              ? { ...i, edited: false }
+              : i
           ),
         })),
 
@@ -75,11 +120,16 @@ export const useBatch = create<BatchState>()(
       storage: createJSONStorage(() => sessionStorage),
       // persist only serializable invoice data — never the File objects
       partialize: (s) => ({
-        items: s.items.map(({ id, invoice, dirty }) => ({
-          id,
-          invoice,
-          dirty,
-        })),
+        items: s.items.map(
+          ({ id, invoice, dirty, documentId, docIndex, edited }) => ({
+            id,
+            invoice,
+            dirty,
+            documentId,
+            docIndex,
+            edited,
+          })
+        ),
       }),
     }
   )

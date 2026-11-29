@@ -84,6 +84,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     qc.removeQueries({ queryKey: ["clients"] });
     qc.removeQueries({ queryKey: ["config"] });
     qc.removeQueries({ queryKey: ["documents"] });
+    qc.removeQueries({ queryKey: ["books"] });
   }, [qc]);
 
   const switchOrg = useCallback(

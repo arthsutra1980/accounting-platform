@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Inbox, LogOut, Users, Zap } from "lucide-react";
+import {
+  BookOpen,
+  Inbox,
+  LogOut,
+  Scale,
+  Users,
+  Zap,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import { CompanySwitcher } from "@/components/shell/company-switcher";
@@ -26,13 +33,21 @@ interface NavGroup {
 
 /**
  * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
- * (Vouchers, Chart of accounts, Stock, Parties, GST, Reconciliation, Reports,
+ * (Chart of accounts, Stock, Parties, GST, Reconciliation, Reports,
  * Audit, Reference) stays HIDDEN until its backend lands — no dead links.
  */
 const NAV_GROUPS: NavGroup[] = [
   {
     label: "Workspace",
     items: [{ href: "/invoices", label: "Document inbox", icon: Inbox }],
+  },
+  {
+    // every role holds vouchers:read + reports:read in the engine
+    label: "Books",
+    items: [
+      { href: "/books/trial-balance", label: "Trial balance", icon: Scale },
+      { href: "/books/vouchers", label: "Vouchers", icon: BookOpen },
+    ],
   },
   {
     label: "Administration",
@@ -96,11 +111,11 @@ export function Sidebar() {
           </span>
         </div>
 
-        {/* quick voucher — placeholder until the voucher engine ships */}
+        {/* quick voucher — placeholder until manual voucher entry ships */}
         <button
           type="button"
           disabled
-          title="Coming soon — voucher entry ships with the accounting engine"
+          title="Coming soon — manual voucher entry"
           className="mx-1.5 mt-2 flex cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-brand py-2.5 text-[13px] font-semibold text-brand-fg opacity-60 shadow-[var(--shadow-card)]"
         >
           <Zap className="size-4" /> Quick voucher
