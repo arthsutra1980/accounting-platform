@@ -1,0 +1,107 @@
+# Accounting engine (Module 6)
+
+LedgerFlow's own double-entry engine. Its immutable general ledger is the **single source of truth**
+for the books ([P11](principles.md)). It follows **P4**: the reader reads, the code decides.
+Extraction produces a draft; only deterministic code posts, and only when someone with posting
+permission asks it to.
+
+| Read next | |
+|---|---|
+| Schema | [Module 6 ERD](diagrams/erd-module6.md) |
+| Ledger model | [ADR-0020](decisions/0020-ledger-model.md) |
+| Money and rounding | [ADR-0021](decisions/0021-decimal-rounding.md) |
+| Source-document storage (not built yet) | [ADR-0022](decisions/0022-object-storage.md) |
+| Numbering, idempotency, corrections, periods, FY close | [ADR-0025](decisions/0025-engine-semantics.md) |
+| Tenancy and roles | [ADR-0013](decisions/0013-postgres-system-of-record.md), [ADR-0016](decisions/0016-tenancy-rbac.md) |
+
+## Lifecycle: stages 6–10
+
+```mermaid
+flowchart LR
+    S["Seed company<br/>chart of accounts + FY"] --> D
+    X["Classified invoice"] -- bridge --> D["6. Draft voucher"]
+    M["Manual entry"] --> D
+    D --> R["7. Review / edit"]
+    R --> P["8. Approve &amp; post"]
+    P --> L["9. ledger_entries"]
+    L --> T["10. Trial balance"]
+    P -. "cancel / reverse<br/>(contra entries)" .-> L
+```
+
+1. **Seed.** `POST /api/v1/financial-years` seeds the account-group tree, system ledgers (with stable
+   codes) and seven voucher types, then creates the year with 12 open monthly periods. Re-running the
+   seed creates no duplicates.
+2. **Draft (6).** A voucher is entered by hand, or the extraction bridge builds one from
+   `classify().journal[]`. The bridge resolves each ledger *name* to a ledger id and creates the party
+   and its receivable or payable ledger when needed. An unknown name is an error; nothing goes to
+   Suspense. It converts float amounts to `Decimal`, rebalances through Round Off only, and does not
+   recompute GST. Bridging the same document again returns the existing voucher.
+   **The bridge is a service only: no API route or upload step calls it yet.**
+3. **Review (7).** A draft can be edited or deleted. It has no number and no ledger effect.
+4. **Post (8→9).** In one transaction: check the lines balance, the ledgers belong to the company and
+   the month is open; claim the draft; assign the next gapless number; append `ledger_entries`.
+   Posting twice writes one journal.
+5. **Trial balance (10).** Computed from `ledger_entries` alone, for a financial year and optionally
+   as of a date. No running balance is stored.
+
+## Corrections and period control
+
+| Action | Effect |
+|---|---|
+| **Cancel** | Same-dated contra. The original becomes `cancelled` and keeps its number. |
+| **Reverse** | A new voucher with contra lines on the reversal date, within the same FY. The original stays `posted`; the two are linked. |
+| **Lock / unlock month** | Posting into a locked month is refused, contra entries included. |
+| **Close FY** | Locks all 12 months, carries balance-sheet balances into the new year's `opening_balance` voucher, and moves the profit or loss to Retained Earnings. |
+| **Regenerate opening / lock FY** | Opening balances can be re-derived while the prior FY is `closed`, and are fixed once it is `locked`. Services only; no API route yet. |
+
+Cancel and reverse require a reason. Posting, cancel, reverse, period lock and unlock, FY close, FY
+lock and opening regeneration each write one `audit_logs` row.
+
+## Invariants and what enforces them
+
+| Invariant | Enforced by |
+|---|---|
+| Debits equal credits | Posting service, before any write |
+| Each line is a debit or a credit, not both or neither | Database `CHECK` on both line tables |
+| Posted rows never change | Database trigger on `ledger_entries` rejects `UPDATE` and `DELETE` |
+| A voucher posts at most once | Conditional `draft → posted` update, plus `UNIQUE(voucher_id, line_no)` |
+| Numbers are gapless | Counter row locked inside the posting transaction |
+| One draft per source document and voucher type | `UNIQUE(company_id, source, source_document_id, voucher_type_id)` |
+| Money is exact | `NUMERIC` ↔ `Decimal`, one `ROUND_HALF_UP` helper; the API sends money as strings |
+| Companies are isolated | Forced row-level security on all 11 engine tables, keyed on organization **and** company |
+
+**Limit of row-level security:** Postgres foreign-key checks bypass it. A draft can be *stored* with
+another company's ledger, financial-year or voucher-type id if the caller already knows that id.
+Posting refuses it, so it never reaches the journal, but draft capture does not reject it.
+
+## Code map
+
+| Layer | Location (`server/app/`) |
+|---|---|
+| Domain (pure, no ORM) | `domain/{money,coa,numbering,periods,trial_balance,bridge}.py` |
+| Services | `services/{masters_seed,extraction_bridge,vouchers,posting,corrections,periods,fy_close,trial_balance,audit}.py` |
+| Ports | `ports/` |
+| Persistence adapter | `adapters/persistence/{models,repositories}.py` |
+| Composition root | `deps.py` |
+| HTTP API ([ADR-0019](decisions/0019-api-versioning.md)) | `api/accounting.py` under `/api/v1` |
+
+**Maker-checker:** `vouchers:write` drafts; `vouchers:post` posts, cancels and reverses;
+`periods:manage` creates years, locks months and closes years; `vouchers:read` and `reports:read`
+cover reads. Role mapping is in `services/authz.py`.
+
+## Testing
+
+The tests need a real Postgres, set in `TEST_DATABASE_URL`. The role **must be `NOSUPERUSER
+NOBYPASSRLS` and own the schema**, or row-level security is silently skipped. The role also needs
+`CREATEDB`, because the migration and concurrency tests create throwaway databases. The suite runs
+migrations down and up, so never point it at a real database.
+
+- `server/tests/test_engine_end_to_end.py` — stages 6–10 in one path
+- `server/tests/test_engine_rls_isolation.py` — two-company isolation for all 11 tables, the engine
+  services and the API routes; it also checks the test role
+
+## Not in this module
+
+Full masters, sales and purchase workflows, inventory and item lines, cost centres, bill-wise
+allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, object storage,
+and any frontend.

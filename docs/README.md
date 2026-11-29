@@ -18,12 +18,14 @@ from chat history.
    split, request flows, and the capacity/cost model.
 3. **[decisions/](decisions/)** — the Architecture Decision Records (ADRs): every significant
    choice, with its context, reasoning, and alternatives.
-4. **[hypotheses.md](hypotheses.md)** — the assumptions we are betting on and how we will
+4. **[accounting-engine.md](accounting-engine.md)** — the double-entry engine (Module 6), with its
+   [ERD](diagrams/erd-module6.md).
+5. **[hypotheses.md](hypotheses.md)** — the assumptions we are betting on and how we will
    validate them.
-5. **[phases/](phases/)** — what each phase implements. Current: **[phase-0](phases/phase-0/implementation.md)**.
-6. **[glossary.md](glossary.md)** — GST/accounting and architecture terms. Keep this open if the
+6. **[phases/](phases/)** — what each phase implements. Current: **[phase-0](phases/phase-0/implementation.md)**.
+7. **[glossary.md](glossary.md)** — GST/accounting and architecture terms. Keep this open if the
    vocabulary is new.
-7. **[CHANGELOG.md](CHANGELOG.md)** — human-readable release history.
+8. **[CHANGELOG.md](CHANGELOG.md)** — human-readable release history.
 
 ---
 
