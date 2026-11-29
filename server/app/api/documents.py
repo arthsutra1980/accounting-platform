@@ -9,20 +9,25 @@ gained the tenant context and the document write.
 
 Plan 0005: uploads are checked by content before anything reads them and the
 original bytes are kept (D0, ADR-0022); upload responses carry each file's
-document id, and a reviewed reading can be saved back onto it (D1.0).
+document id, a reviewed reading can be saved back onto it (D1.0), and the bridge
+route turns that reading into draft vouchers without posting them (D1.2).
 """
 from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Annotated, List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import JSONResponse
 
-from app.deps import (get_blob_storage, get_document_repo, get_extractor,
-                      get_on_rollback, get_settings, get_voucher_repo)
+from app.deps import (get_account_group_repo, get_blob_storage,
+                      get_document_repo, get_extractor,
+                      get_financial_period_repo, get_financial_year_repo,
+                      get_ledger_repo, get_on_rollback, get_party_repo,
+                      get_savepoint, get_settings, get_voucher_repo,
+                      get_voucher_type_repo)
 from app.domain import document_status, gstr2a, upload_types
 from app.domain.classify import classify
 from app.domain.config import CompanyConfig, use_company
@@ -31,14 +36,16 @@ from app.ports import dto
 from app.ports.blob_storage import BlobStorage, BlobStorageError
 from app.ports.invoice_extractor import InvoiceExtractor
 from app.ports.session_store import SessionData
-from app.services import authz, document_review, document_storage
+from app.services import (authz, document_review, document_storage,
+                          extraction_bridge)
 from app.services.extraction import (extraction_payload, flag_duplicates,
                                      flag_stock_conflicts, process_file,
                                      recompute)
 from app.settings import Settings
 from shared.models import Exception_, Invoice
 
-from .schemas import InvoiceBatch, ReviewedExtractionIn, UploadResultOut
+from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
+                      UploadResultOut)
 from .security import (active_company_cfg, get_current_session,
                        require_permission, tenant_context)
 
@@ -305,3 +312,67 @@ def save_reviewed_extraction(
     except document_review.ReviewRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     return _document_detail(d, voucher_repo)
+
+
+# ---- reviewed reading → draft vouchers (plan 0005, D1.2) --------------------
+def _item_dict(item: extraction_bridge.ItemResult) -> dict:
+    out = asdict(item)
+    if item.voucher_id is not None:
+        out["voucher_id"] = str(item.voucher_id)
+    return out
+
+
+@router.post("/documents/{document_id}/bridge",
+             response_model=BridgeResultOut, responses={
+    404: {"description": "No such document in the active company"},
+    409: {"description": "The document's status does not allow bridging"},
+    413: {"description": "The document holds too many invoices"},
+    422: {"description": "Never bridged (GSTR-2A, not an invoice, failed), or "
+                         "no invoice in it can be bridged"}})
+def bridge_reviewed_document(
+        document_id: uuid.UUID, company: Company, session: WriteCtx,
+        _write=Depends(require_permission(authz.VOUCHERS_WRITE)),
+        _read=Depends(require_permission(authz.DOCUMENTS_READ)),
+        savepoint=Depends(get_savepoint),
+        docs=Depends(get_document_repo),
+        voucher_repo=Depends(get_voucher_repo),
+        voucher_type_repo=Depends(get_voucher_type_repo),
+        ledger_repo=Depends(get_ledger_repo),
+        group_repo=Depends(get_account_group_repo),
+        party_repo=Depends(get_party_repo),
+        fy_repo=Depends(get_financial_year_repo),
+        period_repo=Depends(get_financial_period_repo)):
+    """Make a **draft** voucher from each invoice in the document's saved
+    reading; nothing is posted. Answers 200 with one result per invoice, so some
+    can fail while the rest are saved. Calling it again returns the vouchers
+    already made as ``existing`` and retries the others."""
+    d = docs.get(document_id)
+    # RLS hides other tenants; the company check backs it up, because foreign-key
+    # checks bypass RLS and would not stop a voucher naming a foreign document.
+    if d is None or d.company_id != session.active_company_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
+    ports = extraction_bridge.BridgePorts(
+        document_repo=docs, voucher_repo=voucher_repo,
+        voucher_type_repo=voucher_type_repo, ledger_repo=ledger_repo,
+        account_group_repo=group_repo, party_repo=party_repo,
+        financial_year_repo=fy_repo, period_repo=period_repo)
+    try:
+        with use_company(company):
+            items = extraction_bridge.bridge_document(
+                d, ports, savepoint=savepoint, created_by=session.user_id)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Document not found") from exc
+    except document_status.InvalidTransition as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except extraction_bridge.TooManyInvoices as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except extraction_bridge.DocumentNotBridgeable as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            str(exc)) from exc
+    except extraction_bridge.NothingToBridge as exc:
+        detail = {"message": str(exc),
+                  "items": [_item_dict(i) for i in exc.items]}
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail) from exc
+    return {"items": [_item_dict(i) for i in items]}

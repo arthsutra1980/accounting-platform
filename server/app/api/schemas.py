@@ -89,6 +89,21 @@ class ReviewedExtractionIn(BaseModel):
         return _defuse_non_finite(data)
 
 
+class BridgeItemOut(BaseModel):
+    """What the bridge did with the invoice at ``invoice_index``."""
+    invoice_index: int
+    status: Literal["created", "existing", "error"]
+    voucher_id: Optional[uuid.UUID]
+    voucher_status: Optional[str]
+    error_code: Optional[str]
+    message: Optional[str]
+
+
+class BridgeResultOut(BaseModel):
+    """One entry per invoice, in the stored order."""
+    items: List[BridgeItemOut]
+
+
 # --- onboarding & management (ADR-0016/0017) --------------------------------
 class OrgIn(BaseModel):
     name: str

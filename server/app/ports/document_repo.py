@@ -8,7 +8,7 @@ tenant (and the RLS ``WITH CHECK`` is satisfied).
 """
 from __future__ import annotations
 
-from typing import List, Optional, Protocol
+from typing import Collection, List, Optional, Protocol
 import uuid
 
 from .dto import Document
@@ -16,6 +16,11 @@ from .dto import Document
 
 class DocumentRepo(Protocol):
     def get(self, document_id: uuid.UUID) -> Optional[Document]: ...
+
+    def get_for_update(self, document_id: uuid.UUID) -> Optional[Document]:
+        """``get`` plus a row lock held until the transaction ends, so bridging
+        and reviewing one document cannot interleave."""
+        ...
 
     def list_for_company(self, company_id: uuid.UUID) -> List[Document]:
         """Documents for a company (RLS already scopes to the active company)."""
@@ -39,3 +44,9 @@ class DocumentRepo(Protocol):
     def update_extraction(self, document_id: uuid.UUID, *,
                           extraction_json: Optional[dict],
                           status: str) -> Document: ...
+
+    def transition_status(self, document_id: uuid.UUID, *, status: str,
+                          allowed_from: Collection[str]) -> int:
+        """``UPDATE ... SET status WHERE id AND status IN allowed_from``.
+        Returns the affected row count (0 = left as it was)."""
+        ...

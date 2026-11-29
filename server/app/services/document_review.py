@@ -73,7 +73,8 @@ def save_reviewed_extraction(docs: DocumentRepo, document_id: uuid.UUID,
     Raises ``LookupError`` (not visible), ``document_status.InvalidTransition``
     or ``ReviewRejected``.
     """
-    document = docs.get(document_id)
+    # Locked so a concurrent bridge cannot have its status written over.
+    document = docs.get_for_update(document_id)
     if document is None:
         raise LookupError(f"document {document_id} not found")
     if document.kind != "invoice":

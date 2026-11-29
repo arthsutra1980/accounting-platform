@@ -52,6 +52,7 @@ from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
 from .ports.voucher_type_repo import VoucherTypeRepo
 from .services.document_storage import OnRollback
+from .services.extraction_bridge import Savepoint
 from .settings import Settings
 
 
@@ -115,6 +116,11 @@ def transactional_session(factory: sessionmaker[Session]) -> Iterator[Session]:
 def get_on_rollback(db=Depends(get_db)) -> OnRollback:
     """Register an undo callback on the request's transaction."""
     return lambda undo: db.info.setdefault(_ROLLBACK_HOOKS, []).append(undo)
+
+
+def get_savepoint(db=Depends(get_db)) -> Savepoint:
+    """Open a nested transaction (SAVEPOINT) inside the request's transaction."""
+    return db.begin_nested
 
 
 # ---------------------------------------------------------------------------

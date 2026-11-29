@@ -58,6 +58,96 @@
         "title": "Body_import_gstr2a_api_v1_import_gstr2a_post",
         "type": "object"
       },
+      "BridgeItemOut": {
+        "description": "What the bridge did with the invoice at ``invoice_index``.",
+        "properties": {
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "invoice_index": {
+            "title": "Invoice Index",
+            "type": "integer"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "existing",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "voucher_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voucher Id"
+          },
+          "voucher_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voucher Status"
+          }
+        },
+        "required": [
+          "invoice_index",
+          "status",
+          "voucher_id",
+          "voucher_status",
+          "error_code",
+          "message"
+        ],
+        "title": "BridgeItemOut",
+        "type": "object"
+      },
+      "BridgeResultOut": {
+        "description": "One entry per invoice, in the stored order.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BridgeItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BridgeResultOut",
+        "type": "object"
+      },
       "Exception_": {
         "properties": {
           "code": {
@@ -1036,6 +1126,52 @@
           }
         },
         "summary": "Get Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/documents/{document_id}/bridge": {
+      "post": {
+        "description": "Make a **draft** voucher from each invoice in the document's saved\nreading; nothing is posted. Answers 200 with one result per invoice, so some\ncan fail while the rest are saved. Calling it again returns the vouchers\nalready made as ``existing`` and retries the others.",
+        "operationId": "bridge_reviewed_document_api_v1_documents__document_id__bridge_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BridgeResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such document in the active company"
+          },
+          "409": {
+            "description": "The document's status does not allow bridging"
+          },
+          "413": {
+            "description": "The document holds too many invoices"
+          },
+          "422": {
+            "description": "Never bridged (GSTR-2A, not an invoice, failed), or no invoice in it can be bridged"
+          }
+        },
+        "summary": "Bridge Reviewed Document",
         "tags": [
           "documents"
         ]

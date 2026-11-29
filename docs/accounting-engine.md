@@ -35,8 +35,8 @@ flowchart LR
    `classify().journal[]`. The bridge resolves each ledger *name* to a ledger id and creates the party
    and its receivable or payable ledger when needed. An unknown name is an error; nothing goes to
    Suspense. It converts float amounts to `Decimal`, rebalances through Round Off only, and does not
-   recompute GST. Bridging the same document again returns the existing voucher.
-   **The bridge is a service only: no API route or upload step calls it yet.**
+   recompute GST. Bridging the same document again returns the existing voucher. It runs through
+   [the bridge route](#documents-bridge-to-drafts); uploading never creates a voucher by itself.
 3. **Review (7).** A draft can be edited or deleted. It has no number and no ledger effect.
 4. **Post (8→9).** In one transaction: check the lines balance, the ledgers belong to the company and
    the month is open; claim the draft; assign the next gapless number; append `ledger_entries`.
@@ -76,11 +76,49 @@ invoice's position is its identity (`vouchers.source_item_key`), so invoices can
 removed. Saving does not change existing vouchers.
 
 Status: `uploaded → extracted → reviewed → partially_bridged → bridged`, or `failed`. It never moves
-backwards. `GET /api/v1/documents/{id}` lists the vouchers made from a document. **There is no bridge
-route yet**, so nothing sets the two bridged statuses.
+backwards. `GET /api/v1/documents/{id}` lists the vouchers made from a document. The bridge sets the
+two bridged statuses.
 
 `services/fy_resolver.py` picks the financial year for a date: exactly one open year, otherwise
-`NO_FY`, `FY_CLOSED`, `FY_LOCKED`, `AMBIGUOUS` or `BAD_DATE`. No route uses it yet.
+`NO_FY`, `FY_CLOSED`, `FY_LOCKED`, `AMBIGUOUS` or `BAD_DATE`.
+
+## Documents: bridge to drafts
+
+`POST /api/v1/documents/{id}/bridge` (needs `vouchers:write` and `documents:read`) makes a **draft**
+from each invoice in the saved reading. It recomputes each invoice first, so a stored journal is
+never used, and posts nothing. Each invoice has its own savepoint: a failed one leaves no voucher,
+party or ledger, and the rest are kept. The answer is `200` with one entry per invoice, in order:
+
+```json
+{"items": [{"invoice_index": 0, "status": "created", "voucher_id": "…", "voucher_status": "draft",
+            "error_code": null, "message": null}]}
+```
+
+`status` is `created`, `existing` or `error`. An invoice that already has a voucher, of any type or
+status, is `existing` and is left untouched.
+
+| `error_code` | Meaning |
+|---|---|
+| `NOT_BRIDGEABLE` | The invoice has an error-severity exception, or is neither a purchase nor a sale |
+| `BAD_DATE`, `NO_FY`, `FY_CLOSED`, `FY_LOCKED`, `AMBIGUOUS` | No single open financial year takes the date |
+| `MONTH_LOCKED` | The date's month is locked |
+| `IMBALANCE` | The journal is off by ₹1 or more; the message gives the difference and each line |
+| `UNRESOLVED_NAME` | A journal name has no ledger, or a party name clashes with another ledger |
+| `INVALID_READING`, `INVALID_LINES`, `BRIDGE_ERROR` | The stored invoice or its lines are unusable, or the masters are not seeded |
+| `INTERNAL_ERROR` | The invoice could not be saved; details are only in the server log |
+
+| Response | When |
+|---|---|
+| `404` | No such document in the active company |
+| `409` | The status does not allow bridging (`uploaded`) |
+| `413` | More than 500 invoices |
+| `422` | GSTR-2A, not an invoice document, or `failed`; or no invoice is bridgeable (`detail` is then `{message, items}`, or a message with an empty `items` for an empty reading) |
+
+A refused request writes nothing and leaves the status alone. Otherwise the document becomes
+`bridged` when every **bridgeable** invoice has a voucher that is not cancelled, else
+`partially_bridged`. So a `bridged` document can still hold `NOT_BRIDGEABLE` invoices, and a
+`partially_bridged` one can have no voucher at all. The bridge locks the document row, as saving a
+review does, so the two cannot interleave on one document.
 
 The local-disk storage adapter is for development or a single node. Originals are lost if
 `STORAGE_DIR` is not on a durable volume, and it is not shared between instances.

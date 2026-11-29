@@ -25,27 +25,61 @@ What it does (ADR-0025 #4, design.md "Extraction → draft-voucher bridge"):
     C5.5), guaranteed by
     ``UNIQUE(company, source, source_document_id, source_item_key, type)``.
 
-ORM-free (P3): orchestrates the repository ports only; all money via
-``app.domain.money`` / ``app.domain.bridge``.
+``bridge_document`` (plan 0005, D1.2) runs that over every invoice of a
+document's **reviewed** reading: each one is recomputed (so code decides the
+journal, P4), placed in the financial year its date falls in, and bridged inside
+its own savepoint, so one failure neither loses the others nor leaves a party or
+ledger behind.
+
+ORM-free (P3): orchestrates the repository ports only (the savepoint boundary is
+injected); all money via ``app.domain.money`` / ``app.domain.bridge``.
 """
 from __future__ import annotations
 
+import logging
 import uuid
+from dataclasses import dataclass
 from datetime import date as date_t
-from typing import List, Optional
+from typing import Callable, ContextManager, List, Optional
 
-from app.domain import bridge, coa
+from app.domain import bridge, coa, document_status, periods
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
+from app.ports.document_repo import DocumentRepo
+from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.party_repo import PartyRepo
 from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
                                      VoucherRepo)
 from app.ports.voucher_type_repo import VoucherTypeRepo
-from app.services import masters_seed, vouchers
+from app.services import fy_resolver, masters_seed, vouchers
+from app.services.extraction import recompute
+from shared.models import Invoice
+
+_log = logging.getLogger(__name__)
 
 SOURCE_EXTRACTION = "extraction"
+MAX_INVOICES_PER_DOCUMENT = 500
+
+# Opens a nested transaction: commits on a clean exit, rolls back (and re-raises)
+# on an exception.
+Savepoint = Callable[[], ContextManager]
+
+ITEM_CREATED = "created"
+ITEM_EXISTING = "existing"
+ITEM_ERROR = "error"
+
+# Per-invoice error codes. A date that has no open financial year carries the
+# resolver's own code (BAD_DATE, NO_FY, FY_CLOSED, FY_LOCKED, AMBIGUOUS).
+NOT_BRIDGEABLE = "NOT_BRIDGEABLE"
+MONTH_LOCKED = "MONTH_LOCKED"
+IMBALANCE = "IMBALANCE"
+UNRESOLVED_NAME = "UNRESOLVED_NAME"
+INVALID_READING = "INVALID_READING"
+INVALID_LINES = "INVALID_LINES"
+BRIDGE_ERROR = "BRIDGE_ERROR"
+INTERNAL_ERROR = "INTERNAL_ERROR"
 
 # Per-direction constants: voucher-type code, party-type label, and the generic
 # system control-ledger code used when the invoice names no party.
@@ -237,3 +271,232 @@ def extraction_to_draft(
             source_item_key=source_item_key, voucher_type_id=vtype.id)
         assert won is not None  # the clash proves it exists
         return won
+
+
+# --- a whole document (plan 0005, D1.2) --------------------------------------
+class DocumentNotBridgeable(ValueError):
+    """This kind of document is never turned into vouchers."""
+
+
+class NothingToBridge(ValueError):
+    """The reading holds no invoice that could become a voucher. ``items`` says
+    why for each one (empty when there are no invoices at all)."""
+
+    def __init__(self, message: str, items: Optional[List["ItemResult"]] = None):
+        super().__init__(message)
+        self.items = items or []
+
+
+class TooManyInvoices(ValueError):
+    """The reading holds more than ``MAX_INVOICES_PER_DOCUMENT`` invoices."""
+
+
+@dataclass(frozen=True)
+class BridgePorts:
+    document_repo: DocumentRepo
+    voucher_repo: VoucherRepo
+    voucher_type_repo: VoucherTypeRepo
+    ledger_repo: LedgerRepo
+    account_group_repo: AccountGroupRepo
+    party_repo: PartyRepo
+    financial_year_repo: FinancialYearRepo
+    period_repo: FinancialPeriodRepo
+
+
+@dataclass(frozen=True)
+class ItemResult:
+    """What happened to the invoice at ``invoice_index``."""
+    invoice_index: int
+    status: str                                  # created | existing | error
+    voucher_id: Optional[uuid.UUID] = None
+    voucher_status: Optional[str] = None
+    error_code: Optional[str] = None
+    message: Optional[str] = None
+
+
+class _ItemError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _check_document(document: dto.Document) -> list:
+    """Refuse a document that must never be booked; return its stored invoices."""
+    if document.kind != "invoice":
+        # GSTR-2A is matched against the purchase register (SOP 12), so booking
+        # it would count those purchases twice.
+        raise DocumentNotBridgeable(
+            f"a {document.kind!r} document is never bridged into vouchers")
+    if document.status == document_status.FAILED:
+        raise DocumentNotBridgeable(
+            "this document failed extraction; there is nothing to bridge")
+    reading = document.extraction_json
+    stored = reading.get("invoices") if isinstance(reading, dict) else None
+    stored = stored if isinstance(stored, list) else []
+    if any(isinstance(i, dict) and i.get("source") == "gstr2a" for i in stored):
+        raise DocumentNotBridgeable(
+            "GSTR-2A rows are reconciliation input and are never bridged")
+    if document.status not in document_status.sources_of(
+            document_status.BRIDGED):
+        raise document_status.InvalidTransition(
+            f"a {document.status!r} document cannot be bridged")
+    if not stored:
+        raise NothingToBridge("the document's reading holds no invoices")
+    if len(stored) > MAX_INVOICES_PER_DOCUMENT:
+        raise TooManyInvoices(
+            f"the document holds {len(stored)} invoices; at most "
+            f"{MAX_INVOICES_PER_DOCUMENT} can be bridged")
+    return stored
+
+
+def _require_bridgeable(invoice: Invoice) -> None:
+    reasons = []
+    if invoice.direction not in _DIRECTION:
+        reasons.append(f"direction is {invoice.direction!r}; set it to "
+                       f"'purchase' or 'sale'")
+    reasons += [f"{e.code}: {e.message}" for e in invoice.exceptions
+                if e.severity == "error"]
+    if reasons:
+        raise _ItemError(NOT_BRIDGEABLE, "; ".join(reasons))
+
+
+def _require_open_month(period_repo: FinancialPeriodRepo,
+                        fy: dto.FinancialYear, on: date_t) -> None:
+    """Refuse at capture a draft that could not be posted (ADR-0025 #6)."""
+    try:
+        month = periods.fy_month_index(fy.start_date, on)
+    except ValueError as exc:                    # a financial year over 12 months
+        raise _ItemError(BRIDGE_ERROR, str(exc)) from exc
+    period = period_repo.find(fy.id, month)
+    if period is not None and period.status == periods.PERIOD_LOCKED:
+        raise _ItemError(
+            MONTH_LOCKED,
+            f"{on.isoformat()} is in a locked month of financial year "
+            f"{fy.label}; unlock the month first")
+
+
+def _journal_breakdown(invoice: Invoice) -> str:
+    return "; ".join(
+        f"{ln.ledger} Dr {bridge.journal_amount(ln.debit)} "
+        f"Cr {bridge.journal_amount(ln.credit)}" for ln in invoice.journal)
+
+
+def _bridge_invoice(raw, index: int, document: dto.Document, ports: BridgePorts,
+                    created_by: Optional[uuid.UUID]) -> dto.Voucher:
+    try:
+        invoice = recompute(Invoice.model_validate(raw))
+    except ValueError as exc:
+        _log.warning("document %s invoice %s: unreadable stored reading",
+                     document.id, index, exc_info=True)
+        raise _ItemError(
+            INVALID_READING,
+            "the stored reading of this invoice is invalid; review and save "
+            "it again") from exc
+    _require_bridgeable(invoice)
+    fy = fy_resolver.resolve_fy_for_date(
+        ports.financial_year_repo, document.company_id, invoice.invoice_date)
+    _require_open_month(ports.period_repo, fy,
+                        fy_resolver.parse_entry_date(invoice.invoice_date))
+    try:
+        return extraction_to_draft(
+            invoice=invoice, org_id=document.org_id,
+            company_id=document.company_id, fy_id=fy.id,
+            source_document_id=document.id, source_item_key=index,
+            voucher_repo=ports.voucher_repo,
+            voucher_type_repo=ports.voucher_type_repo,
+            ledger_repo=ports.ledger_repo,
+            account_group_repo=ports.account_group_repo,
+            party_repo=ports.party_repo,
+            financial_year_repo=ports.financial_year_repo,
+            created_by=created_by)
+    except bridge.BridgeImbalance as exc:
+        raise _ItemError(
+            IMBALANCE, f"{exc}. Lines: {_journal_breakdown(invoice)}") from exc
+
+
+def bridge_document(document: dto.Document, ports: BridgePorts, *,
+                    savepoint: Savepoint,
+                    created_by: Optional[uuid.UUID] = None
+                    ) -> List[ItemResult]:
+    """Turn every invoice of ``document``'s stored reading into a draft voucher
+    and set the document's status. One result per invoice, in stored order.
+
+    Must run under ``use_company`` for the document's company, inside the
+    caller's tenant-scoped transaction. The caller has already established that
+    the document belongs to that company. The document row is locked until the
+    transaction ends and re-read under the lock.
+
+    An invoice that already has a voucher, of any type or status, is reported
+    ``existing`` and left untouched — so flipping its direction cannot book it a
+    second time. The status becomes ``bridged`` when every bridgeable invoice has
+    a voucher that is not cancelled, else ``partially_bridged``; it never moves
+    backwards.
+
+    Raises ``LookupError`` (gone), ``DocumentNotBridgeable``,
+    ``document_status.InvalidTransition``, ``TooManyInvoices`` or
+    ``NothingToBridge``; in every case nothing is written.
+    """
+    locked = ports.document_repo.get_for_update(document.id)
+    if locked is None:
+        raise LookupError(f"document {document.id} not found")
+    stored = _check_document(locked)
+
+    made: dict = {}
+    for v in ports.voucher_repo.list_for_source_document(
+            company_id=locked.company_id, source_document_id=locked.id):
+        if v.source != SOURCE_EXTRACTION:
+            continue
+        # a live voucher wins over a cancelled one at the same position
+        if (v.source_item_key not in made
+                or made[v.source_item_key].status == "cancelled"):
+            made[v.source_item_key] = v
+
+    results: List[ItemResult] = []
+    for index, raw in enumerate(stored):
+        existing = made.get(index)
+        if existing is not None:
+            results.append(ItemResult(index, ITEM_EXISTING, existing.id,
+                                      existing.status))
+            continue
+        try:
+            with savepoint():
+                voucher = _bridge_invoice(raw, index, locked, ports,
+                                          created_by)
+        except _ItemError as exc:
+            error = (exc.code, str(exc))
+        except fy_resolver.FYResolutionError as exc:
+            error = (exc.code, str(exc))
+        except bridge.UnresolvedLedgerName as exc:
+            error = (UNRESOLVED_NAME, str(exc))
+        except bridge.BridgeError as exc:
+            error = (BRIDGE_ERROR, str(exc))
+        except vouchers.VoucherValidationError as exc:
+            error = (INVALID_LINES, str(exc))
+        except Exception:  # noqa: BLE001 - isolate the invoice, never echo SQL
+            _log.error("document %s invoice %s: bridge failed", locked.id,
+                       index, exc_info=True)
+            error = (INTERNAL_ERROR,
+                     "this invoice could not be saved; check its field values "
+                     "and bridge again")
+        else:
+            results.append(ItemResult(index, ITEM_CREATED, voucher.id,
+                                      voucher.status))
+            continue
+        results.append(ItemResult(index, ITEM_ERROR, error_code=error[0],
+                                  message=error[1]))
+
+    if all(r.error_code == NOT_BRIDGEABLE for r in results):
+        raise NothingToBridge("no invoice in this document can be bridged",
+                              results)
+
+    complete = all(
+        r.error_code == NOT_BRIDGEABLE
+        or (r.status != ITEM_ERROR and r.voucher_status != "cancelled")
+        for r in results)
+    target = (document_status.BRIDGED if complete
+              else document_status.PARTIALLY_BRIDGED)
+    # Conditional on the current status, so a bridged document stays bridged.
+    ports.document_repo.transition_status(
+        locked.id, status=target,
+        allowed_from=document_status.sources_of(target))
+    return results

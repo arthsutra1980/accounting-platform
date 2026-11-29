@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Collection, Dict, List, Optional
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -464,6 +464,14 @@ class SqlDocumentRepo:
         d = self._s.get(m.Document, document_id)
         return _document(d) if d else None
 
+    def get_for_update(self,
+                       document_id: uuid.UUID) -> Optional[dto.Document]:
+        # FOR NO KEY UPDATE: blocks other writers of this row without blocking
+        # inserts that only reference it.
+        d = self._s.get(m.Document, document_id, populate_existing=True,
+                        with_for_update={"key_share": True})
+        return _document(d) if d else None
+
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.Document]:
         stmt = (select(m.Document).where(m.Document.company_id == company_id)
                 .order_by(m.Document.created_at.desc()))
@@ -506,6 +514,14 @@ class SqlDocumentRepo:
         d.status = status
         self._s.flush()
         return _document(d)
+
+    def transition_status(self, document_id: uuid.UUID, *, status: str,
+                          allowed_from: Collection[str]) -> int:
+        stmt = (update(m.Document)
+                .where(m.Document.id == document_id,
+                       m.Document.status.in_(sorted(allowed_from)))
+                .values(status=status))
+        return self._s.execute(stmt).rowcount
 
 
 # ---------------------------------------------------------------------------

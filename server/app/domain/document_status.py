@@ -32,6 +32,12 @@ class InvalidTransition(ValueError):
     """The document's current status does not allow this action."""
 
 
+def sources_of(target: str) -> frozenset[str]:
+    """Every status that may move to ``target``."""
+    return frozenset(s for s, allowed in TRANSITIONS.items()
+                     if target in allowed)
+
+
 def after_review(current: str) -> str:
     """The status once a reviewed reading is saved: ``reviewed``, except that a
     (partially) bridged document keeps its status, so a failed invoice can be
