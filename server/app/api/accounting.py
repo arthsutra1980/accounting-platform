@@ -115,6 +115,16 @@ def list_voucher_types(session: WriteCtx,
     return {"voucher_types": [voucher_type_dict(v) for v in rows]}
 
 
+@router.get("/financial-years")
+def list_financial_years(session: WriteCtx,
+                         _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                         fy_repo=Depends(get_financial_year_repo)):
+    """Financial years for the active company (RLS-scoped). Clients use this to
+    pick the FY for the trial balance / vouchers views."""
+    rows = fy_repo.list_for_company(session.active_company_id)
+    return {"financial_years": [financial_year_dict(f) for f in rows]}
+
+
 # ---------------------------------------------------------------------------
 # Draft voucher CRUD (maker — vouchers:write; reads — vouchers:read)
 # ---------------------------------------------------------------------------

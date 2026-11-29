@@ -228,3 +228,19 @@ def test_create_draft_rejects_another_companys_references(client):
 
     # exactly the one valid draft exists for B
     assert len(client.get("/api/v1/vouchers").json()["vouchers"]) == 1
+
+
+def test_list_financial_years_is_company_scoped(client):
+    org_id, company_a = _org_company(client)
+    fy_a = _create_fy(client)
+
+    r = client.get("/api/v1/financial-years")
+    assert r.status_code == 200, r.text
+    fys = r.json()["financial_years"]
+    assert [f["id"] for f in fys] == [fy_a]
+    assert fys[0]["label"] == "2026-27"
+
+    # a second company (active becomes B) sees its own years, never A's
+    client.post(f"/api/v1/orgs/{org_id}/companies",
+                json={"name": "Co B", "gstin": GSTIN_B})
+    assert client.get("/api/v1/financial-years").json()["financial_years"] == []
