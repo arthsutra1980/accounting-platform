@@ -3,7 +3,8 @@
 **Development / single-node only.** Objects live on one machine's disk: they are
 not replicated, not shared between instances, and are lost with an ephemeral
 container filesystem. A deployment that must keep originals needs a durable
-volume (single instance) or the R2 adapter (deferred).
+volume (single instance) or the R2 adapter (``r2.py``). It cannot issue
+presigned URLs.
 
 The root must sit outside any web root; it is held at mode 0700 and objects are
 written 0600. A key is accepted only if it passes three independent checks: its
@@ -13,18 +14,15 @@ and the resolved path still lying inside the resolved root.
 from __future__ import annotations
 
 import os
-import re
 import stat
 import uuid
 from pathlib import Path
 
 from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
-                                    BlobStorageError, tenant_prefix)
+                                    BlobNotSupported, BlobStorageError,
+                                    is_safe_key, tenant_prefix)
 
 SCHEME = "local"
-
-# No "%", "\", NUL or whitespace, so encoded traversal cannot be spelled at all.
-_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 
 class LocalDiskBlobStorage:
@@ -42,12 +40,10 @@ class LocalDiskBlobStorage:
             raise BlobAccessDenied("blob path escapes the storage root")
 
     def _path(self, key: str) -> Path:
-        segments = key.split("/")
-        if not all(_SEGMENT.fullmatch(s) and s not in (".", "..")
-                   for s in segments):
+        if not is_safe_key(key):
             raise BlobAccessDenied(f"invalid blob key {key!r}")
         current = self._root
-        for segment in segments:
+        for segment in key.split("/"):
             current = current / segment
             if current.is_symlink():
                 raise BlobAccessDenied("blob path crosses a symlink")
@@ -113,3 +109,11 @@ class LocalDiskBlobStorage:
             path.unlink(missing_ok=True)
         except OSError as exc:
             raise BlobStorageError(f"could not delete blob: {exc}") from exc
+
+    def presigned_get_url(self, ref: str, ttl: int, *, org_id: uuid.UUID,
+                          company_id: uuid.UUID) -> str:
+        """Always ``BlobNotSupported``: there is no server that would honour an
+        expiring URL, and a ``file://`` path would leak the layout of this
+        host. Serve bytes through ``get`` instead. The ref is still checked."""
+        self._path_for_ref(ref, org_id, company_id)
+        raise BlobNotSupported("local disk storage cannot issue presigned URLs")

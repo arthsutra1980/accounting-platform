@@ -245,13 +245,35 @@ def get_email_sender() -> EmailSender:
 @lru_cache
 def get_blob_storage() -> BlobStorage:
     """Where document originals are kept, selected by ``STORAGE_BACKEND``
-    (ADR-0022). Only the dev / single-node local-disk adapter exists so far."""
+    (ADR-0022): "local" (default; dev / single-node disk) or "r2" (Cloudflare
+    R2). ``R2_ENDPOINT`` may be left empty if ``R2_ACCOUNT_ID`` is set."""
     s = get_settings()
     if s.storage_backend == "local":
         return LocalDiskBlobStorage(s.storage_dir)
+    if s.storage_backend == "r2":
+        endpoint = s.r2_endpoint or (
+            f"https://{s.r2_account_id}.r2.cloudflarestorage.com"
+            if s.r2_account_id else "")
+        required = {
+            "R2_ACCESS_KEY_ID": s.r2_access_key_id,
+            "R2_SECRET_ACCESS_KEY": s.r2_secret_access_key,
+            "R2_BUCKET": s.r2_bucket,
+            "R2_ENDPOINT (or R2_ACCOUNT_ID)": endpoint,
+        }
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            raise ValueError(
+                f"STORAGE_BACKEND='r2' needs: {', '.join(missing)}")
+        # Imported here so local-disk deployments never load boto3.
+        from .adapters.storage.r2 import R2BlobStorage, make_r2_client
+        return R2BlobStorage(
+            make_r2_client(endpoint=endpoint,
+                           access_key_id=s.r2_access_key_id,
+                           secret_access_key=s.r2_secret_access_key),
+            s.r2_bucket)
     raise NotImplementedError(
-        f"STORAGE_BACKEND={s.storage_backend!r} is not available yet; the only "
-        f"adapter is 'local'.")
+        f"STORAGE_BACKEND={s.storage_backend!r} is not available; use 'local' "
+        f"or 'r2'.")
 
 
 @lru_cache

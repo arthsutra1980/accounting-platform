@@ -11,14 +11,19 @@
 # Put NON-SENSITIVE operational config here. SECRETS go in `.env` / real env
 # vars, never here (config.yaml is gitignored but still shareable). Secrets:
 #   DATABASE_URL, REDIS_URL, SESSION_SECRET, GOOGLE_CLIENT_ID,
-#   GOOGLE_CLIENT_SECRET, RESEND_API_KEY
+#   GOOGLE_CLIENT_SECRET, RESEND_API_KEY,
+#   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET,
+#   R2_ENDPOINT (https://<account-id>.r2.cloudflarestorage.com)
 #
 # Every key is optional — omit one and the code default (app/settings.py) applies.
 # Keys are the lower-case setting names.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # --- adapters / mode switches ------------------------------------------------
-# Where document originals are stored: "local" (dev / single-node) or "r2".
+# Where document originals are stored: "local" (default; dev / single-node) or
+# "r2" (Cloudflare R2, private bucket; set the R2_* secrets in .env, and leave
+# R2_ENDPOINT out to derive it from R2_ACCOUNT_ID). Refs already saved by one
+# backend are not readable through the other, so switching does not move files.
 storage_backend: local
 # Local blob directory (used when storage_backend=local). Keep it outside the
 # repo and the web root; put it on a durable volume if originals must survive a

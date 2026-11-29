@@ -40,7 +40,8 @@ _YAML_FILES = (str(_REPO_ROOT / "config.yaml"), str(_SERVER_DIR / "config.yaml")
 # we warn so a secret does not leak into the operational-config file.
 _SECRET_KEYS = frozenset({
     "database_url", "redis_url", "session_secret", "google_client_secret",
-    "resend_api_key",
+    "resend_api_key", "r2_account_id", "r2_access_key_id",
+    "r2_secret_access_key", "r2_bucket", "r2_endpoint",
 })
 
 # Local default DB location (legacy SQLite). Retained only for the one-time
@@ -142,12 +143,18 @@ class Settings(BaseSettings):
     llm_provider: str = "gemini"
 
     # --- document originals (ADR-0022) -------------------------------------
-    # "local" is the only backend so far (R2 is deferred) and is for dev /
-    # single-node use: see adapters/storage/local_disk.py. STORAGE_DIR must be
-    # outside the web root and the repo, on a durable volume if originals are
-    # to survive a redeploy.
+    # "local" (default) is for dev / single-node use: see
+    # adapters/storage/local_disk.py. STORAGE_DIR must be outside the web root
+    # and the repo, on a durable volume if originals are to survive a redeploy.
+    # "r2" is Cloudflare R2 (adapters/storage/r2.py), configured by R2_*.
     storage_backend: str = "local"
     storage_dir: str = str(Path.home() / ".ledgerflow" / "blobs")
+    # Secrets: .env / env vars only. The bucket must be private.
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = ""
+    r2_endpoint: str = ""       # blank = derived from r2_account_id
 
     # --- upload limits (/extract, /import/gstr2a) --------------------------
     max_upload_file_bytes: int = 25 * 1024 * 1024
