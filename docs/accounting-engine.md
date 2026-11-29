@@ -70,9 +70,13 @@ lock and opening regeneration each write one `audit_logs` row.
 | Money is exact | `NUMERIC` ↔ `Decimal`, one `ROUND_HALF_UP` helper; the API sends money as strings |
 | Companies are isolated | Forced row-level security on all 11 engine tables, keyed on organization **and** company |
 
-**Limit of row-level security:** Postgres foreign-key checks bypass it. A draft can be *stored* with
-another company's ledger, financial-year or voucher-type id if the caller already knows that id.
-Posting refuses it, so it never reaches the journal, but draft capture does not reject it.
+**Foreign keys versus row-level security:** Postgres foreign-key checks run with row-level security
+bypassed, so the database alone would let a draft be *stored* against another company's ledger,
+financial-year or voucher-type id if the caller already knew that id. The service closes this at both
+tiers: draft capture (`vouchers.create_draft` / `edit_draft`) and posting look every referenced master
+up under row-level security and reject anything that is not the active company's — raising
+`CrossCompanyReference` (surfaced as `404`) on capture and refusing the post otherwise. A cross-company
+reference therefore never reaches a stored draft or the journal.
 
 ## Code map
 
