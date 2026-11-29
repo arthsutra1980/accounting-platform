@@ -28,11 +28,12 @@ ORG_MANAGE = "org:manage"          # create companies, manage the org
 VOUCHERS_READ = "vouchers:read"    # view vouchers (drafts + posted)
 VOUCHERS_WRITE = "vouchers:write"  # create / edit / delete a DRAFT (maker)
 VOUCHERS_POST = "vouchers:post"    # post / cancel / reverse (checker)
-PERIODS_MANAGE = "periods:manage"  # create FY, period lock/unlock, FY close/lock
+PERIODS_MANAGE = "periods:manage"  # create FY, period lock/unlock, FY close/regen
+FY_FINALIZE = "fy:finalize"        # final FY lock: irreversible (CA/Admin only)
 REPORTS_READ = "reports:read"      # trial balance, ledger view
 
 _ENGINE_ALL = {VOUCHERS_READ, VOUCHERS_WRITE, VOUCHERS_POST, PERIODS_MANAGE,
-               REPORTS_READ}
+               REPORTS_READ, FY_FINALIZE}
 
 _ALL = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ, USERS_MANAGE,
         ORG_MANAGE} | _ENGINE_ALL
@@ -42,11 +43,12 @@ _MAKER = _BOOKKEEPER | {VOUCHERS_READ, VOUCHERS_WRITE, REPORTS_READ}
 # Checker: everything a maker can do, plus post/cancel/reverse + period control.
 _CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE}
 
-# role key -> permission set
+# role key -> permission set. FY_FINALIZE is deliberately outside _CHECKER:
+# ADR-0025 #6 reserves lock authority for CA/Admin.
 ROLE_PERMISSIONS: dict[str, Set[str]] = {
     "platform_admin": set(_ALL),
     "org_admin": set(_ALL),
-    "ca_professional": set(_CHECKER),
+    "ca_professional": _CHECKER | {FY_FINALIZE},
     "accountant": set(_MAKER),
     "business_owner": set(_CHECKER),
     "finance_manager": set(_CHECKER),

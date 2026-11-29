@@ -20,7 +20,7 @@ lines whose signed sum is 0.
 yet finally ``locked``), an authorised prior-period adjustment can re-derive the
 opening voucher — ``regenerate_opening_balance`` cancels the stale opening voucher
 (a same-dated contra in the new FY, which is still open) and posts a fresh one
-from the updated closing balances. Once the prior FY is finally ``locked``, the
+from the updated closing balances (or does nothing if they are unchanged). Once the prior FY is finally ``locked``, the
 opening is fixed and regeneration is refused.
 
 Orchestrates ports only (ORM-free, P3); runs in the caller's one transaction.
@@ -28,23 +28,48 @@ Orchestrates ports only (ORM-free, P3); runs in the caller's one transaction.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from app.domain import coa, periods as _p
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
+from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.voucher_repo import DraftLineInput
 from app.services import audit as _audit
 from app.services import corrections, periods as period_svc, posting, vouchers
 
 
 class CloseError(ValueError):
-    """A FY cannot be closed / opening cannot be (re)generated (unknown FY, wrong
-    state, or masters not seeded with Retained Earnings)."""
+    """A FY cannot be closed / locked / its opening (re)generated (wrong state,
+    or masters not seeded with Retained Earnings)."""
+
+
+class FinancialYearNotFound(LookupError):
+    """A named financial year does not exist in this company. Kept apart from
+    ``CloseError`` so the API can answer 404 rather than 409."""
+
+
+def _load_fy(fy_repo: FinancialYearRepo, fy_id: uuid.UUID) -> dto.FinancialYear:
+    fy = fy_repo.get(fy_id)
+    if fy is None:
+        raise FinancialYearNotFound(f"financial year {fy_id} not found")
+    return fy
+
+
+def _load_fy_pair(fy_repo: FinancialYearRepo, prior_fy_id: uuid.UUID,
+                  new_fy_id: uuid.UUID
+                  ) -> tuple[dto.FinancialYear, dto.FinancialYear]:
+    """Resolve both years BEFORE any state check, so a foreign id in either
+    position reads as not-found whatever state the other year is in."""
+    prior_fy = _load_fy(fy_repo, prior_fy_id)
+    new_fy = _load_fy(fy_repo, new_fy_id)
+    if new_fy.company_id != prior_fy.company_id:
+        raise FinancialYearNotFound(f"financial year {new_fy_id} not found")
+    return prior_fy, new_fy
 
 
 def _nature_resolver(ledger_repo, group_repo: AccountGroupRepo):
@@ -126,25 +151,29 @@ def _find_opening_voucher(ports: corrections.PostingPorts,
     return None
 
 
-def _generate_opening(*, ports: corrections.PostingPorts,
-                      group_repo: AccountGroupRepo,
-                      prior_fy: dto.FinancialYear, new_fy: dto.FinancialYear,
-                      posted_by: Optional[uuid.UUID],
-                      posted_at: Optional[datetime]) -> Optional[dto.Voucher]:
-    """Build + post the new FY's opening_balance voucher (dated new FY-start).
-    Returns the posted voucher, or None if there is nothing to carry (an empty
-    prior FY)."""
-    opening_vtype = ports.voucher_type_repo.find_by_code(
-        new_fy.company_id, coa.CODE_OPENING_BALANCE)
-    if opening_vtype is None:
+def _opening_voucher_type_id(ports: corrections.PostingPorts,
+                             company_id: uuid.UUID) -> uuid.UUID:
+    vtype = ports.voucher_type_repo.find_by_code(
+        company_id, coa.CODE_OPENING_BALANCE)
+    if vtype is None:
         raise CloseError(
             "the Opening Balance voucher type is not seeded for this company")
-    lines = _opening_lines(prior_fy, ports, group_repo)
+    return vtype.id
+
+
+def _generate_opening(*, ports: corrections.PostingPorts,
+                      prior_fy: dto.FinancialYear, new_fy: dto.FinancialYear,
+                      opening_vtype_id: uuid.UUID, lines: List[DraftLineInput],
+                      posted_by: Optional[uuid.UUID],
+                      posted_at: Optional[datetime]) -> Optional[dto.Voucher]:
+    """Post the new FY's opening_balance voucher (dated new FY-start) from the
+    ``_opening_lines`` of ``prior_fy``. Returns the posted voucher, or None if
+    there is nothing to carry (an empty prior FY)."""
     if not lines:
         return None
     draft = vouchers.create_draft(
         ports.voucher_repo, org_id=new_fy.org_id, company_id=new_fy.company_id,
-        fy_id=new_fy.id, voucher_type_id=opening_vtype.id,
+        fy_id=new_fy.id, voucher_type_id=opening_vtype_id,
         date=new_fy.start_date, lines=lines,
         ledger_repo=ports.ledger_repo,
         financial_year_repo=ports.financial_year_repo,
@@ -153,6 +182,14 @@ def _generate_opening(*, ports: corrections.PostingPorts,
         created_by=posted_by)
     return posting.post_voucher(voucher_id=draft.id, posted_by=posted_by,
                                 posted_at=posted_at, **ports.as_kwargs())
+
+
+def _same_lines(live: dto.Voucher, derived: List[DraftLineInput]) -> bool:
+    """Whether the live opening already carries exactly the derived lines
+    (order-independent; amounts compare as Decimal)."""
+    def key(lines):
+        return sorted((ln.ledger_id, ln.debit, ln.credit) for ln in lines)
+    return key(live.lines) == key(derived)
 
 
 def close_financial_year(*, ports: corrections.PostingPorts,
@@ -169,26 +206,23 @@ def close_financial_year(*, ports: corrections.PostingPorts,
     ``periods.create_financial_year``). Returns the opening voucher (or None for
     an empty prior FY).
 
-    Raises ``CloseError`` if the prior FY is unknown or not ``open``."""
+    Raises ``FinancialYearNotFound`` for an unknown / other-company FY and
+    ``CloseError`` if the prior FY is not ``open``."""
     fy_repo = ports.financial_year_repo
-    prior_fy = fy_repo.get(prior_fy_id)
-    if prior_fy is None:
-        raise CloseError(f"financial year {prior_fy_id} not found")
+    prior_fy, new_fy = _load_fy_pair(fy_repo, prior_fy_id, new_fy_id)
     if prior_fy.status != _p.FY_OPEN:
         raise CloseError(
             f"financial year {prior_fy.label} is {prior_fy.status!r}, not open; "
             f"it has already been closed")
-    new_fy = fy_repo.get(new_fy_id)
-    if new_fy is None:
-        raise CloseError(f"financial year {new_fy_id} not found")
-    if new_fy.company_id != prior_fy.company_id:
-        raise CloseError("prior and new financial years are different companies")
 
     # Generate the opening voucher FIRST (reads the prior FY's closing balances),
     # then lock the prior FY — locking the prior periods does not touch the new
     # FY, where the opening voucher is posted.
+    opening_vtype_id = _opening_voucher_type_id(ports, new_fy.company_id)
     opening = _generate_opening(
-        ports=ports, group_repo=group_repo, prior_fy=prior_fy, new_fy=new_fy,
+        ports=ports, prior_fy=prior_fy, new_fy=new_fy,
+        opening_vtype_id=opening_vtype_id,
+        lines=_opening_lines(prior_fy, ports, group_repo),
         posted_by=actor_user_id, posted_at=posted_at)
 
     # Lock all 12 periods of the prior FY (seed defensively if any are missing).
@@ -214,6 +248,7 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
                                group_repo: AccountGroupRepo,
                                prior_fy_id: uuid.UUID, new_fy_id: uuid.UUID,
                                actor_user_id: Optional[uuid.UUID] = None,
+                               reason: Optional[str] = None,
                                posted_at: Optional[datetime] = None,
                                audit_repo: Optional[AuditLogRepo] = None
                                ) -> Optional[dto.Voucher]:
@@ -221,13 +256,18 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
     adjustment (C3.6). Allowed only while the prior FY is ``closed`` (not finally
     ``locked``): cancels the stale opening voucher (a same-dated contra in the
     still-open new FY) and posts a fresh one from the updated closing balances.
+    Returns the live opening voucher (None if there is nothing to carry).
 
-    Raises ``CloseError`` if the prior FY is finally ``locked`` (opening is then
-    fixed) or not yet ``closed``."""
-    fy_repo = ports.financial_year_repo
-    prior_fy = fy_repo.get(prior_fy_id)
-    if prior_fy is None:
-        raise CloseError(f"financial year {prior_fy_id} not found")
+    If the live opening already matches the derived lines this is a **no-op**:
+    nothing is posted, no number is used and no audit row is written. Otherwise
+    one ``fy.opening.regenerate`` row records the change and its ``reason``.
+
+    Raises ``FinancialYearNotFound`` for an unknown / other-company FY, and
+    ``CloseError`` if the prior FY is finally ``locked`` (opening is then fixed)
+    or not yet ``closed``, or if ``new_fy`` does not start the day after it
+    ends (anything else would post a second copy of the balances)."""
+    prior_fy, new_fy = _load_fy_pair(
+        ports.financial_year_repo, prior_fy_id, new_fy_id)
     if prior_fy.status == _p.FY_LOCKED:
         raise CloseError(
             f"financial year {prior_fy.label} is finally locked; its opening "
@@ -236,14 +276,16 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
         raise CloseError(
             f"financial year {prior_fy.label} is {prior_fy.status!r}; opening "
             f"balances exist only after close")
-    new_fy = fy_repo.get(new_fy_id)
-    if new_fy is None:
-        raise CloseError(f"financial year {new_fy_id} not found")
+    if new_fy.start_date != prior_fy.end_date + timedelta(days=1):
+        raise CloseError(
+            f"financial year {new_fy.label} does not immediately follow "
+            f"{prior_fy.label}; opening balances carry into the next year only")
 
-    opening_vtype = ports.voucher_type_repo.find_by_code(
-        new_fy.company_id, coa.CODE_OPENING_BALANCE)
-    assert opening_vtype is not None
-    stale = _find_opening_voucher(ports, new_fy, opening_vtype.id)
+    opening_vtype_id = _opening_voucher_type_id(ports, new_fy.company_id)
+    lines = _opening_lines(prior_fy, ports, group_repo)
+    stale = _find_opening_voucher(ports, new_fy, opening_vtype_id)
+    if (not lines) if stale is None else _same_lines(stale, lines):
+        return stale
     if stale is not None:
         # Cancel the stale opening (same-dated contra, nets to 0); the new FY is
         # open so this is allowed. No audit_repo — the regenerate action records
@@ -255,31 +297,34 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
             narration=f"Superseded opening balances (FY {prior_fy.label})")
 
     opening = _generate_opening(
-        ports=ports, group_repo=group_repo, prior_fy=prior_fy, new_fy=new_fy,
+        ports=ports, prior_fy=prior_fy, new_fy=new_fy,
+        opening_vtype_id=opening_vtype_id, lines=lines,
         posted_by=actor_user_id, posted_at=posted_at)
     if audit_repo is not None:
         audit_repo.record(
             org_id=new_fy.org_id, company_id=new_fy.company_id,
             actor_user_id=actor_user_id, entity_type=_audit.ENTITY_FY,
             entity_id=prior_fy.id, action=_audit.ACTION_FY_OPENING_REGEN,
-            before=None,
+            before={"opening_voucher_id":
+                    None if stale is None else str(stale.id)},
             after={"opening_voucher_id":
-                   None if opening is None else str(opening.id)})
+                   None if opening is None else str(opening.id)},
+            reason=reason)
     return opening
 
 
 def lock_financial_year(*, ports: corrections.PostingPorts, fy_id: uuid.UUID,
                         actor_user_id: Optional[uuid.UUID] = None,
+                        reason: Optional[str] = None,
                         audit_repo: Optional[AuditLogRepo] = None
                         ) -> dto.FinancialYear:
     """Finally lock a ``closed`` FY (C3.6): its periods stay locked and its
     opening balances become fixed (regeneration/unlock refused thereafter).
-    When ``audit_repo`` is given, writes one ``fy.lock`` audit row (C4.3).
-    Raises ``CloseError`` if the FY is not ``closed``."""
+    When ``audit_repo`` is given, writes one ``fy.lock`` audit row (C4.3)
+    carrying ``reason``. Raises ``FinancialYearNotFound`` for an unknown FY and
+    ``CloseError`` if the FY is not ``closed``."""
     fy_repo = ports.financial_year_repo
-    fy = fy_repo.get(fy_id)
-    if fy is None:
-        raise CloseError(f"financial year {fy_id} not found")
+    fy = _load_fy(fy_repo, fy_id)
     if fy.status != _p.FY_CLOSED:
         raise CloseError(
             f"financial year {fy.label} is {fy.status!r}; only a closed FY can "
@@ -290,5 +335,6 @@ def lock_financial_year(*, ports: corrections.PostingPorts, fy_id: uuid.UUID,
             org_id=fy.org_id, company_id=fy.company_id,
             actor_user_id=actor_user_id, entity_type=_audit.ENTITY_FY,
             entity_id=fy.id, action=_audit.ACTION_FY_LOCK,
-            before=_audit.fy_snapshot(fy), after=_audit.fy_snapshot(locked))
+            before=_audit.fy_snapshot(fy), after=_audit.fy_snapshot(locked),
+            reason=reason)
     return locked

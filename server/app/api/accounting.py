@@ -4,8 +4,9 @@ Exposes the engine (lifecycle stages 6–10) over ``/api/v1``, tenant-scoped: ev
 route runs under the active company's RLS context (``tenant_context``) and behind
 a per-company permission check (``require_permission``) — maker-checker (SRS §6):
 makers create/edit **drafts** (``vouchers:write``), checkers **post / cancel /
-reverse** (``vouchers:post``) and control periods / FY close (``periods:manage``);
-reports (trial balance, ledger view) follow ``reports:read``. A cross-company or
+reverse** (``vouchers:post``) and control periods / FY close / opening
+regeneration (``periods:manage``); the irreversible final FY lock needs
+``fy:finalize``; reports (trial balance, ledger view) follow ``reports:read``. A cross-company or
 unauthorised call is 403; a row in another tenant reads as 404 (RLS hides it).
 
 The handlers orchestrate the engine services (``vouchers`` / ``posting`` /
@@ -19,6 +20,7 @@ exactly one ``audit_logs`` row (C4.3).
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from datetime import date
 from typing import Annotated, List, Optional
 
@@ -35,9 +37,9 @@ from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 from app.services import authz, corrections, fy_close
 from app.services import masters_seed, periods, posting, trial_balance, vouchers
 
-from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn,
-                      PeriodActionIn, ReverseVoucherIn, VoucherDraftEditIn,
-                      VoucherDraftIn, VoucherLineIn)
+from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
+                      PeriodActionIn, RegenerateOpeningIn, ReverseVoucherIn,
+                      VoucherDraftEditIn, VoucherDraftIn, VoucherLineIn)
 from .security import require_permission, tenant_context
 from .serializers import (financial_period_dict, financial_year_dict,
                           ledger_dict, ledger_view_dict, trial_balance_dict,
@@ -66,6 +68,19 @@ def _lines(lines: List[VoucherLineIn]) -> List[DraftLineInput]:
             bill_ref=ln.bill_ref, bill_type=ln.bill_type,
             cost_centre_id=ln.cost_centre_id)
         for ln in lines]
+
+
+@contextmanager
+def _fy_close_errors():
+    """Map the FY close / lock / regenerate service errors to HTTP: a year that
+    is not in this company → 404; a refused state or posting → 409."""
+    try:
+        yield
+    except fy_close.FinancialYearNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (fy_close.CloseError, corrections.CorrectionError,
+            posting.PostingError) as exc:     # PostingError covers PeriodLocked
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
 def _posting_ports(voucher_repo, numbering_repo, entry_repo, voucher_type_repo,
@@ -370,14 +385,71 @@ def close_financial_year(fy_id: uuid.UUID, body: FYCloseIn, session: WriteCtx,
     ``fy.close``. Returns the generated opening voucher (or null)."""
     ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
                            voucher_type_repo, ledger_repo, fy_repo, period_repo)
-    try:
+    with _fy_close_errors():
         opening = fy_close.close_financial_year(
             ports=ports, group_repo=group_repo, prior_fy_id=fy_id,
             new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
             audit_repo=audit_repo)
-    except fy_close.CloseError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return {"opening_voucher": voucher_dict(opening) if opening else None}
+
+
+@router.post("/financial-years/{fy_id}/regenerate-opening")
+def regenerate_opening(fy_id: uuid.UUID, body: RegenerateOpeningIn,
+                       session: WriteCtx,
+                       _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                       voucher_repo=Depends(get_voucher_repo),
+                       numbering_repo=Depends(get_numbering_repo),
+                       entry_repo=Depends(get_ledger_entry_repo),
+                       voucher_type_repo=Depends(get_voucher_type_repo),
+                       ledger_repo=Depends(get_ledger_repo),
+                       fy_repo=Depends(get_financial_year_repo),
+                       period_repo=Depends(get_financial_period_repo),
+                       group_repo=Depends(get_account_group_repo),
+                       audit_repo=Depends(get_audit_log_repo)):
+    """Re-derive the opening balances closed FY ``fy_id`` carried into
+    ``new_fy_id`` after a prior-year adjustment (reason required). A no-op when
+    nothing changed; otherwise the stale opening is cancelled and a new one
+    posted, audited as ``fy.opening.regenerate``. Returns the live opening
+    voucher (or null)."""
+    ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+    with _fy_close_errors():
+        opening = fy_close.regenerate_opening_balance(
+            ports=ports, group_repo=group_repo, prior_fy_id=fy_id,
+            new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
+            reason=body.reason, audit_repo=audit_repo)
+    return {"opening_voucher": voucher_dict(opening) if opening else None}
+
+
+@router.post("/financial-years/{fy_id}/lock")
+def lock_financial_year(fy_id: uuid.UUID, body: FYLockIn, session: WriteCtx,
+                        _perm=Depends(require_permission(authz.FY_FINALIZE)),
+                        voucher_repo=Depends(get_voucher_repo),
+                        numbering_repo=Depends(get_numbering_repo),
+                        entry_repo=Depends(get_ledger_entry_repo),
+                        voucher_type_repo=Depends(get_voucher_type_repo),
+                        ledger_repo=Depends(get_ledger_repo),
+                        fy_repo=Depends(get_financial_year_repo),
+                        period_repo=Depends(get_financial_period_repo),
+                        audit_repo=Depends(get_audit_log_repo)):
+    """Finally lock a closed FY. **Irreversible**: its months can no longer be
+    unlocked nor its carried opening regenerated. ``confirm_label`` must equal
+    the year's label. Audited as ``fy.lock`` with the reason."""
+    fy = fy_repo.get(fy_id)
+    if fy is None:                     # RLS hides other tenants → 404
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Financial year not found")
+    if body.confirm_label != fy.label:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "confirm_label does not match the financial year's label")
+    ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+    with _fy_close_errors():
+        locked = fy_close.lock_financial_year(
+            ports=ports, fy_id=fy_id, actor_user_id=session.user_id,
+            reason=body.reason, audit_repo=audit_repo)
+    return {"financial_year": financial_year_dict(locked)}
 
 
 # ---------------------------------------------------------------------------

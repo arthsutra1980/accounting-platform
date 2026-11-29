@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import math
 import uuid
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, StringConstraints,
+                      model_validator)
 
 from shared.models import Invoice
 
@@ -226,3 +227,21 @@ class PeriodActionIn(BaseModel):
 class FYCloseIn(BaseModel):
     """Close this FY and carry opening balances into ``new_fy_id``."""
     new_fy_id: uuid.UUID
+
+
+# A mandatory audit reason: surrounding whitespace does not count.
+AuditReason = Annotated[str, StringConstraints(strip_whitespace=True,
+                                               min_length=5)]
+
+
+class FYLockIn(BaseModel):
+    """Finally lock a closed FY. Irreversible, so the caller echoes the year's
+    label as confirmation and states why."""
+    confirm_label: str
+    reason: AuditReason
+
+
+class RegenerateOpeningIn(FYCloseIn):
+    """Re-derive the opening balances this (closed) FY carried into
+    ``new_fy_id``."""
+    reason: AuditReason
