@@ -41,7 +41,7 @@ _YAML_FILES = (str(_REPO_ROOT / "config.yaml"), str(_SERVER_DIR / "config.yaml")
 _SECRET_KEYS = frozenset({
     "database_url", "redis_url", "session_secret", "google_client_secret",
     "resend_api_key", "r2_account_id", "r2_access_key_id",
-    "r2_secret_access_key", "r2_bucket", "r2_endpoint",
+    "r2_secret_access_key", "r2_bucket", "r2_endpoint", "ocr_service_secret",
 })
 
 # Local default DB location (legacy SQLite). Retained only for the one-time
@@ -136,6 +136,8 @@ class Settings(BaseSettings):
     # `ocr_service_url`. Selects the InvoiceExtractor adapter in deps.py.
     ocr_mode: str = "in_process"
     ocr_service_url: str = ""
+    # Secret: .env / env vars only. Must match the OCR service's own value.
+    ocr_service_secret: str = ""
 
     # --- reading ------------------------------------------------------------
     # Which LLM reads the invoice. The reading pipeline keeps its own provider

@@ -25,6 +25,7 @@ from fastapi import Depends
 from .adapters.auth.google_oauth import GoogleOAuthProvider
 from .adapters.email.log_sender import LogEmailSender
 from .adapters.email.resend_sender import ResendEmailSender
+from .adapters.extraction.http import HttpExtractor
 from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
@@ -280,14 +281,18 @@ def get_blob_storage() -> BlobStorage:
 def get_extractor() -> InvoiceExtractor:
     """The invoice extractor, selected by ``OCR_MODE`` (ADR-0004).
 
-    "in_process" (the Phase-0 default, Decision: in-process first) runs the OCR
-    reading pipeline inside this server. "http" would call a split-out OCR
-    service at ``ocr_service_url`` — that adapter arrives when the service is
-    actually split (post-migration), so it raises a clear error until then
-    rather than pretend to exist."""
-    mode = get_settings().ocr_mode
-    if mode == "in_process":
+    "in_process" (the default) runs the OCR reading pipeline inside this server.
+    "http" calls the split-out OCR service at ``ocr_service_url``,
+    authenticating with ``ocr_service_secret`` (ADR-0024)."""
+    s = get_settings()
+    if s.ocr_mode == "in_process":
         return InProcessExtractor()
+    if s.ocr_mode == "http":
+        required = {"OCR_SERVICE_URL": s.ocr_service_url,
+                    "OCR_SERVICE_SECRET": s.ocr_service_secret}
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            raise ValueError(f"OCR_MODE='http' needs: {', '.join(missing)}")
+        return HttpExtractor(s.ocr_service_url, s.ocr_service_secret)
     raise NotImplementedError(
-        f"OCR_MODE={mode!r} is not available yet; the only Phase-0 extractor is "
-        f"'in_process'. The HTTP extractor lands when the OCR service is split out.")
+        f"OCR_MODE={s.ocr_mode!r} is not available; use 'in_process' or 'http'.")
