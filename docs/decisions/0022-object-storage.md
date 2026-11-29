@@ -68,6 +68,10 @@ re-extraction.
   originals.
 - `get`, `exists` and `delete` also take the caller's organization and company, and the adapter
   refuses a ref outside that tenant's prefix.
+- `STORAGE_BACKEND` defaults to `local`, the only adapter built; any other value fails when storage
+  is first used.
+- **Tested (plan 0005, D4):** over the API, the stored bytes match the recorded SHA-256; no route
+  reads them or accepts or returns a ref; a forged ref pointing at another company is refused.
 
 See the [accounting engine overview](../accounting-engine.md).
 

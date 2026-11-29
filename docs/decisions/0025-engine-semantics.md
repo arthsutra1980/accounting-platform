@@ -140,15 +140,24 @@ Each decision above states what would reverse it (the *Reverses if* bullets).
 ## Implementation notes (at transcription)
 - **#3** Implemented (`voucher_number_sequences`, locked at post). Manual user-entered invoice numbers
   are **not built**, and the 16-character GST limit is not enforced by the engine.
-- **#4** The conditional status transition and the source-document unique key are implemented.
+- **#4** The conditional status transition and the source-document unique key are implemented; since
+  plan 0005 the key also holds `source_item_key`, the invoice's position in its document.
   `UNIQUE(voucher_id, line_no)` on `ledger_entries` is the "one posted journal per voucher" guard. The
-  optional `Idempotency-Key` request header is **not built**.
+  optional `Idempotency-Key` request header is **deferred** to a later plan (proposed 0006): posting
+  and bridging are already safe to retry in the database.
 - **#5** Implemented. A reversal is dated within the original's financial year. A `reason` is required
-  for both cancellation and reversal. The `reversed` status is never set.
+  for both cancellation and reversal. The `reversed` status is never set. Since plan 0005 (D3.0)
+  **reversal is atomic**: it claims the original with a guarded `UPDATE` before posting, backed by a
+  partial unique index on `vouchers.reverses_voucher_id`. Cancel claims in the same order, and a
+  reversed voucher cannot be cancelled. A reversal voucher can itself be cancelled; the original then
+  keeps its reversal link and can be neither reversed nor cancelled.
 - **#6** Posting into a locked month is refused, including the contra posts of cancel and reverse.
-  Creating or editing a **draft** dated in a locked month is not refused; it fails when posted. FY lock
-  and opening-balance regeneration are services (`app/services/fy_close.py`) with **no API route yet**,
-  and regeneration is an explicit call, not automatic. Retained Earnings is a seeded system ledger.
+  Creating or editing a **draft** by hand in a locked month is not refused; it fails when posted. The
+  extraction bridge does refuse one (`MONTH_LOCKED`). Since plan 0005 (D2), FY lock and
+  opening-balance regeneration have API routes; the lock needs the `fy:finalize` permission (admins
+  and the CA role). Regeneration is an explicit call, not automatic, and does nothing when the
+  balances are unchanged. Close and regeneration accept only the immediately following year.
+  Retained Earnings is a seeded system ledger.
 - **#7, #8** The columns exist on `voucher_lines` and `ledger_entries`. Allocation, ageing and the
   cost-centre master are deferred; `cost_centre_id` has no foreign key.
 

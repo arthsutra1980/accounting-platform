@@ -3,6 +3,8 @@
 The per-phase suites each spot-check isolation for the tables they introduced.
 This module is the systematic version: **every** Module-6 table, and every engine
 path, with both companies holding real data produced by the real engine flows.
+Plan 0005 (D4.2) added the ``documents`` table (with its stored-original
+columns) to the table loops, the routes that plan introduced, and the blob layer.
 
 Both companies live in the **same organization**, so ``org_id`` cannot separate
 them — only the ``company_id`` half of the policy does. That is the hardest case.
@@ -21,37 +23,49 @@ Guards against a vacuous pass:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import uuid
 from contextlib import contextmanager
 from datetime import timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from fastapi.routing import APIRoute
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 import _c3_helpers as h
+from app import deps
 from app.adapters.persistence import repositories as repo
+from app.adapters.persistence.db import make_session_factory, set_rls_context
 from app.domain import bridge, coa
 from app.domain import config as cfg
+from app.ports.blob_storage import BlobAccessDenied
 from app.ports.ledger_entry_repo import LedgerEntryInput
 from app.ports.voucher_repo import DraftLineInput
-from app.services import (corrections, extraction_bridge, fy_close,
-                          masters_seed, periods, posting, trial_balance,
-                          vouchers)
+from app.services import (corrections, document_storage, extraction_bridge,
+                          fy_close, masters_seed, periods, posting,
+                          trial_balance, vouchers)
 from shared.models import Invoice, JournalLine
 from test_accounting_api import (_balanced_draft_body, _create_fy,
-                                 _journal_type, _ledgers_by_code, _org_company)
+                                 _journal_type, _ledgers_by_code, _new_client,
+                                 _org_company, _signin)
+from test_bridge_route import _document, _org_two_companies, _reading
+from test_fy_routes import _close, _draft, _next_fy, _post, _unlock_april
 
 ENGINE_TABLES = (
     "financial_years", "financial_periods", "account_groups", "ledgers",
     "parties", "voucher_types", "voucher_number_sequences", "vouchers",
     "voucher_lines", "ledger_entries", "audit_logs")
+# every table under tenant RLS: the engine's, plus the documents they come from
+TENANT_TABLES = ENGINE_TABLES + ("documents",)
 
 _DATE = dt.date(2026, 4, 10)
 _NOW = dt.datetime(2026, 4, 11, tzinfo=timezone.utc)
 _PARTY = "Acme Supplies"          # deliberately the same name in both companies
+_SHA = hashlib.sha256(b"the same file in both companies").hexdigest()
 
 
 # --- helpers -----------------------------------------------------------------
@@ -93,13 +107,16 @@ def _tb_repos(db):
 
 
 def _populate(db, org_id, company_id):
-    """Drive the real engine so all 11 tables hold rows for this company:
-    seed → FY + periods → bridge (party + control ledger) → post → one spare
-    manual draft."""
+    """Drive the real engine so all 12 tenant tables hold rows for this company:
+    seed → FY + periods → a document → bridge (party + control ledger) → post →
+    one spare manual draft."""
     h.seed_masters(db, org_id, company_id)
     fy = h.make_fy(db, org_id, company_id)
     document = repo.SqlDocumentRepo(db).create(
-        org_id=org_id, company_id=company_id, filename="invoice.pdf")
+        org_id=org_id, company_id=company_id, filename="invoice.pdf",
+        status="extracted", content_sha256=_SHA, byte_size=31,
+        content_type="application/pdf",
+        storage_ref=f"local:org/{org_id}/company/{company_id}/2026/04/x.pdf")
     bridged = extraction_bridge.extraction_to_draft(
         invoice=_invoice(), org_id=org_id, company_id=company_id, fy_id=fy.id,
         source_document_id=document.id, source_item_key=0, **_bridge_repos(db))
@@ -155,7 +172,7 @@ def _count(db, table, company_id):
 
 
 def _snapshot(db):
-    return {table: _rows(db, table) for table in ENGINE_TABLES}
+    return {table: _rows(db, table) for table in TENANT_TABLES}
 
 
 @contextmanager
@@ -180,7 +197,7 @@ def _rejected_by_rls(db):
 
 
 # --- the preconditions that make every other assertion meaningful ------------
-def test_role_is_subject_to_rls_and_every_engine_table_forces_it(db):
+def test_role_is_subject_to_rls_and_every_tenant_table_forces_it(db):
     role = db.execute(text(
         "SELECT rolsuper, rolbypassrls FROM pg_roles "
         "WHERE rolname = current_user")).one()
@@ -193,14 +210,20 @@ def test_role_is_subject_to_rls_and_every_engine_table_forces_it(db):
         "WHERE n.nspname = 'public' AND c.relkind = 'r' "
         "AND c.relrowsecurity AND c.relforcerowsecurity")).scalars())
     # exact set: a new RLS table must be added to this module to be covered
-    assert forced == set(ENGINE_TABLES) | {"documents"}
+    assert forced == set(TENANT_TABLES)
+    # ...and no table that carries tenant columns has been left out of that set
+    tenant_shaped = set(db.execute(text(
+        "SELECT table_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND column_name = 'company_id'")
+    ).scalars())
+    assert tenant_shaped - forced == {"memberships"}    # identity plane
 
 
 # --- table level: reads -------------------------------------------------------
 def test_each_company_reads_only_its_own_rows_in_every_table(db, tenants):
     for own, other in ((tenants.a, tenants.b), (tenants.b, tenants.a)):
         tenants.use(own.company_id)
-        for table in ENGINE_TABLES:
+        for table in TENANT_TABLES:
             rows = _rows(db, table)
             assert rows, f"{table}: no own rows, isolation would be vacuous"
             assert {r["company_id"] for r in rows} == {str(own.company_id)}, table
@@ -214,12 +237,12 @@ def test_no_context_or_wrong_org_reads_nothing(db, set_tenant, tenants):
             (tenants.org_id, None),                # org but no active company
             (other_org, tenants.a.company_id)):    # right company, wrong org
         _switch_to(db, set_tenant, org_id, company_id)
-        for table in ENGINE_TABLES:
+        for table in TENANT_TABLES:
             assert _rows(db, table) == [], (table, org_id, company_id)
 
 
 # --- table level: writes ------------------------------------------------------
-@pytest.mark.parametrize("table", ENGINE_TABLES)
+@pytest.mark.parametrize("table", TENANT_TABLES)
 def test_cannot_insert_a_row_for_another_company(db, tenants, table):
     tenants.use(tenants.a.company_id)
     row = _rows(db, table)[0]
@@ -233,7 +256,7 @@ def test_cannot_insert_a_row_for_another_company(db, tenants, table):
             {"row": json.dumps(row)})
 
 
-@pytest.mark.parametrize("table", ENGINE_TABLES)
+@pytest.mark.parametrize("table", TENANT_TABLES)
 def test_cannot_update_or_delete_another_companys_rows(db, tenants, table):
     a = tenants.a.company_id
     update = text(f"UPDATE {table} SET company_id = company_id "
@@ -258,7 +281,7 @@ def test_cannot_update_or_delete_another_companys_rows(db, tenants, table):
 
 
 @pytest.mark.parametrize(
-    "table", [t for t in ENGINE_TABLES if t != "ledger_entries"])
+    "table", [t for t in TENANT_TABLES if t != "ledger_entries"])
 def test_cannot_move_own_rows_into_another_company(db, tenants, table):
     tenants.use(tenants.b.company_id)
     with _rejected_by_rls(db):
@@ -277,8 +300,12 @@ def test_repository_reads_cannot_reach_another_company(db, tenants):
     parties, vtypes = repo.SqlPartyRepo(db), repo.SqlVoucherTypeRepo(db)
     vrepo, entries = repo.SqlVoucherRepo(db), repo.SqlLedgerEntryRepo(db)
     audit = repo.SqlAuditLogRepo(db)
+    docs = repo.SqlDocumentRepo(db)
 
     for found in (
+            docs.get(a.document_id), docs.get_for_update(a.document_id),
+            docs.find_by_content_for_upload(
+                cid, content_sha256=_SHA, kind="invoice"),
             fys.get(a.fy.id), fys.find_by_label(cid, a.fy.label),
             prds.get(a.period.id), prds.find(a.fy.id, 1),
             groups.get(a.group.id), groups.find_by_name(cid, a.group.name),
@@ -294,6 +321,7 @@ def test_repository_reads_cannot_reach_another_company(db, tenants):
         assert found is None
 
     for listed in (
+            docs.list_for_company(cid),
             fys.list_for_company(cid), prds.list_for_fy(a.fy.id),
             groups.list_for_company(cid), ledgers.list_for_company(cid),
             parties.list_for_company(cid), vtypes.list_for_company(cid),
@@ -352,6 +380,7 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
     fys, prds = repo.SqlFinancialYearRepo(db), repo.SqlFinancialPeriodRepo(db)
     groups = repo.SqlAccountGroupRepo(db)
     audit = repo.SqlAuditLogRepo(db)
+    docs = repo.SqlDocumentRepo(db)
 
     # draft tier
     _expect(db, LookupError, lambda: vouchers.edit_draft(
@@ -403,9 +432,15 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
             lambda: vrepo.set_number(a.draft.id, "HACK"),
             lambda: vrepo.set_reverses_link(a.posted.id, b.posted.id),
             lambda: fys.set_status(a.fy.id, "locked"),
-            lambda: prds.set_status(a.period.id, status="locked")):
+            lambda: prds.set_status(a.period.id, status="locked"),
+            lambda: docs.set_storage_ref(a.document_id, "local:hack"),
+            lambda: docs.update_extraction(
+                a.document_id, extraction_json={}, status="failed")):
         _expect(db, LookupError, call)
     with _savepoint(db):
+        assert docs.transition_status(
+            a.document_id, status="failed",
+            allowed_from=["extracted", "bridged"]) == 0
         assert vrepo.delete(a.draft.id) is False
         assert vrepo.mark_posted(
             a.draft.id, posted_by=None, posted_at=_NOW) == 0
@@ -427,6 +462,9 @@ def test_engine_writes_stamped_with_another_company_are_rejected(db, tenants):
     owner = dict(org_id=tenants.org_id, company_id=a.company_id)
 
     writes = {
+        "document": lambda: repo.SqlDocumentRepo(db).create(
+            filename="forged.pdf", content_sha256=_SHA, byte_size=1,
+            content_type="application/pdf", **owner),
         "seed": lambda: masters_seed.seed_company_masters(
             groups=repo.SqlAccountGroupRepo(db),
             ledgers=repo.SqlLedgerRepo(db),
@@ -572,3 +610,224 @@ def test_every_engine_route_refuses_another_companys_ids(client):
                     json={"company_id": company_a})
     assert r.status_code == 200, r.text
     assert a_state() == before
+
+
+# --- plan 0005 D4.2: the routes it added, and the stored originals -----------
+# Here the caller is a user who belongs to company A only. They hold every
+# permission those routes need *in A*, so the tenant boundary is the only thing
+# between them and company B's ids.
+_WHY = "cross-company probe"
+_B_SUPPLIER = "Bravo Confidential Traders"
+
+# (probe, method, path, body). {b_*} are company B's ids, {a_*} company A's.
+_PROBES = {
+    "read-document": ("GET", "documents/{b_doc}", None),
+    "save-review": ("PUT", "documents/{b_doc}/extraction",
+                    {"invoices": [{"party_name": "Hijacked"}]}),
+    "bridge": ("POST", "documents/{b_doc}/bridge", None),
+    "fy-lock": ("POST", "financial-years/{b_prior}/lock",
+                {"confirm_label": "2026-27", "reason": _WHY}),
+    "regenerate": ("POST", "financial-years/{b_prior}/regenerate-opening",
+                   {"new_fy_id": "{b_new}", "reason": _WHY}),
+    "regenerate-foreign-prior": (
+        "POST", "financial-years/{b_prior}/regenerate-opening",
+        {"new_fy_id": "{a_new}", "reason": _WHY}),
+    "regenerate-foreign-target": (
+        "POST", "financial-years/{a_prior}/regenerate-opening",
+        {"new_fy_id": "{b_new}", "reason": _WHY}),
+}
+# probes naming only B's ids: B's own user must get 200 from the same request
+_OWNER_CAN = ("read-document", "save-review", "bridge", "fy-lock",
+              "regenerate")
+
+
+def _activate(client, company_id):
+    return client.post("/api/v1/session/active-company",
+                       json={"company_id": company_id})
+
+
+def _closed_books(client, supplier):
+    """In the active company: a closed prior year with April re-opened and a late
+    adjustment (so regenerating its opening would change the books), the next
+    year, and an extracted, unbridged document dated in that next year."""
+    prior = _create_fy(client)
+    assert _post(client, _draft(client, prior)).status_code == 200
+    new = _next_fy(client)
+    assert _close(client, prior, new).status_code == 200
+    assert _unlock_april(client, prior).status_code == 200
+    assert _post(client, _draft(client, prior, "100.00")).status_code == 200
+    doc = _document(client, _reading(supplier, day="2027-04-10"))
+    return {"prior": prior, "new": new, "doc": doc}
+
+
+@pytest.fixture()
+def two_books(client, engine):
+    org_id, a_id, b_id = _org_two_companies(client)
+    assert _activate(client, a_id).status_code == 200
+    a = _closed_books(client, "Alpha Traders")
+    assert _activate(client, b_id).status_code == 200
+    b = _closed_books(client, _B_SUPPLIER)
+    r = client.post(f"/api/v1/orgs/{org_id}/invitations", json={
+        "email": "ca@x.com",
+        "grants": [{"company_id": a_id, "role": "ca_professional"}]})
+    assert r.status_code in (200, 201), r.text
+    a_user = _new_client(client)
+    _signin(a_user, "ca-a", "ca@x.com")
+    assert _activate(a_user, a_id).status_code == 200
+    assert _activate(a_user, b_id).status_code in (403, 404)
+
+    def state():
+        """Every tenant row of both companies, plus every stored original."""
+        out = {}
+        for company_id in (a_id, b_id):
+            with make_session_factory(engine)() as s, s.begin():
+                set_rls_context(s, org_id, company_id)
+                for table in TENANT_TABLES:
+                    # filtered by hand, so it stays right with RLS switched off
+                    out[company_id, table] = s.execute(text(
+                        f"SELECT to_jsonb(t) FROM {table} t "
+                        f"WHERE company_id = :c ORDER BY t.id"),
+                        {"c": company_id}).scalars().all()
+        out["blobs"] = {str(p): p.read_bytes()
+                        for p in client.blob_root.rglob("*") if p.is_file()}
+        return out
+
+    ids = {**{f"a_{k}": v for k, v in a.items()},
+           **{f"b_{k}": v for k, v in b.items()}}
+    return SimpleNamespace(org=org_id, a_id=a_id, b_id=b_id, ids=ids,
+                           a_user=a_user, owner=client, state=state)
+
+
+def _send(client, probe, ids):
+    method, path, body = _PROBES[probe]
+    if body is not None:
+        body = {k: v.format(**ids) if isinstance(v, str) else v
+                for k, v in body.items()}
+    return client.request(method, f"/api/v1/{path.format(**ids)}", json=body)
+
+
+@pytest.mark.parametrize("probe", _PROBES)
+def test_a_new_route_refuses_another_companys_ids(two_books, probe):
+    before = two_books.state()
+    r = _send(two_books.a_user, probe, two_books.ids)
+    assert r.status_code == 404, r.text
+    assert _B_SUPPLIER not in r.text
+    assert two_books.state() == before
+
+    if probe in _OWNER_CAN:     # positive control: only the tenant was wrong
+        assert _activate(two_books.owner,
+                         two_books.b_id).status_code == 200
+        r = _send(two_books.owner, probe, two_books.ids)
+        assert r.status_code == 200, r.text
+        if probe != "read-document":
+            assert two_books.state() != before
+
+
+def test_every_id_addressed_document_and_year_route_is_covered(client):
+    """A new route taking a document or financial-year id must be added to the
+    probes above, or to ``test_every_engine_route_refuses_another_companys_ids``."""
+    found = {(method, route.path.removeprefix("/api/v1/"))
+             for route in client.app.routes if isinstance(route, APIRoute)
+             if "{document_id}" in route.path or "{fy_id}" in route.path
+             for method in route.methods}
+
+    def generic(path):
+        return (path.replace("{b_doc}", "{document_id}")
+                .replace("{b_prior}", "{fy_id}")
+                .replace("{a_prior}", "{fy_id}"))
+
+    covered = {(method, generic(path)) for method, path, _ in _PROBES.values()}
+    covered |= {("POST", "financial-years/{fy_id}/close"),
+                ("POST", "financial-years/{fy_id}/periods/{month}/lock"),
+                ("POST", "financial-years/{fy_id}/periods/{month}/unlock")}
+    assert found == covered
+
+
+class _RecordingBlobs:
+    def __init__(self, inner):
+        self.inner, self.reads = inner, []
+
+    def get(self, ref, **tenant):
+        self.reads.append(ref)
+        return self.inner.get(ref, **tenant)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def _document_row(engine, org_id, company_id, document_id):
+    with make_session_factory(engine)() as s, s.begin():
+        set_rls_context(s, org_id, company_id)
+        return repo.SqlDocumentRepo(s).get(uuid.UUID(document_id))
+
+
+def test_no_route_reads_another_companys_original_or_takes_a_ref(
+        two_books, engine):
+    ids, a_user = two_books.ids, two_books.a_user
+    b_ref = _document_row(engine, two_books.org, two_books.b_id,
+                          ids["b_doc"]).storage_ref
+    a_ref = _document_row(engine, two_books.org, two_books.a_id,
+                          ids["a_doc"]).storage_ref
+    spy = _RecordingBlobs(deps.get_blob_storage())
+    a_user.app.dependency_overrides[deps.get_blob_storage] = lambda: spy
+
+    listed = a_user.get("/api/v1/documents")
+    assert [d["id"] for d in listed.json()["documents"]] == [ids["a_doc"]]
+    # a ref smuggled into a review is ignored, not adopted
+    smuggled = a_user.put(
+        f"/api/v1/documents/{ids['a_doc']}/extraction",
+        json={"storage_ref": b_ref, "content_sha256": "0" * 64,
+              "invoices": [{"storage_ref": b_ref}]})
+    assert smuggled.status_code == 200, smuggled.text
+    after = _document_row(engine, two_books.org, two_books.a_id, ids["a_doc"])
+    assert after.storage_ref == a_ref and after.content_sha256 != "0" * 64
+
+    responses = [listed, smuggled,
+                 a_user.get(f"/api/v1/documents/{ids['a_doc']}"),
+                 a_user.post(f"/api/v1/documents/{ids['a_doc']}/bridge")]
+    for probe in ("read-document", "save-review", "bridge"):
+        refused = _send(a_user, probe, ids)
+        assert refused.status_code == 404, refused.text
+        responses.append(refused)
+
+    assert spy.reads == []                      # no route serves originals
+    for r in responses:
+        assert "storage_ref" not in r.text and b_ref not in r.text
+    # and no operation in the API accepts or returns one
+    assert "storage_ref" not in a_user.get("/openapi.json").text
+
+
+def test_a_forged_ref_is_refused_by_the_blob_layer(two_books, engine):
+    """Even if A's row came to hold B's ref, reading A's document must not
+    return B's bytes: the adapter checks the ref against the caller's tenant."""
+    ids = two_books.ids
+    org = uuid.UUID(two_books.org)
+    a, b = uuid.UUID(two_books.a_id), uuid.UUID(two_books.b_id)
+    b_ref = _document_row(engine, org, b, ids["b_doc"]).storage_ref
+    blobs = deps.get_blob_storage()
+    b_key = b_ref.partition(":")[2]
+
+    def read_as_a(ref):
+        with make_session_factory(engine)() as s:
+            with s.begin() as txn:
+                set_rls_context(s, org, a)
+                docs = repo.SqlDocumentRepo(s)
+                docs.set_storage_ref(uuid.UUID(ids["a_doc"]), ref)
+                try:
+                    return document_storage.read_original(
+                        docs, blobs, uuid.UUID(ids["a_doc"]),
+                        org_id=org, company_id=a)
+                finally:
+                    txn.rollback()
+
+    # the owner can read it, so the refusals below are about the caller
+    assert blobs.get(b_ref, org_id=org, company_id=b).startswith(b"%PDF")
+    for forged in (
+            b_ref,
+            f"local:org/{org}/company/{a}/../{b}/"
+            f"{b_key.split(f'company/{b}/')[1]}",
+            f"local:org/{org}/company/{a}/%2e%2e/{b}/x.pdf",
+            f"local:/{blobs._root}/{b_key}",
+            f"file:{b_key}"):
+        with pytest.raises(BlobAccessDenied):
+            read_as_a(forged)

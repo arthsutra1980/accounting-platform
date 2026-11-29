@@ -226,5 +226,9 @@ erDiagram
 | `LEDGER_ENTRIES` columns | Also has `line_no` (`UNIQUE(voucher_id, line_no)`: one posted journal per voucher) and `narration`. |
 | `LEDGER_ENTRIES.period_id` | A foreign key to `financial_periods`; the column is nullable, and posting always sets it. |
 | `cost_centre_id` "FK" and `COST_CENTRES` | A plain nullable column. There is no `cost_centres` table and no foreign key. |
-| `DOCUMENTS.content_sha256`, `byte_size`, `content_type` | Not built ([ADR-0022](../decisions/0022-object-storage.md)). `storage_ref` exists but nothing writes it. |
+| `DOCUMENTS` storage columns | Built (plan 0005, [ADR-0022](../decisions/0022-object-storage.md)): `storage_ref` holds `scheme:key`; all four are `NULL` on older rows. `(company_id, content_sha256)` is indexed, not unique. |
+| `DOCUMENTS.extraction_json` "pre-classify reading" | The **classified** reading, replaced by the reviewed one when saved, with `schema_version` and `classifier_version`. |
+| `VOUCHERS` source key | Also has `source_item_key` (the invoice's position in the reading). The unique key is `(company_id, source, source_document_id, source_item_key, voucher_type_id)`. |
+| `VOUCHERS.reverses_voucher_id` | Also has a partial unique index: one reversal per original. |
+| Row-level security | `documents` is under forced row-level security too, like the 11 engine tables. |
 | Timestamps | Most tables also have `created_at` / `updated_at`. `audit_logs` has `created_at` only. |

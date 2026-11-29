@@ -13,6 +13,23 @@ permission asks it to.
 | Source-document storage | [ADR-0022](decisions/0022-object-storage.md) |
 | Numbering, idempotency, corrections, periods, FY close | [ADR-0025](decisions/0025-engine-semantics.md) |
 | Tenancy and roles | [ADR-0013](decisions/0013-postgres-system-of-record.md), [ADR-0016](decisions/0016-tenancy-rbac.md) |
+| API snapshots | [documents and bridge](api/openapi-documents.json), [financial years](api/openapi-financial-years.json) |
+
+## From a file to the books
+
+Each step is its own call. Nothing is booked until someone posts. All paths are under `/api/v1`.
+
+| Step | Call | Permission | What it changes |
+|---|---|---|---|
+| 1. Upload and extract | `POST /extract` | `documents:write` | A document per file, with its original and reading. The response carries the document id |
+| 2. Review | `PUT /documents/{id}/extraction` | `documents:write` | The saved reading. This is what gets bridged |
+| 3. Bridge | `POST /documents/{id}/bridge` | `vouchers:write`, `documents:read` | A draft voucher per bookable invoice |
+| 4. Check the drafts | `GET /vouchers?status=draft`, `PUT /vouchers/{id}` | `vouchers:read`, `vouchers:write` | Drafts only |
+| 5. Post | `POST /vouchers/{id}/post` | `vouchers:post` | A number and `ledger_entries` |
+| 6. Report | `GET /trial-balance?fy_id=…` | `reports:read` | Nothing |
+
+A financial year covering the invoice date must exist first (`POST /financial-years`). The whole path
+is tested over HTTP in `server/tests/test_api_end_to_end.py`.
 
 ## Lifecycle: stages 6–10
 
@@ -52,23 +69,80 @@ flowchart LR
 | **Reverse** | A new voucher with contra lines on the reversal date, within the same FY. The original stays `posted`; the two are linked. |
 | **Lock / unlock month** | Posting into a locked month is refused, contra entries included. |
 | **Close FY** | Locks all 12 months, carries balance-sheet balances into the new year's `opening_balance` voucher, and moves the profit or loss to Retained Earnings. |
-| **Regenerate opening / lock FY** | Opening balances can be re-derived while the prior FY is `closed`, and are fixed once it is `locked`. Services only; no API route yet. |
+| **Regenerate opening** | Re-derives the carried opening after a prior-year adjustment, while the prior FY is `closed`. |
+| **Lock FY** | Final and irreversible. The year's months can no longer be unlocked, nor its carried opening regenerated. |
 
 Cancel and reverse require a reason. Posting, cancel, reverse, period lock and unlock, FY close, FY
-lock and opening regeneration each write one `audit_logs` row.
+lock and an opening regeneration that changes something each write one `audit_logs` row.
+
+**A voucher is unwound at most once.** Cancel and reverse each build the contra as a draft, then
+claim the original with one guarded `UPDATE` (still `posted`, no reversal yet), and only then post.
+All of it is one transaction. Of two concurrent calls on one voucher, in any mix, one succeeds and
+the other answers `409` and writes nothing. So:
+
+- a reversed voucher cannot be reversed again or cancelled;
+- a cancelled voucher cannot be reversed;
+- a partial unique index on `vouchers.reverses_voucher_id` stops a second reversal of one original.
+
+If the reversal voucher is itself cancelled, the original keeps its reversal link, so the original can
+then be neither reversed nor cancelled. Correct it with a manual voucher.
+
+### Financial-year routes
+
+| Route | Permission | Body |
+|---|---|---|
+| `POST /financial-years/{id}/close` | `periods:manage` | `{new_fy_id}` |
+| `POST /financial-years/{id}/regenerate-opening` | `periods:manage` | `{new_fy_id, reason}` |
+| `POST /financial-years/{id}/lock` | `fy:finalize` | `{confirm_label, reason}` |
+
+- `new_fy_id` must be the year that starts the day after `{id}` ends, for close and regenerate.
+- `reason` needs at least 5 characters after trimming. `confirm_label` must equal the year's label.
+- Regenerate does nothing when the derived lines equal the live opening: no voucher, number or audit
+  row, and the same opening voucher is returned. Otherwise it cancels the old opening and posts a new
+  one, or only cancels it when nothing is left to carry (`opening_voucher: null`). To adjust the prior
+  year first, unlock the month, post, then regenerate.
+- Lock needs a `closed` year.
+- A year that is not in the active company is `404`, in either position. A refused state or a refused
+  posting (a locked month, say) is `409`. A short reason or wrong label is `422`.
+
+## Documents: storage
+
+Originals are audit evidence, so they sit behind the `BlobStorage` port
+([ADR-0022](decisions/0022-object-storage.md)).
+
+- **Checks before anything is read:** at most 50 files per request, 25 MB per file and 100 MB in
+  all (`413`); the type is read from the file's bytes, not its name or `Content-Type` (`415`); an
+  `.xlsx` is also checked for zip bombs and XML entity declarations (`422`).
+- **Keys are built by the server** from the organization, company and document ids, plus an
+  extension taken from the detected type. `documents.storage_ref` holds `scheme:key`;
+  `content_sha256`, `byte_size` and `content_type` describe the bytes. Documents uploaded before
+  this have none of the four.
+- **Fail closed:** bytes are written after the row is flushed and before commit. If storing fails,
+  the request is `503` and nothing is saved; if the transaction later rolls back, the bytes are
+  deleted again (best effort).
+- **Tenancy:** a ref is read only from a row loaded under row-level security, and the adapter also
+  refuses a ref outside the caller's organization and company. **No route serves originals**, and no
+  route accepts or returns a ref.
+
+The local-disk adapter (`STORAGE_BACKEND=local`, files under `STORAGE_DIR`) is for development or a
+single node. Originals are lost if `STORAGE_DIR` is not on a durable volume, and it is not shared
+between instances.
 
 ## Documents: upload and review
 
 `POST /api/v1/extract` (PDF, PNG, JPEG) and `/api/v1/import/gstr2a` (XLSX) check each file by its
-bytes, keep the original behind the `BlobStorage` port and record its SHA-256, size and sniffed type.
-If the original cannot be stored, nothing is saved. Both return one entry per file:
+bytes and keep the original (see [storage](#documents-storage)). Both return one entry per file:
 
 ```json
 {"documents": [{"id": "…", "filename": "…", "status": "extracted", "invoices": [], "duplicate": false}]}
 ```
 
-This replaced a flat invoice array, which is a **breaking change** for clients.
-Snapshot: [openapi-documents.json](api/openapi-documents.json).
+This replaced a flat invoice array, which is a **breaking change** for clients. Snapshot:
+[openapi-documents.json](api/openapi-documents.json).
+
+**GSTR-2A is never booked.** `/import/gstr2a` rows are reconciliation input, matched against the
+purchase register by `/reconcile`; booking them would count those purchases twice. The bridge answers
+`422` for a document of any kind but `invoice`, or one whose reading holds a `gstr2a` row.
 
 **Duplicate uploads.** When a company sends `/extract` a file it already holds (same SHA-256,
 whatever the name), nothing is read or saved. That file's entry is the existing document, with its
@@ -81,11 +155,28 @@ Only identical bytes match: a re-scan of the same paper invoice is a different f
 `PUT /api/v1/documents/{id}/extraction` saves the reviewed reading. Send one entry per stored
 invoice, in order. Only printed fields are taken; tax, journal and warnings are recomputed. An
 invoice's position is its identity (`vouchers.source_item_key`), so invoices cannot be added or
-removed. Saving does not change existing vouchers.
+removed. Saving does not change existing vouchers. An omitted or `null` field keeps its stored
+value; `items`, when sent, replaces all of that invoice's lines.
 
-Status: `uploaded → extracted → reviewed → partially_bridged → bridged`, or `failed`. It never moves
-backwards. `GET /api/v1/documents/{id}` lists the vouchers made from a document. The bridge sets the
-two bridged statuses.
+> **Send `invoice_total` whenever you correct amounts.** The stored `invoice_total` is not always the
+> printed one: when taxable value plus GST differs from the printed total by ₹1 or more, the stored
+> value is the computed total, with only a `TOTAL_MISMATCH` warning. Correcting just the lines then
+> compares them with that computed figure, so the printed total and its Round Off line are lost and
+> the draft is booked at taxable value plus GST.
+
+### Document status
+
+| Status | Meaning | Can move to |
+|---|---|---|
+| `uploaded` | No reading yet. Cannot be reviewed or bridged | `extracted`, `failed` |
+| `extracted` | Read, not yet reviewed. It can be bridged as it is: the API does not require a review | `reviewed`, `partially_bridged`, `bridged` |
+| `reviewed` | A reviewed reading is saved | `reviewed`, `partially_bridged`, `bridged` |
+| `partially_bridged` | Bridged, with at least one invoice not booked | `partially_bridged`, `bridged` |
+| `bridged` | Every invoice had a voucher when it was bridged | `bridged` |
+| `failed` | The file could not be read. Upload it again | none |
+
+It never moves backwards: saving a review of a bridged or partly bridged document keeps its status.
+`GET /api/v1/documents/{id}` returns the status, the reading and the vouchers made from it.
 
 `services/fy_resolver.py` picks the financial year for a date: exactly one open year, otherwise
 `NO_FY`, `FY_CLOSED`, `FY_LOCKED`, `AMBIGUOUS` or `BAD_DATE`.
@@ -142,9 +233,6 @@ can have no voucher at all. Because the status never moves backwards, a `bridged
 `bridged` if a voucher is later cancelled. The bridge locks the document row, as saving a
 review does, so the two cannot interleave on one document.
 
-The local-disk storage adapter is for development or a single node. Originals are lost if
-`STORAGE_DIR` is not on a durable volume, and it is not shared between instances.
-
 ## Invariants and what enforces them
 
 | Invariant | Enforced by |
@@ -155,9 +243,10 @@ The local-disk storage adapter is for development or a single node. Originals ar
 | A voucher posts at most once | Conditional `draft → posted` update, plus `UNIQUE(voucher_id, line_no)` |
 | Numbers are gapless | Counter row locked inside the posting transaction |
 | One draft per source invoice and voucher type | `UNIQUE(company_id, source, source_document_id, source_item_key, voucher_type_id)` |
+| A voucher is cancelled or reversed, once | Guarded `UPDATE` claim, plus a partial unique index on `vouchers.reverses_voucher_id` |
 | A voucher's date is within its financial year | `vouchers.create_draft` / `edit_draft` |
 | Money is exact | `NUMERIC` ↔ `Decimal`, one `ROUND_HALF_UP` helper; the API sends money as strings |
-| Companies are isolated | Forced row-level security on all 11 engine tables, keyed on organization **and** company |
+| Companies are isolated | Forced row-level security on the 11 engine tables and `documents`, keyed on organization **and** company |
 
 **Foreign keys versus row-level security:** Postgres foreign-key checks run with row-level security
 bypassed, so the database alone would let a draft be *stored* against another company's ledger,
@@ -165,18 +254,24 @@ financial-year or voucher-type id if the caller already knew that id. The servic
 tiers: draft capture (`vouchers.create_draft` / `edit_draft`) and posting look every referenced master
 up under row-level security and reject anything that is not the active company's — raising
 `CrossCompanyReference` (surfaced as `404`) on capture and refusing the post otherwise. A cross-company
-reference therefore never reaches a stored draft or the journal.
+reference to one of those masters therefore never reaches a stored draft or the journal.
+
+**Not yet checked:** `POST /api/v1/vouchers` with `source: "extraction"` does not check that
+`source_document_id` is the company's own document. A caller who already knows another company's
+document id can store a draft **in their own company** that names it. The other company's rows are
+not read or changed, it does not see that draft, and its own bridge is unaffected. The bridge route
+does check ownership.
 
 ## Code map
 
 | Layer | Location (`server/app/`) |
 |---|---|
 | Domain (pure, no ORM) | `domain/{money,coa,numbering,periods,trial_balance,bridge}.py` |
-| Services | `services/{masters_seed,extraction_bridge,vouchers,posting,corrections,periods,fy_close,trial_balance,audit}.py` |
+| Services | `services/{masters_seed,extraction_bridge,document_storage,document_review,fy_resolver,vouchers,posting,corrections,periods,fy_close,trial_balance,audit}.py` |
 | Ports | `ports/` |
-| Persistence adapter | `adapters/persistence/{models,repositories}.py` |
+| Adapters | `adapters/persistence/{models,repositories}.py`, `adapters/storage/local_disk.py` |
 | Composition root | `deps.py` |
-| HTTP API ([ADR-0019](decisions/0019-api-versioning.md)) | `api/accounting.py` under `/api/v1` |
+| HTTP API ([ADR-0019](decisions/0019-api-versioning.md)) | `api/{accounting,documents}.py` under `/api/v1` |
 
 **Maker-checker:** `vouchers:write` drafts; `vouchers:post` posts, cancels and reverses;
 `periods:manage` creates years, locks months, closes years and regenerates opening balances;
@@ -190,12 +285,15 @@ NOBYPASSRLS` and own the schema**, or row-level security is silently skipped. Th
 `CREATEDB`, because the migration and concurrency tests create throwaway databases. The suite runs
 migrations down and up, so never point it at a real database.
 
-- `server/tests/test_engine_end_to_end.py` — stages 6–10 in one path
-- `server/tests/test_engine_rls_isolation.py` — two-company isolation for all 11 tables, the engine
-  services and the API routes; it also checks the test role
+- `server/tests/test_engine_end_to_end.py` — stages 6–10 in one path, through the services
+- `server/tests/test_api_end_to_end.py` — upload to reversal over HTTP, with exact ledger figures
+- `server/tests/test_engine_rls_isolation.py` — two-company isolation for all 12 tenant tables, the
+  engine services, the API routes and the blob layer; it also checks the test role. It fails when a
+  new tenant table, or a new route taking a document or financial-year id, is not added to it
 
 ## Not in this module
 
 Full masters, sales and purchase workflows, inventory and item lines, cost centres, bill-wise
-allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, a cloud object-storage adapter,
-and any frontend.
+allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, a cloud
+object-storage adapter and presigned downloads, an `Idempotency-Key` header, manual reference numbers,
+a 16-character invoice-number check, a per-company Round Off setting, and any frontend.
