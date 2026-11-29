@@ -8,6 +8,7 @@ tenant (and the RLS ``WITH CHECK`` is satisfied).
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Collection, List, Optional, Protocol
 import uuid
 
@@ -58,4 +59,32 @@ class DocumentRepo(Protocol):
                           allowed_from: Collection[str]) -> int:
         """``UPDATE ... SET status WHERE id AND status IN allowed_from``.
         Returns the affected row count (0 = left as it was)."""
+        ...
+
+    # --- extraction job (plan 0007) ----------------------------------------
+    def claim_extraction(self, document_id: uuid.UUID, *,
+                         company_id: uuid.UUID) -> Optional[int]:
+        """Atomically move the company's ``queued`` document to ``processing``
+        and count the attempt. Returns the attempt number, or None if there was
+        nothing to claim."""
+        ...
+
+    def settle_extraction(self, document_id: uuid.UUID, *, attempt: int,
+                          status: str,
+                          extraction_json: Optional[dict] = None) -> bool:
+        """End the claim numbered ``attempt``. False (nothing written) if the
+        document is no longer ``processing`` under that claim. A None
+        ``extraction_json`` leaves the stored reading alone."""
+        ...
+
+    def lock_stale_extractions(self, company_id: uuid.UUID, *,
+                               idle_for: timedelta) -> List[Document]:
+        """The company's ``queued`` / ``processing`` documents untouched for
+        ``idle_for``, row-locked; rows another transaction holds are skipped."""
+        ...
+
+    def reset_extraction(self, document_id: uuid.UUID, *, status: str,
+                         extraction_json: Optional[dict] = None) -> None:
+        """Set a row returned by ``lock_stale_extractions``, restarting its
+        idle clock even if the status does not change."""
         ...

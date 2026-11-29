@@ -14,8 +14,12 @@ The SQLite ``ClientRepository`` is retired (B1.8), superseded by ``CompanyRepo``
 """
 from __future__ import annotations
 
+import logging
+import uuid
+from contextlib import contextmanager
+from datetime import timedelta
 from functools import lru_cache
-from typing import Iterator
+from typing import Any, Callable, Iterator, Mapping
 
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,11 +32,11 @@ from .adapters.email.resend_sender import ResendEmailSender
 from .adapters.extraction.http import HttpExtractor
 from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
-from .adapters.persistence.db import make_engine, make_session_factory
+from .adapters.persistence.db import (make_engine, make_session_factory,
+                                      set_rls_context)
 from .adapters.sessions.redis_session_store import RedisSessionStore
 from .adapters.storage.local_disk import LocalDiskBlobStorage
 from .adapters.task_queue.inline import InlineTaskQueue
-from .adapters.task_queue.placeholder import placeholder_extract_document
 from .adapters.task_queue.registry import HandlerRegistry
 from .adapters.task_queue.rq_queue import RqTaskQueue, make_rq_queue
 from .ports.account_group_repo import AccountGroupRepo
@@ -57,9 +61,12 @@ from .ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
 from .ports.voucher_type_repo import VoucherTypeRepo
+from .services import extraction_job
 from .services.document_storage import OnRollback
 from .services.extraction_bridge import Savepoint
 from .settings import Settings
+
+_log = logging.getLogger(__name__)
 
 
 @lru_cache
@@ -101,12 +108,15 @@ def get_db() -> Iterator[Session]:
 
 
 _ROLLBACK_HOOKS = "on_rollback"
+_COMMIT_HOOKS = "on_commit"
 
 
 def transactional_session(factory: sessionmaker[Session]) -> Iterator[Session]:
     """One session, one transaction. If it does not commit — the handler raised,
     or the commit itself failed — the callbacks registered through
-    ``get_on_rollback`` run, undoing side effects outside the database."""
+    ``get_on_rollback`` run, undoing side effects outside the database. Once it
+    has committed, the ``get_on_commit`` callbacks run; one that raises is
+    logged, since the data is already saved."""
     session = factory()
     try:
         with session.begin():
@@ -117,6 +127,17 @@ def transactional_session(factory: sessionmaker[Session]) -> Iterator[Session]:
         raise
     finally:
         session.close()
+    for then in session.info.pop(_COMMIT_HOOKS, []):
+        try:
+            then()
+        except Exception:  # noqa: BLE001 - must not stop the other callbacks
+            _log.exception("an after-commit callback failed")
+
+
+def get_on_commit(db=Depends(get_db)) -> Callable[[Callable[[], None]], None]:
+    """Register work that must only start once the request's data is committed
+    (enqueuing a job that reads it)."""
+    return lambda then: db.info.setdefault(_COMMIT_HOOKS, []).append(then)
 
 
 def get_on_rollback(db=Depends(get_db)) -> OnRollback:
@@ -307,11 +328,32 @@ def get_extractor() -> InvoiceExtractor:
 # Background work (ADR-0023) — the job handlers and the queue that carries jobs
 # to them. The worker (app.worker) dispatches through the same registry.
 # ---------------------------------------------------------------------------
+@contextmanager
+def extraction_unit_of_work(
+        org_id: uuid.UUID,
+        company_id: uuid.UUID) -> Iterator[extraction_job.JobRepos]:
+    """One transaction for a background job, under the tenant's RLS context."""
+    with get_session_factory()() as session, session.begin():
+        set_rls_context(session, org_id, company_id)
+        yield extraction_job.JobRepos(repo.SqlDocumentRepo(session),
+                                      repo.SqlCompanyRepo(session))
+
+
+def get_job_extractor() -> InvoiceExtractor:
+    """The extractor background jobs use."""
+    return get_extractor()
+
+
+def extract_document_job(payload: Mapping[str, Any]) -> None:
+    extraction_job.run_extraction(
+        payload, work=extraction_unit_of_work,
+        extractor=get_job_extractor, blobs=get_blob_storage)
+
+
 @lru_cache
 def get_job_registry() -> HandlerRegistry:
     registry = HandlerRegistry()
-    # Plan 0007 Phase D replaces the placeholder with the real extraction job.
-    registry.register(EXTRACT_DOCUMENT_JOB, placeholder_extract_document)
+    registry.register(EXTRACT_DOCUMENT_JOB, extract_document_job)
     return registry
 
 
@@ -337,3 +379,14 @@ def get_task_queue() -> TaskQueue:
         return RqTaskQueue(make_rq_queue(get_queue_redis()))
     raise NotImplementedError(
         f"QUEUE={s.queue!r} is not available; use 'inline' or 'redis'.")
+
+
+def requeue_stale_extractions(
+        stale_after: timedelta = extraction_job.STALE_AFTER) -> int:
+    """Recover lost extraction jobs across all companies (``app.requeue_stale``).
+    Companies are identity-plane rows, so listing them needs no tenant."""
+    with get_session_factory()() as session, session.begin():
+        companies = repo.SqlCompanyRepo(session).list_all()
+    return extraction_job.requeue_stale_extractions(
+        work=extraction_unit_of_work, companies=companies,
+        queue=get_task_queue(), stale_after=stale_after)

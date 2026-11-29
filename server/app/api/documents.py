@@ -8,8 +8,9 @@ The extraction/accounting logic itself is unchanged (P5) — only orchestration
 gained the tenant context and the document write.
 
 Plan 0005: uploads are checked by content before anything reads them and the
-original bytes are kept (D0, ADR-0022); upload responses carry each file's
-document id, a reviewed reading can be saved back onto it (D1.0), and the bridge
+original bytes are kept (D0, ADR-0022); uploads are only queued here and read by
+the extraction job (plan 0007); upload responses carry each file's document id,
+a reviewed reading can be saved back onto it (D1.0), and the bridge
 route turns that reading into draft vouchers without posting them (D1.2). The
 same invoice file sent to a company again returns the document it already has
 (D1.3).
@@ -19,32 +20,30 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import asdict, dataclass
+from functools import partial
 from typing import Annotated, List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import JSONResponse
 
 from app.deps import (get_account_group_repo, get_blob_storage,
-                      get_document_repo, get_extractor,
-                      get_financial_period_repo, get_financial_year_repo,
-                      get_ledger_repo, get_on_rollback, get_party_repo,
-                      get_savepoint, get_settings, get_voucher_repo,
+                      get_document_repo, get_financial_period_repo,
+                      get_financial_year_repo, get_ledger_repo, get_on_commit,
+                      get_on_rollback, get_party_repo, get_savepoint,
+                      get_settings, get_task_queue, get_voucher_repo,
                       get_voucher_type_repo)
-from app.domain import document_status, gstr2a, upload_types
-from app.domain.classify import classify
+from app.domain import document_status, upload_types
 from app.domain.config import CompanyConfig, use_company
 from app.domain.reconcile import reconcile
 from app.ports import dto
 from app.ports.blob_storage import BlobStorage, BlobStorageError
-from app.ports.invoice_extractor import InvoiceExtractor
 from app.ports.session_store import SessionData
+from app.ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from app.services import (authz, document_review, document_storage,
-                          extraction_bridge)
-from app.services.extraction import (extraction_payload, flag_duplicates,
-                                     flag_stock_conflicts, process_file,
+                          extraction_bridge, extraction_job)
+from app.services.extraction import (flag_duplicates, flag_stock_conflicts,
                                      recompute)
 from app.settings import Settings
-from shared.models import Exception_, Invoice
 
 from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
                       UploadResultOut)
@@ -54,7 +53,6 @@ from .security import (active_company_cfg, get_current_session,
 router = APIRouter(prefix="/api/v1", tags=["documents"])
 _log = logging.getLogger(__name__)
 
-Extractor = Annotated[InvoiceExtractor, Depends(get_extractor)]
 Company = Annotated[CompanyConfig, Depends(active_company_cfg)]
 WriteCtx = Annotated[SessionData, Depends(tenant_context)]
 
@@ -107,31 +105,35 @@ def _read_uploads(files: List[UploadFile], accepted,
     return uploads
 
 
-def _persist(docs, blobs: BlobStorage, on_rollback, session: SessionData,
-             results: List[tuple[_Upload, List[Invoice], str]],
-             kind: str) -> List[dict]:
-    """Save one document (row + original bytes) per file and return its upload
-    response entry. A storage failure fails the whole request: the raised error rolls
-    the transaction back and removes any bytes already stored."""
-    documents = []
-    for upload, invoices, status_ in results:
+def _queue_uploads(docs, blobs: BlobStorage, on_rollback, on_commit,
+                   task_queue: TaskQueue, session: SessionData,
+                   uploads: List[_Upload], kind: str) -> List[dict]:
+    """Save one ``queued`` document (row + original bytes) per file, arrange for
+    its extraction job to be enqueued after the commit, and return its upload
+    response entry. A storage failure fails the whole request: the raised error
+    rolls the transaction back, removes any bytes already stored, and no job is
+    enqueued."""
+    entries = []
+    for upload in uploads:
         try:
             document = document_storage.create_document_with_original(
                 docs, blobs, on_rollback=on_rollback,
                 org_id=session.active_org_id,
                 company_id=session.active_company_id,
                 filename=upload.filename, data=upload.data,
-                file_type=upload.file_type, kind=kind, status=status_,
-                created_by=session.user_id,
-                extraction_json=extraction_payload(invoices))
+                file_type=upload.file_type, kind=kind,
+                status=document_status.QUEUED,
+                created_by=session.user_id, extraction_json=None)
         except BlobStorageError as exc:
             _log.error("could not store an uploaded original", exc_info=True)
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "Could not store the uploaded file; nothing was saved") from exc
-        documents.append(_upload_entry(
-            document, [i.model_dump() for i in invoices]))
-    return documents
+        # The job reads the row, so it must not start before the commit.
+        on_commit(partial(task_queue.enqueue, EXTRACT_DOCUMENT_JOB,
+                          extraction_job.extraction_job_payload(document)))
+        entries.append(_upload_entry(document, []))
+    return entries
 
 
 def _upload_entry(document: dto.Document, invoices: list) -> dict:
@@ -157,108 +159,76 @@ _UPLOAD_ERRORS = {
 
 # ---- extraction ------------------------------------------------------------
 @router.post("/extract", response_model=UploadResultOut,
-             responses=_UPLOAD_ERRORS)
-def extract(extractor: Extractor, company: Company, session: WriteCtx,
+             status_code=status.HTTP_202_ACCEPTED, responses=_UPLOAD_ERRORS)
+def extract(company: Company, session: WriteCtx,
             _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
             docs=Depends(get_document_repo),
             blobs: BlobStorage = Depends(get_blob_storage),
             on_rollback=Depends(get_on_rollback),
+            on_commit=Depends(get_on_commit),
+            task_queue: TaskQueue = Depends(get_task_queue),
             settings: Settings = Depends(get_settings),
             files: List[UploadFile] = File(...)):
-    """Read each uploaded PDF / PNG / JPEG into classified invoices, scoped to
-    the active company, and keep one document (reading + original) per file.
+    """Accept PDF / PNG / JPEG invoices for the active company: keep one
+    document (original) per file and queue it to be read. Nothing is read during
+    the request; poll ``GET /documents`` until each is ``extracted`` or
+    ``failed``.
 
-    A file the company already holds (same bytes) is not read or saved again:
+    A file the company already holds (same bytes) is not saved or queued again:
     its entry is the existing document, with ``duplicate: true``. A document
     whose extraction ``failed`` does not count, so that file can be retried.
 
-    **Response changed (D1.0.2):** was a flat ``Invoice[]``; now
-    ``{documents: [{id, filename, status, invoices, duplicate}]}``."""
+    **Response changed (plan 0007):** was 200 with the read invoices; now 202
+    with ``status: "queued"`` and empty ``invoices`` for each new document."""
     uploads = _read_uploads(files, _INVOICE_TYPES, settings)
     digests = [document_storage.content_digest(u.data) for u in uploads]
     stored = document_storage.find_stored_uploads(
         docs, session.active_company_id, digests, kind="invoice")
-    results: list[tuple[_Upload, List[Invoice], str]] = []
-    # per file, in order: (index into results, or None if stored; is a repeat)
-    slots: list[tuple[int | None, bool]] = []
-    read_at: dict[str, int] = {}                 # read earlier in this request
-    with use_company(company):
-        for u, digest in zip(uploads, digests):
-            if digest in stored or digest in read_at:
-                slots.append((read_at.get(digest), True))
-                continue
-            slots.append((len(results), False))
-            try:
-                invs = process_file(extractor, u.data, u.filename)
-                results.append((u, invs, document_status.EXTRACTED))
-                read_at[digest] = len(results) - 1
-            except Exception as exc:  # noqa: BLE001 - surface as a per-file error
-                inv = Invoice(source_file=u.filename, direction="unknown")
-                inv.exceptions.append(Exception_(
-                    code="EXTRACTION_FAILED", severity="error",
-                    message=f"Could not process file: {exc}"))
-                results.append((u, [inv], document_status.FAILED))
-        all_invoices = [i for _, invs, _ in results for i in invs]
-        flag_duplicates(all_invoices)
-        flag_stock_conflicts(all_invoices)
-    saved = _persist(docs, blobs, on_rollback, session, results,
-                     kind="invoice")
+    new: dict[str, _Upload] = {}                 # first of each unstored file
+    # per file, in order: is it a repeat?
+    repeats: list[bool] = []
+    for u, digest in zip(uploads, digests):
+        repeats.append(digest in stored or digest in new)
+        if digest not in stored:
+            new.setdefault(digest, u)
+    queued = dict(zip(new, _queue_uploads(
+        docs, blobs, on_rollback, on_commit, task_queue, session,
+        list(new.values()), kind="invoice")))
 
     # one entry per file, in upload order
     entries = [
-        {**(_stored_entry(stored[digest]) if at is None else saved[at]),
-         "duplicate": repeat}
-        for digest, (at, repeat) in zip(digests, slots)]
-    return JSONResponse({"documents": entries})
+        {**(_stored_entry(stored[digest]) if digest in stored
+            else queued[digest]), "duplicate": repeat}
+        for digest, repeat in zip(digests, repeats)]
+    return JSONResponse({"documents": entries},
+                        status_code=status.HTTP_202_ACCEPTED)
 
 
 # ---- GSTR-2A import (SOP 11.3) ---------------------------------------------
 @router.post("/import/gstr2a", response_model=UploadResultOut,
-             responses=_UPLOAD_ERRORS)
+             status_code=status.HTTP_202_ACCEPTED, responses=_UPLOAD_ERRORS)
 def import_gstr2a(company: Company, session: WriteCtx,
                   _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
                   docs=Depends(get_document_repo),
                   blobs: BlobStorage = Depends(get_blob_storage),
                   on_rollback=Depends(get_on_rollback),
+                  on_commit=Depends(get_on_commit),
+                  task_queue: TaskQueue = Depends(get_task_queue),
                   settings: Settings = Depends(get_settings),
                   files: List[UploadFile] = File(...)):
-    """Read GSTR-2A Excel downloads into money-only purchase rows. They are
-    reconciliation input (``/reconcile``) and are never bridged into vouchers.
+    """Accept GSTR-2A Excel downloads and queue them to be read into money-only
+    purchase rows. They are reconciliation input (``/reconcile``) and are never
+    bridged into vouchers.
 
-    **Response changed (D1.0.2):** was a flat ``Invoice[]``; now
-    ``{documents: [{id, filename, status, invoices, duplicate}]}``
-    (``duplicate`` is always false here)."""
+    **Response changed (plan 0007):** now 202 with ``status: "queued"`` and
+    empty ``invoices``; poll ``GET /documents`` (``duplicate`` is always false
+    here)."""
     uploads = _read_uploads(files, _GSTR2A_TYPES, settings)
-    results: list[tuple[_Upload, List[Invoice], str]] = []
-
-    def _failed(u: _Upload, code: str, message: str) -> None:
-        inv = Invoice(source_file=u.filename, source="gstr2a",
-                      direction="purchase")
-        inv.exceptions.append(Exception_(
-            code=code, severity="error", message=message))
-        results.append((u, [inv], document_status.FAILED))
-
-    with use_company(company):
-        for u in uploads:
-            try:
-                rows = gstr2a.parse_gstr2a(u.data, u.filename)
-            except Exception as exc:  # noqa: BLE001
-                _failed(u, "GSTR2A_PARSE_FAILED",
-                        f"Could not read GSTR-2A workbook: {exc}")
-                continue
-            if not rows:
-                _failed(u, "GSTR2A_NO_ROWS",
-                        "No B2B rows could be mapped in this workbook. Check "
-                        "that it is an unmodified GSTR-2A download from the "
-                        "GST portal.")
-                continue
-            results.append((u, [classify(r) for r in rows],
-                            document_status.EXTRACTED))
-        all_invoices = [i for _, invs, _ in results for i in invs]
-        flag_duplicates(all_invoices)
-        flag_stock_conflicts(all_invoices)
-    return JSONResponse({"documents": _persist(
-        docs, blobs, on_rollback, session, results, kind="gstr2a")})
+    return JSONResponse(
+        {"documents": _queue_uploads(
+            docs, blobs, on_rollback, on_commit, task_queue, session, uploads,
+            kind="gstr2a")},
+        status_code=status.HTTP_202_ACCEPTED)
 
 
 # ---- GSTR-2A vs books reconciliation (SOP 12) ------------------------------

@@ -1,15 +1,22 @@
 """The document status machine (plan 0005, D1.0.4).
 
-    uploaded → extracted → reviewed → partially_bridged → bridged
-    (uploaded → failed)
+    queued → processing → extracted → reviewed → partially_bridged → bridged
+                        ↘ failed
 
-``TRANSITIONS`` lists every allowed move. Nothing moves backwards: reviewing or
-re-bridging a document that is already (partially) bridged keeps its status.
+``queued`` / ``processing`` belong to the extraction job (plan 0007): an upload
+starts ``queued``, a job claims it as ``processing``, and a failed attempt with
+retries left (or a stale claim) hands it back to ``queued``. ``uploaded`` is the
+column default and the state of older rows.
+
+``TRANSITIONS`` lists every allowed move. Apart from that hand-back nothing
+moves backwards: reviewing or re-bridging a document that is already (partially) bridged keeps its status.
 ``bridged`` / ``partially_bridged`` are set by the bridge (D1.2).
 """
 from __future__ import annotations
 
 UPLOADED = "uploaded"
+QUEUED = "queued"
+PROCESSING = "processing"
 EXTRACTED = "extracted"
 REVIEWED = "reviewed"
 PARTIALLY_BRIDGED = "partially_bridged"
@@ -17,7 +24,9 @@ BRIDGED = "bridged"
 FAILED = "failed"
 
 TRANSITIONS: dict[str, frozenset[str]] = {
-    UPLOADED: frozenset({EXTRACTED, FAILED}),
+    UPLOADED: frozenset({QUEUED, EXTRACTED, FAILED}),
+    QUEUED: frozenset({PROCESSING}),
+    PROCESSING: frozenset({EXTRACTED, FAILED, QUEUED}),
     EXTRACTED: frozenset({REVIEWED, PARTIALLY_BRIDGED, BRIDGED}),
     REVIEWED: frozenset({REVIEWED, PARTIALLY_BRIDGED, BRIDGED}),
     PARTIALLY_BRIDGED: frozenset({PARTIALLY_BRIDGED, BRIDGED}),

@@ -11,6 +11,7 @@ from app.adapters.persistence.db import make_session_factory, set_rls_context
 from app.domain import document_status as ds
 from app.domain.classify import CLASSIFIER_VERSION
 from app.services.extraction import EXTRACTION_SCHEMA_VERSION
+from conftest import after_extraction
 from test_accounting_api import (_balanced_draft_body, _create_fy,
                                  _journal_type, _ledgers_by_code, _new_client,
                                  _signin)
@@ -21,7 +22,7 @@ from test_documents import _org_two_companies, _upload
 def doc(client):
     org_id, a, b = _org_two_companies(client)
     client.post("/api/v1/session/active-company", json={"company_id": a})
-    uploaded = _upload(client).json()["documents"][0]
+    uploaded = after_extraction(client, _upload(client))[0]
     return {"org": org_id, "a": a, "b": b, "id": uploaded["id"],
             "invoice": uploaded["invoices"][0]}
 
@@ -221,10 +222,12 @@ def test_dates_outside_the_fy_are_422_on_every_route(client, doc):
 
 
 def test_status_machine_is_explicit_and_never_goes_backwards():
-    order = [ds.UPLOADED, ds.EXTRACTED, ds.REVIEWED, ds.PARTIALLY_BRIDGED,
-             ds.BRIDGED]
+    order = [ds.UPLOADED, ds.QUEUED, ds.PROCESSING, ds.EXTRACTED, ds.REVIEWED,
+             ds.PARTIALLY_BRIDGED, ds.BRIDGED]
     for current, allowed in ds.TRANSITIONS.items():
         for target in allowed - {ds.FAILED}:
+            if (current, target) == (ds.PROCESSING, ds.QUEUED):
+                continue                        # the retry / reclaim hand-back
             assert order.index(target) >= order.index(current)
     assert ds.TRANSITIONS[ds.BRIDGED] == {ds.BRIDGED}
     assert set(ds.ALL) == set(order) | {ds.FAILED}

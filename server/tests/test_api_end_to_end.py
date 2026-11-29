@@ -5,7 +5,7 @@
     → trial balance → reverse → bridge again (changes nothing)
 
 The reader is conftest's ``_FakeExtractor`` returning raw pre-classify
-readings, so the real ``classify()`` runs inside ``/extract``. It misreads the
+readings, so the real ``classify()`` runs in the (inline) extraction job. It misreads the
 first invoice's supplier and taxable value: a bridge that used the extracted
 reading instead of the reviewed one would still make *balanced* drafts, and only
 the exact figures below would catch it. (``test_engine_end_to_end.py`` is the
@@ -23,7 +23,7 @@ from app.adapters.persistence import repositories as repo
 from app.adapters.persistence.db import make_session_factory, set_rls_context
 from app.domain.validate import gstin_checksum
 from app.services import document_storage
-from conftest import _FakeExtractor
+from conftest import after_extraction, _FakeExtractor
 from shared.models import Invoice, LineItem
 from test_accounting_api import _create_fy, _signin
 from test_bridge_route import CLASH
@@ -138,7 +138,8 @@ def test_upload_review_bridge_post_trial_balance_reverse_over_the_api(
 
     # --- upload + extract: the response names the document -------------------
     upload = {"files": ("scan.pdf", _PDF, "application/pdf")}
-    [entry] = _ok(client.post("/api/v1/extract", files=upload))["documents"]
+    [entry] = after_extraction(client,
+                               client.post("/api/v1/extract", files=upload))
     doc_id = entry["id"]
     assert (entry["status"], entry["duplicate"]) == ("extracted", False)
     assert [i["invoice_number"] for i in entry["invoices"]] == [
@@ -256,7 +257,8 @@ def test_upload_review_bridge_post_trial_balance_reverse_over_the_api(
         ("existing", first_id, "posted", None),
         ("existing", second_id, "posted", None),
         ("error", None, None, "UNRESOLVED_NAME")]
-    [repeat] = _ok(client.post("/api/v1/extract", files=upload))["documents"]
+    [repeat] = _ok(client.post("/api/v1/extract", files=upload),
+                   202)["documents"]
     assert (repeat["id"], repeat["duplicate"], repeat["status"]) == (
         doc_id, True, "partially_bridged")
     assert _books(engine, org_id, company_id) == before

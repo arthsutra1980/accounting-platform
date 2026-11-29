@@ -12,7 +12,7 @@ the real id / timestamps; the request's transaction commits in ``get_db``.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Collection, Dict, List, Optional
 
@@ -115,7 +115,8 @@ def _document(d: m.Document) -> dto.Document:
                         status=d.status, created_by=d.created_by,
                         created_at=d.created_at,
                         content_sha256=d.content_sha256,
-                        byte_size=d.byte_size, content_type=d.content_type)
+                        byte_size=d.byte_size, content_type=d.content_type,
+                        extraction_attempts=d.extraction_attempts)
 
 
 def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:
@@ -269,6 +270,10 @@ class SqlCompanyRepo:
     def get(self, company_id: uuid.UUID) -> Optional[dto.Company]:
         c = self._s.get(m.Company, company_id)
         return _company(c) if c else None
+
+    def list_all(self) -> List[dto.Company]:
+        stmt = select(m.Company).order_by(m.Company.id)
+        return [_company(c) for c in self._s.scalars(stmt)]
 
     def list_for_org(self, org_id: uuid.UUID) -> List[dto.Company]:
         stmt = (select(m.Company).where(m.Company.org_id == org_id)
@@ -541,6 +546,50 @@ class SqlDocumentRepo:
                        m.Document.status.in_(sorted(allowed_from)))
                 .values(status=status))
         return self._s.execute(stmt).rowcount
+
+    def claim_extraction(self, document_id: uuid.UUID, *,
+                         company_id: uuid.UUID) -> Optional[int]:
+        return self._s.execute(
+            update(m.Document)
+            .where(m.Document.id == document_id,
+                   m.Document.company_id == company_id,
+                   m.Document.status == document_status.QUEUED)
+            .values(status=document_status.PROCESSING,
+                    extraction_attempts=m.Document.extraction_attempts + 1)
+            .returning(m.Document.extraction_attempts)).scalar_one_or_none()
+
+    def settle_extraction(self, document_id: uuid.UUID, *, attempt: int,
+                          status: str,
+                          extraction_json: Optional[dict] = None) -> bool:
+        values = {"status": status}
+        if extraction_json is not None:
+            values["extraction_json"] = extraction_json
+        stmt = (update(m.Document)
+                .where(m.Document.id == document_id,
+                       m.Document.status == document_status.PROCESSING,
+                       m.Document.extraction_attempts == attempt)
+                .values(**values))
+        return self._s.execute(stmt).rowcount == 1
+
+    def lock_stale_extractions(self, company_id: uuid.UUID, *,
+                               idle_for: timedelta) -> List[dto.Document]:
+        # updated_at and now() are both the database's clock
+        stmt = (select(m.Document)
+                .where(m.Document.company_id == company_id,
+                       m.Document.status.in_((document_status.QUEUED,
+                                              document_status.PROCESSING)),
+                       m.Document.updated_at <= func.now() - idle_for)
+                .order_by(m.Document.created_at, m.Document.id)
+                .with_for_update(skip_locked=True, key_share=True))
+        return [_document(d) for d in self._s.scalars(stmt)]
+
+    def reset_extraction(self, document_id: uuid.UUID, *, status: str,
+                         extraction_json: Optional[dict] = None) -> None:
+        values = {"status": status, "updated_at": func.now()}
+        if extraction_json is not None:
+            values["extraction_json"] = extraction_json
+        self._s.execute(update(m.Document)
+                        .where(m.Document.id == document_id).values(**values))
 
 
 # ---------------------------------------------------------------------------

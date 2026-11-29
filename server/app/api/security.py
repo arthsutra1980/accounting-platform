@@ -17,11 +17,12 @@ from fastapi import Depends, HTTPException, Request, status
 from app.adapters.persistence.db import set_rls_context
 from app.deps import (get_company_repo, get_db, get_membership_repo,
                       get_session_store, get_settings, get_user_repo)
-from app.domain.config import CompanyConfig, company_config_from_fields
+from app.domain.config import CompanyConfig
 from app.ports.dto import User
 from app.ports.session_store import SessionData
 from app.security import read_session_cookie
 from app.services.authz import permissions_for
+from app.services.extraction_job import company_config
 
 
 def get_current_session(request: Request, settings=Depends(get_settings),
@@ -79,10 +80,7 @@ def active_company_cfg(session: SessionData = Depends(get_current_session),
     c = companies.get(session.active_company_id)
     if c is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Active company not found")
-    return company_config_from_fields(
-        name=c.name, gstin=c.gstin, state_code=c.state_code, pan=c.pan,
-        registration_type=c.registration_type, address=c.address,
-        pincode=c.pincode, stock_enabled=c.stock_enabled)
+    return company_config(c)
 
 
 def require_permission(permission: str):

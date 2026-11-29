@@ -243,8 +243,8 @@ class Document(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("byte_size >= 0", name="byte_size_nonneg"),
         CheckConstraint(
-            "status IN ('uploaded', 'extracted', 'reviewed', "
-            "'partially_bridged', 'bridged', 'failed')",
+            "status IN ('uploaded', 'queued', 'processing', 'extracted', "
+            "'reviewed', 'partially_bridged', 'bridged', 'failed')",
             name="status_valid"),
         # duplicate-upload lookup (D1.3.1). Not unique: failed uploads may
         # repeat, and rows from before D1.3 may already hold the same bytes.
@@ -273,6 +273,9 @@ class Document(TimestampMixin, Base):
     # app.domain.document_status
     status: Mapped[str] = mapped_column(String(32), nullable=False,
                                        server_default=text("'uploaded'"))
+    # Times an extraction job has claimed this document (its retry budget).
+    extraction_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0"))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 

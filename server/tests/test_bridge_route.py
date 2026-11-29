@@ -98,7 +98,7 @@ def _document(client, *invoices):
     client.app.dependency_overrides[deps.get_extractor] = (
         lambda: _extractor(list(invoices)))
     r = _upload(client)
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
     return r.json()["documents"][0]["id"]
 
 

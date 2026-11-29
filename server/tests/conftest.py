@@ -140,12 +140,17 @@ def client(engine, monkeypatch, tmp_path):
     monkeypatch.setenv("SEED_DEFAULT_ORG", "false")
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
     monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "blobs"))
+    # a developer's .env / config.yaml must not send tests to R2 or a real queue
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("QUEUE", "inline")
 
     from app import deps
     deps.get_settings.cache_clear()
     deps.get_engine.cache_clear()
     deps.get_session_factory.cache_clear()
     deps.get_blob_storage.cache_clear()
+    deps.get_task_queue.cache_clear()
+    deps.get_job_registry.cache_clear()
 
     import app.main as main
 
@@ -164,6 +169,11 @@ def client(engine, monkeypatch, tmp_path):
     main.app.dependency_overrides[deps.get_identity_provider] = lambda: idp
     main.app.dependency_overrides[deps.get_email_sender] = lambda: emails
     main.app.dependency_overrides[deps.get_extractor] = lambda: _FakeExtractor()
+    # jobs run outside FastAPI's injection: hand them the same override
+    monkeypatch.setattr(
+        deps, "get_job_extractor",
+        lambda: main.app.dependency_overrides.get(deps.get_extractor,
+                                                  deps.get_extractor)())
 
     with TestClient(main.app, follow_redirects=False) as c:
         c.idp = idp
@@ -180,6 +190,19 @@ def client(engine, monkeypatch, tmp_path):
         conn.execute(text(
             "TRUNCATE documents, memberships, user_invitations, companies, "
             "users, organizations RESTART IDENTITY CASCADE"))
+
+
+def after_extraction(client, response):
+    """The entries of an accepted upload as they stand once the inline queue has
+    run its jobs: each one's status and reading, re-read from the API."""
+    assert response.status_code == 202, response.text
+    entries = []
+    for entry in response.json()["documents"]:
+        detail = client.get(f"/api/v1/documents/{entry['id']}").json()
+        reading = detail["extraction"] or {}
+        entries.append({**entry, "status": detail["status"],
+                        "invoices": reading.get("invoices", [])})
+    return entries
 
 
 @pytest.fixture()

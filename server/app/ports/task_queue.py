@@ -17,6 +17,9 @@ from typing import Any, Callable, Mapping, Protocol, TypedDict
 # Read an uploaded document into invoices (plan 0007).
 EXTRACT_DOCUMENT_JOB = "extract_document"
 
+# A failing job is retried this many times, then dead-lettered.
+MAX_RETRIES = 3
+
 
 class ExtractDocumentPayload(TypedDict):
     """Payload of ``EXTRACT_DOCUMENT_JOB``. Ids are stringified UUIDs."""

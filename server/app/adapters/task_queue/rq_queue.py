@@ -17,12 +17,16 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from app.ports.task_queue import MAX_RETRIES
+
 EXTRACTION_QUEUE_NAME = "extraction"
 # The function RQ calls in the worker, by import path; it dispatches on job name.
 WORKER_ENTRY_POINT = "app.worker.run_job"
-MAX_RETRIES = 3
 RETRY_INTERVALS_SECONDS = [10, 60, 300]
 FAILURE_TTL_SECONDS = 60 * 60 * 24 * 14
+# RQ's default (180 s) would kill a long multi-page read; the OCR call alone may
+# take 900 s. Must stay below the stale-claim timeout (services.extraction_job).
+JOB_TIMEOUT_SECONDS = 60 * 20
 
 
 class RqTaskQueue:
@@ -35,7 +39,7 @@ class RqTaskQueue:
         self._queue.enqueue(
             WORKER_ENTRY_POINT, job_name, dict(payload),
             retry=Retry(max=MAX_RETRIES, interval=list(RETRY_INTERVALS_SECONDS)),
-            failure_ttl=FAILURE_TTL_SECONDS)
+            failure_ttl=FAILURE_TTL_SECONDS, job_timeout=JOB_TIMEOUT_SECONDS)
 
 
 def make_rq_queue(connection):

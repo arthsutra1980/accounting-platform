@@ -10,7 +10,8 @@ from app.adapters.persistence import repositories as repo
 from app.adapters.persistence.db import make_session_factory, set_rls_context
 from app.domain import upload_types
 from app.services import document_storage
-from conftest import _FakeExtractor
+from app.services.extraction_job import MAX_ATTEMPTS
+from conftest import _FakeExtractor, after_extraction
 from test_documents import _org_two_companies
 from test_upload_security import PDF, PNG, _gstr2a_xlsx, _post
 
@@ -45,8 +46,7 @@ def _send(client, *files, path=EXTRACT):
     """``files`` are (name, bytes) pairs; returns the response entries."""
     r = _post(client, path,
               *[(name, data, "application/pdf") for name, data in files])
-    assert r.status_code == 200, r.text
-    return r.json()["documents"]
+    return after_extraction(client, r)
 
 
 def _documents(client):
@@ -107,7 +107,8 @@ def test_different_files_are_different_documents(client):
 
 
 def test_a_failed_upload_can_be_retried(client):
-    *_, reader = _setup(client, failures=1)
+    # failures cover the job's whole retry budget
+    *_, reader = _setup(client, failures=MAX_ATTEMPTS)
     [failed] = _send(client, ("inv.pdf", PDF))
     [retried] = _send(client, ("inv.pdf", PDF))
     [third] = _send(client, ("inv.pdf", PDF))
@@ -117,16 +118,7 @@ def test_a_failed_upload_can_be_retried(client):
     assert retried["id"] != failed["id"]
     # the good one is what later repeats point at, not the failed one
     assert third["id"] == retried["id"] and third["duplicate"] is True
-    assert len(reader.read) == 2
-
-
-def test_a_repeat_within_a_batch_retries_a_failed_read(client):
-    _setup(client, failures=1)
-    entries = _send(client, ("a.pdf", PDF), ("b.pdf", PDF), ("c.pdf", PDF))
-    assert [(e["status"], e["duplicate"]) for e in entries] == [
-        ("failed", False), ("extracted", False), ("extracted", True)]
-    assert entries[2]["id"] == entries[1]["id"] != entries[0]["id"]
-    assert len(_documents(client)) == 2
+    assert len(reader.read) == MAX_ATTEMPTS + 1
 
 
 def test_two_companies_get_independent_documents(client):

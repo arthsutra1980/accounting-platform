@@ -249,3 +249,4 @@ class Document:
     content_sha256: Optional[str] = None
     byte_size: Optional[int] = None
     content_type: Optional[str] = None
+    extraction_attempts: int = 0

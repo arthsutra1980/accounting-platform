@@ -17,6 +17,7 @@ from app.domain import upload_types
 from app.domain.gstr2a import parse_gstr2a
 from app.ports.blob_storage import BlobAccessDenied, BlobStorageError
 from app.services import document_storage
+from conftest import after_extraction
 from test_documents import _org_two_companies
 
 PDF = b"%PDF-1.4 fixed fixture bytes"
@@ -97,7 +98,7 @@ def test_upload_keeps_the_original_and_records_its_facts(client, engine, tenant)
     org_id, a, _b = tenant
     # the client lies about name and content type: neither is believed
     r = _upload(client, PDF, name="../../evil.exe", ctype="text/html")
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
     doc_id = r.json()["documents"][0]["id"]
 
     (row,) = _rows(engine, org_id, a)
@@ -122,7 +123,7 @@ def test_upload_keeps_the_original_and_records_its_facts(client, engine, tenant)
 def test_images_are_stored_under_their_sniffed_type(client, engine, tenant,
                                                     data, ext, content_type):
     org_id, a, _b = tenant
-    assert _upload(client, data, name="scan.pdf").status_code == 200
+    assert _upload(client, data, name="scan.pdf").status_code == 202
     (row,) = _rows(engine, org_id, a)
     assert row.storage_ref.endswith(f".{ext}")
     assert row.content_type == content_type
@@ -132,8 +133,7 @@ def test_gstr2a_upload_is_retained_with_its_id(client, engine, tenant):
     org_id, a, _b = tenant
     data = _gstr2a_xlsx()
     r = _upload(client, data, name="2a.xlsx", path="/api/v1/import/gstr2a")
-    assert r.status_code == 200, r.text
-    (doc,) = r.json()["documents"]
+    (doc,) = after_extraction(client, r)
     assert doc["status"] == "extracted"
     assert doc["invoices"][0]["invoice_number"] == "G-1"
     (row,) = _rows(engine, org_id, a)
@@ -143,7 +143,7 @@ def test_gstr2a_upload_is_retained_with_its_id(client, engine, tenant):
 
 def test_unreadable_gstr2a_workbook_is_a_failed_document(client, tenant):
     r = _upload(client, _xlsx(), name="2a.xlsx", path="/api/v1/import/gstr2a")
-    (doc,) = r.json()["documents"]
+    (doc,) = after_extraction(client, r)
     assert doc["status"] == "failed"
     assert doc["invoices"][0]["exceptions"][0]["code"] == "GSTR2A_NO_ROWS"
 
@@ -152,20 +152,17 @@ def test_response_groups_invoices_by_document_in_upload_order(client, tenant):
     r = _post(client, "/api/v1/extract",
               ("one.pdf", PDF, "application/pdf"),
               ("two.pdf", PDF + b"2", "application/pdf"))
-    docs = r.json()["documents"]
+    docs = after_extraction(client, r)
     assert [d["filename"] for d in docs] == ["one.pdf", "two.pdf"]
     assert docs[0]["id"] != docs[1]["id"]
     assert [d["invoices"][0]["source_file"] for d in docs] == [
         "one.pdf", "two.pdf"]
-    # the batch-wide duplicate flag still sees across files
-    assert any(e["code"] == "DUPLICATE_INVOICE"
-               for e in docs[1]["invoices"][0]["exceptions"])
 
 
 def test_openapi_documents_the_upload_response(client):
     spec = client.get("/openapi.json").json()
     for path in ("/api/v1/extract", "/api/v1/import/gstr2a"):
-        schema = spec["paths"][path]["post"]["responses"]["200"]["content"][
+        schema = spec["paths"][path]["post"]["responses"]["202"]["content"][
             "application/json"]["schema"]
         assert schema["$ref"].endswith("/UploadResultOut")
 
@@ -207,7 +204,7 @@ def test_one_bad_file_refuses_the_whole_batch(client, engine, tenant):
 def test_oversize_file_is_413(client, engine, tenant, limits):
     org_id, a, _b = tenant
     limits(max_upload_file_bytes=len(PDF))
-    assert _upload(client, PDF).status_code == 200      # exactly at the cap
+    assert _upload(client, PDF).status_code == 202      # exactly at the cap
     assert _upload(client, PDF + b"x").status_code == 413
     assert len(_rows(engine, org_id, a)) == 1
 
