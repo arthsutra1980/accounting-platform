@@ -328,9 +328,23 @@ def test_a_corrupt_or_empty_invoice_is_one_items_error(client, engine, env):
 
 
 # --- D1.2.3: unbridgeable invoices ------------------------------------------
-def test_unbridgeable_invoices_are_reported_and_do_not_hold_back_bridged(
-        client, env):
-    """``bridged`` is about the bridgeable invoices only (D1.2.4)."""
+@pytest.mark.parametrize("unbridgeable", [
+    {"direction": "unknown"},
+    {"number": ""},                            # error-severity exception
+])
+def test_one_unbridgeable_invoice_keeps_the_document_partially_bridged(
+        client, env, unbridgeable):
+    doc = _document(client, _reading(), _reading(**unbridgeable))
+    items = _items(client, doc)
+    assert [i["status"] for i in items] == ["created", "error"]
+    assert items[1]["error_code"] == "NOT_BRIDGEABLE"
+    assert _status(client, doc) == "partially_bridged"
+    # bridging again changes nothing while that invoice stays unbooked
+    assert [i["status"] for i in _items(client, doc)] == ["existing", "error"]
+    assert _status(client, doc) == "partially_bridged"
+
+
+def test_unbridgeable_invoices_are_reported_and_can_be_fixed(client, env):
     doc = _document(client, _reading(),
                     _reading(number=""),               # error-severity exception
                     _reading(direction="unknown"))
@@ -339,7 +353,15 @@ def test_unbridgeable_invoices_are_reported_and_do_not_hold_back_bridged(
         None, "NOT_BRIDGEABLE", "NOT_BRIDGEABLE"]
     assert "MISSING_INVOICE_NUMBER" in items[1]["message"]
     assert "direction" in items[2]["message"]
-    assert _status(client, doc) == "bridged"
+    assert _status(client, doc) == "partially_bridged"
+
+    r = client.put(f"/api/v1/documents/{doc}/extraction", json={
+        "invoices": [{}, {"invoice_number": "INV-2"},
+                     {"direction": "purchase"}]})
+    assert r.status_code == 200, r.text
+    assert [i["status"] for i in _items(client, doc)] == [
+        "existing", "created", "created"]
+    assert _status(client, doc) == "bridged"      # every invoice is booked
 
 
 def test_all_unbridgeable_is_422_and_writes_nothing(client, engine, env):

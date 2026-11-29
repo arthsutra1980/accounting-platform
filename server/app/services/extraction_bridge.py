@@ -428,9 +428,9 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
 
     An invoice that already has a voucher, of any type or status, is reported
     ``existing`` and left untouched — so flipping its direction cannot book it a
-    second time. The status becomes ``bridged`` when every bridgeable invoice has
-    a voucher that is not cancelled, else ``partially_bridged``; it never moves
-    backwards.
+    second time. The status becomes ``bridged`` when every invoice in the reading
+    has a voucher that is not cancelled, else ``partially_bridged`` (an
+    unbridgeable invoice counts as not booked); it never moves backwards.
 
     Raises ``LookupError`` (gone), ``DocumentNotBridgeable``,
     ``document_status.InvalidTransition``, ``TooManyInvoices`` or
@@ -490,8 +490,7 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
                               results)
 
     complete = all(
-        r.error_code == NOT_BRIDGEABLE
-        or (r.status != ITEM_ERROR and r.voucher_status != "cancelled")
+        r.status != ITEM_ERROR and r.voucher_status != "cancelled"
         for r in results)
     target = (document_status.BRIDGED if complete
               else document_status.PARTIALLY_BRIDGED)

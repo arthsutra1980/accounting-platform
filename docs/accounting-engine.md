@@ -115,9 +115,10 @@ status, is `existing` and is left untouched.
 | `422` | GSTR-2A, not an invoice document, or `failed`; or no invoice is bridgeable (`detail` is then `{message, items}`, or a message with an empty `items` for an empty reading) |
 
 A refused request writes nothing and leaves the status alone. Otherwise the document becomes
-`bridged` when every **bridgeable** invoice has a voucher that is not cancelled, else
-`partially_bridged`. So a `bridged` document can still hold `NOT_BRIDGEABLE` invoices, and a
-`partially_bridged` one can have no voucher at all. The bridge locks the document row, as saving a
+`bridged` only when **every** invoice in the reading has a voucher that is not cancelled, else
+`partially_bridged`; a `NOT_BRIDGEABLE` invoice counts as not booked. A `partially_bridged` document
+can have no voucher at all. Because the status never moves backwards, a `bridged` document stays
+`bridged` if a voucher is later cancelled. The bridge locks the document row, as saving a
 review does, so the two cannot interleave on one document.
 
 The local-disk storage adapter is for development or a single node. Originals are lost if
