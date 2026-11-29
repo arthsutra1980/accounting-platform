@@ -35,6 +35,7 @@ from typing import List, Optional
 from app.domain import bridge, coa
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
+from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.party_repo import PartyRepo
 from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
@@ -153,7 +154,7 @@ def extraction_to_draft(
         fy_id: uuid.UUID, source_document_id: uuid.UUID,
         voucher_repo: VoucherRepo, voucher_type_repo: VoucherTypeRepo,
         ledger_repo: LedgerRepo, account_group_repo: AccountGroupRepo,
-        party_repo: PartyRepo,
+        party_repo: PartyRepo, financial_year_repo: FinancialYearRepo,
         created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
     """Bridge a classified ``invoice`` into a balanced **draft** voucher
     (``source='extraction'``) for ``company_id`` / ``fy_id``, linked to
@@ -216,6 +217,8 @@ def extraction_to_draft(
         return vouchers.create_draft(
             voucher_repo, org_id=org_id, company_id=company_id, fy_id=fy_id,
             voucher_type_id=vtype.id, date=voucher_date, lines=lines,
+            ledger_repo=ledger_repo, financial_year_repo=financial_year_repo,
+            voucher_type_repo=voucher_type_repo,
             narration=narration, source=SOURCE_EXTRACTION,
             source_document_id=source_document_id, created_by=created_by)
     except DuplicateVoucherSource:

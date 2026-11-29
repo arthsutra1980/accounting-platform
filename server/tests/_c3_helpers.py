@@ -74,6 +74,9 @@ def make_draft(db, org_id, company_id, fy_id, vtype_id, *, date, lines,
     return vouchers.create_draft(
         repo.SqlVoucherRepo(db), org_id=org_id, company_id=company_id,
         fy_id=fy_id, voucher_type_id=vtype_id, date=date, lines=lines,
+        ledger_repo=repo.SqlLedgerRepo(db),
+        financial_year_repo=repo.SqlFinancialYearRepo(db),
+        voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         narration=narration)
 
 

@@ -68,7 +68,8 @@ def _bridge(db, org_id, company_id, fy, inv, doc_id, **extra):
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
         account_group_repo=repo.SqlAccountGroupRepo(db),
-        party_repo=repo.SqlPartyRepo(db), **extra)
+        party_repo=repo.SqlPartyRepo(db),
+        financial_year_repo=repo.SqlFinancialYearRepo(db), **extra)
 
 
 def _intra_purchase(*, party="Acme Supplies", taxable=1000.0, cgst=90.0,

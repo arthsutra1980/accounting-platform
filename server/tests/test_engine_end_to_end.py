@@ -75,7 +75,8 @@ def _bridge(db, org_id, company_id, fy_id, invoice):
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
         account_group_repo=repo.SqlAccountGroupRepo(db),
-        party_repo=repo.SqlPartyRepo(db))
+        party_repo=repo.SqlPartyRepo(db),
+        financial_year_repo=repo.SqlFinancialYearRepo(db))
 
 
 def _trial_balance(db, fy_id, as_of=None):
@@ -144,7 +145,8 @@ def test_stage_6_to_10_bridge_review_post_trial_balance_reverse(db, set_tenant):
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
         account_group_repo=repo.SqlAccountGroupRepo(db),
-        party_repo=repo.SqlPartyRepo(db))
+        party_repo=repo.SqlPartyRepo(db),
+        financial_year_repo=repo.SqlFinancialYearRepo(db))
     assert replay.id == purchase.id and replay.status == "posted"
 
     # --- stage 10: the trial balance balances --------------------------------

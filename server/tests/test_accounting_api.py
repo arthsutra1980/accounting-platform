@@ -193,3 +193,38 @@ def test_cross_company_isolation_and_auth(client):
     # no session → 401
     anon = TestClient(client.app, follow_redirects=False)
     assert anon.get("/api/v1/vouchers").status_code == 401
+
+
+def test_create_draft_rejects_another_companys_references(client):
+    """A draft POSTed with another company's financial-year, voucher-type or
+    ledger id is refused at save time (404). Postgres FK checks bypass RLS, so
+    this gap used to be caught only at POST; it is now closed at the draft tier
+    (``vouchers.CrossCompanyReference``)."""
+    org_id, company_a = _org_company(client)
+    fy_a = _create_fy(client)
+    led_a = _ledgers_by_code(client)
+    jrnl_a = _journal_type(client)
+    body_a = _balanced_draft_body(fy_a, jrnl_a, led_a)
+
+    # second company under the same org; active company becomes B
+    client.post(f"/api/v1/orgs/{org_id}/companies",
+                json={"name": "Co B", "gstin": GSTIN_B})
+    fy_b = _create_fy(client)
+    led_b = _ledgers_by_code(client)
+    jrnl_b = _journal_type(client)
+
+    # whole body is A's → every reference is foreign
+    assert client.post("/api/v1/vouchers", json=body_a).status_code == 404
+
+    # B's own header, but one line names A's ledger → still refused
+    mixed = _balanced_draft_body(fy_b, jrnl_b, led_b)
+    mixed["lines"][0]["ledger_id"] = led_a[coa.CODE_SUNDRY_DEBTORS]
+    assert client.post("/api/v1/vouchers", json=mixed).status_code == 404
+
+    # B's own references still create a draft
+    ok = client.post("/api/v1/vouchers",
+                     json=_balanced_draft_body(fy_b, jrnl_b, led_b))
+    assert ok.status_code == 201, ok.text
+
+    # exactly the one valid draft exists for B
+    assert len(client.get("/api/v1/vouchers").json()["vouchers"]) == 1

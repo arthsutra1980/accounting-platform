@@ -105,7 +105,10 @@ def list_voucher_types(session: WriteCtx,
 @router.post("/vouchers", status_code=201)
 def create_voucher(body: VoucherDraftIn, session: WriteCtx,
                    _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
-                   voucher_repo=Depends(get_voucher_repo)):
+                   voucher_repo=Depends(get_voucher_repo),
+                   ledger_repo=Depends(get_ledger_repo),
+                   financial_year_repo=Depends(get_financial_year_repo),
+                   voucher_type_repo=Depends(get_voucher_type_repo)):
     """Create a draft voucher (no ledger impact until POST)."""
     try:
         v = vouchers.create_draft(
@@ -113,9 +116,13 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
             company_id=session.active_company_id, fy_id=body.fy_id,
             voucher_type_id=body.voucher_type_id,
             date=_parse_date(body.date, "date"), lines=_lines(body.lines),
+            ledger_repo=ledger_repo, financial_year_repo=financial_year_repo,
+            voucher_type_repo=voucher_type_repo,
             narration=body.narration, source=body.source,
             source_document_id=body.source_document_id,
             created_by=session.user_id)
+    except vouchers.CrossCompanyReference as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except vouchers.VoucherValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except DuplicateVoucherSource as exc:
@@ -147,16 +154,19 @@ def get_voucher(voucher_id: uuid.UUID, session: WriteCtx,
 def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
                  session: WriteCtx,
                  _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
-                 voucher_repo=Depends(get_voucher_repo)):
+                 voucher_repo=Depends(get_voucher_repo),
+                 ledger_repo=Depends(get_ledger_repo)):
     """Edit a draft's header and/or replace its lines (drafts only)."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     try:
         v = vouchers.edit_draft(
-            voucher_repo, voucher_id,
+            voucher_repo, voucher_id, ledger_repo=ledger_repo,
             date=_parse_date(body.date, "date") if body.date else None,
             narration=body.narration,
             lines=_lines(body.lines) if body.lines is not None else None)
+    except vouchers.CrossCompanyReference as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except vouchers.VoucherValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except vouchers.VoucherNotDraft as exc:

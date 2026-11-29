@@ -24,7 +24,10 @@ from typing import List, Optional
 
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
+from app.ports.financial_year_repo import FinancialYearRepo
+from app.ports.ledger_repo import LedgerRepo
 from app.ports.voucher_repo import DraftLineInput, VoucherRepo
+from app.ports.voucher_type_repo import VoucherTypeRepo
 
 
 class VoucherValidationError(ValueError):
@@ -34,6 +37,20 @@ class VoucherValidationError(ValueError):
 class VoucherNotDraft(ValueError):
     """An edit/delete was attempted on a voucher that is no longer a ``draft``
     (posted vouchers are immutable — corrections go through cancel/reverse, C3)."""
+
+
+class CrossCompanyReference(VoucherValidationError):
+    """A draft references a master — financial year, voucher type or a line's
+    ledger — that does not belong to this company.
+
+    Postgres FOREIGN KEY checks bypass row-level security, so a foreign master id
+    could otherwise be *stored* on a draft even though the caller cannot read that
+    row (the posting path already refuses to post it — see ``posting._validate``).
+    We close the gap at the draft tier too: every referenced master is looked up
+    under RLS and must resolve to a row of this company, so a cross-tenant id is
+    rejected at save time. Subclasses ``VoucherValidationError`` so existing
+    callers still catch it; the API maps it to 404 (the reference is not visible
+    to this tenant), matching the id-addressed routes."""
 
 
 def _prepare_lines(lines: List[DraftLineInput]) -> List[DraftLineInput]:
@@ -64,16 +81,55 @@ def _prepare_lines(lines: List[DraftLineInput]) -> List[DraftLineInput]:
     return prepared
 
 
+def _require_same_company(kind: str, obj_id: uuid.UUID, obj,
+                          company_id: uuid.UUID) -> None:
+    """Refuse a master reference whose row is absent (RLS-hidden or truly
+    missing) or owned by another company. ``obj`` is the looked-up DTO or None."""
+    if obj is None or obj.company_id != company_id:
+        raise CrossCompanyReference(
+            f"{kind} {obj_id} is not a valid {kind} of this company")
+
+
+def _validate_line_ledgers(lines: List[DraftLineInput], company_id: uuid.UUID,
+                           ledger_repo: LedgerRepo) -> None:
+    """Every line's ledger must be a ledger of ``company_id`` (ADR-0020 draft
+    tier). Mirrors the posting-path ``InvalidLedgerReference`` check so a draft
+    can never be *stored* against a cross-tenant ledger."""
+    for i, ln in enumerate(lines, start=1):
+        _require_same_company("ledger", ln.ledger_id,
+                              ledger_repo.get(ln.ledger_id), company_id)
+
+
 def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  fy_id: uuid.UUID, voucher_type_id: uuid.UUID, date: date_t,
-                 lines: List[DraftLineInput], narration: Optional[str] = None,
+                 lines: List[DraftLineInput],
+                 ledger_repo: Optional[LedgerRepo] = None,
+                 financial_year_repo: Optional[FinancialYearRepo] = None,
+                 voucher_type_repo: Optional[VoucherTypeRepo] = None,
+                 narration: Optional[str] = None,
                  source: str = "manual",
                  source_document_id: Optional[uuid.UUID] = None,
                  created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
     """Create a ``draft`` voucher (number NULL, no ledger impact) with validated,
-    quantized lines. Raises ``VoucherValidationError`` for bad lines; propagates
-    ``DuplicateVoucherSource`` on the extraction idempotency-key clash."""
+    quantized lines. Raises ``VoucherValidationError`` for bad lines,
+    ``CrossCompanyReference`` if a supplied master reference does not belong to
+    ``company_id``; propagates ``DuplicateVoucherSource`` on the extraction
+    idempotency-key clash.
+
+    Each master repo is optional and the cross-company check for it runs only
+    when it is given — the same convention this codebase uses for ``audit_repo``.
+    Every production entry point (the ``/api/v1`` surface, the extraction bridge,
+    corrections and FY-close) passes all three, so the FK-bypasses-RLS gap (see
+    ``CrossCompanyReference``) is closed wherever an untrusted id could enter."""
     prepared = _prepare_lines(lines)
+    if financial_year_repo is not None:
+        _require_same_company("financial year", fy_id,
+                              financial_year_repo.get(fy_id), company_id)
+    if voucher_type_repo is not None:
+        _require_same_company("voucher type", voucher_type_id,
+                              voucher_type_repo.get(voucher_type_id), company_id)
+    if ledger_repo is not None:
+        _validate_line_ledgers(prepared, company_id, ledger_repo)
     return repo.create_draft(
         org_id=org_id, company_id=company_id, fy_id=fy_id,
         voucher_type_id=voucher_type_id, date=date, lines=prepared,
@@ -82,10 +138,14 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
 
 
 def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,
+               ledger_repo: Optional[LedgerRepo] = None,
                date: Optional[date_t] = None, narration: Optional[str] = None,
                lines: Optional[List[DraftLineInput]] = None) -> dto.Voucher:
     """Edit a draft's header and/or replace its lines. Refuses a non-draft
-    (``VoucherNotDraft``); unknown id raises ``LookupError``."""
+    (``VoucherNotDraft``); unknown id raises ``LookupError``. When ``lines`` are
+    replaced and ``ledger_repo`` is given, each new line's ledger is checked
+    against the draft's own company, so an edit cannot swap in a cross-tenant
+    ledger (``CrossCompanyReference``)."""
     v = repo.get(voucher_id)
     if v is None:
         raise LookupError(f"voucher {voucher_id} not found")
@@ -96,7 +156,10 @@ def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,
     if date is not None or narration is not None:
         repo.update_header(voucher_id, date=date, narration=narration)
     if lines is not None:
-        repo.replace_lines(voucher_id, _prepare_lines(lines))
+        prepared = _prepare_lines(lines)
+        if ledger_repo is not None:
+            _validate_line_ledgers(prepared, v.company_id, ledger_repo)
+        repo.replace_lines(voucher_id, prepared)
     updated = repo.get(voucher_id)
     assert updated is not None  # just mutated it in this transaction
     return updated

@@ -127,6 +127,9 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         company_id=original.company_id, fy_id=original.fy_id,
         voucher_type_id=original.voucher_type_id, date=original.date,
         lines=_contra_lines(original),
+        ledger_repo=ports.ledger_repo,
+        financial_year_repo=ports.financial_year_repo,
+        voucher_type_repo=ports.voucher_type_repo,
         narration=narration or f"Cancellation of voucher {original.number}",
         created_by=posted_by)
     # Same-dated contra → its post enforces "original's period must be open".
@@ -183,6 +186,9 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         company_id=original.company_id, fy_id=original.fy_id,
         voucher_type_id=original.voucher_type_id, date=reversal_date,
         lines=_contra_lines(original),
+        ledger_repo=ports.ledger_repo,
+        financial_year_repo=ports.financial_year_repo,
+        voucher_type_repo=ports.voucher_type_repo,
         narration=narration or f"Reversal of voucher {original.number}",
         created_by=posted_by)
     # No audit_repo: the reverse action records the single audit row below.

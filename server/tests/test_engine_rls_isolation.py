@@ -81,7 +81,8 @@ def _bridge_repos(db):
         voucher_type_repo=repo.SqlVoucherTypeRepo(db),
         ledger_repo=repo.SqlLedgerRepo(db),
         account_group_repo=repo.SqlAccountGroupRepo(db),
-        party_repo=repo.SqlPartyRepo(db))
+        party_repo=repo.SqlPartyRepo(db),
+        financial_year_repo=repo.SqlFinancialYearRepo(db))
 
 
 def _tb_repos(db):
@@ -351,7 +352,8 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
 
     # draft tier
     _expect(db, LookupError, lambda: vouchers.edit_draft(
-        vrepo, a.draft.id, narration="x", lines=b.lines))
+        vrepo, a.draft.id, ledger_repo=repo.SqlLedgerRepo(db),
+        narration="x", lines=b.lines))
     _expect(db, LookupError, lambda: vouchers.delete_draft(vrepo, a.draft.id))
     _expect(db, LookupError, lambda: vouchers.draft_balance(vrepo, a.draft.id))
     # post / cancel / reverse
@@ -437,10 +439,12 @@ def test_engine_writes_stamped_with_another_company_are_rejected(db, tenants):
             **owner),
         "period": lambda: repo.SqlFinancialPeriodRepo(db).ensure(
             fy_id=a.fy.id, month=1, **owner),
-        "draft": lambda: vouchers.create_draft(
-            repo.SqlVoucherRepo(db), fy_id=a.fy.id,
-            voucher_type_id=a.journal_type.id, date=_DATE, lines=a.lines,
-            **owner),
+        # Straight at the repo INSERT: the service now refuses a foreign ref
+        # before the write (see test_draft_referencing_another_companys_master_is_refused),
+        # so this entry asserts the vouchers-table RLS backstop itself.
+        "draft": lambda: repo.SqlVoucherRepo(db).create_draft(
+            fy_id=a.fy.id, voucher_type_id=a.journal_type.id,
+            date=_DATE, lines=a.lines, **owner),
         "number": lambda: repo.SqlNumberingRepo(db).next_number(
             voucher_type_id=a.journal_type.id, fy_id=a.fy.id, prefix="J",
             width=4, **owner),
@@ -464,11 +468,13 @@ def test_engine_writes_stamped_with_another_company_are_rejected(db, tenants):
 
 @pytest.mark.parametrize("foreign", ["ledger", "financial_year",
                                      "voucher_type"])
-def test_draft_referencing_another_companys_master_cannot_post(
+def test_draft_referencing_another_companys_master_is_refused(
         db, tenants, foreign):
     """Postgres FK checks bypass RLS, so a draft of B's that names one of A's
-    master ids can be *stored* (as B's row). The engine's own lookups run under
-    RLS and refuse to post it, so nothing reaches either journal."""
+    master ids could once be *stored* as B's row — only the posting path refused
+    it. The draft tier now runs the same RLS-scoped lookup and rejects the
+    reference at save time, so nothing is written for either company
+    (``CrossCompanyReference``)."""
     a, b = tenants.a, tenants.b
     tenants.use(a.company_id)
     before = _snapshot(db)
@@ -478,18 +484,14 @@ def test_draft_referencing_another_companys_master_cannot_post(
     if foreign == "ledger":
         lines[0] = DraftLineInput(ledger_id=a.control.id,
                                   debit=Decimal("100.00"))
-    draft = h.make_draft(
-        db, tenants.org_id, b.company_id,
-        a.fy.id if foreign == "financial_year" else b.fy.id,
-        a.journal_type.id if foreign == "voucher_type" else b.journal_type.id,
-        date=_DATE, lines=lines)
-    journal_before = _rows(db, "ledger_entries")
-
     with _savepoint(db):
-        with pytest.raises(posting.PostingError):
-            h.post(db, draft.id)
-    assert repo.SqlVoucherRepo(db).get(draft.id).status == "draft"
-    assert _rows(db, "ledger_entries") == journal_before
+        with pytest.raises(vouchers.CrossCompanyReference):
+            h.make_draft(
+                db, tenants.org_id, b.company_id,
+                a.fy.id if foreign == "financial_year" else b.fy.id,
+                a.journal_type.id if foreign == "voucher_type"
+                else b.journal_type.id,
+                date=_DATE, lines=lines)
 
     tenants.use(a.company_id)
     assert _snapshot(db) == before
