@@ -374,13 +374,14 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
         fy_repo=fys, period_repo=prds, fy_id=a.fy.id, month=1,
         audit_repo=audit))
     for prior, new in ((a.fy.id, b.fy.id), (b.fy.id, a.fy.id)):
-        _expect(db, fy_close.CloseError,
+        _expect(db, fy_close.FinancialYearNotFound,
                 lambda: fy_close.close_financial_year(
                     ports=ports, group_repo=groups, prior_fy_id=prior,
                     new_fy_id=new, audit_repo=audit))
-    _expect(db, fy_close.CloseError, lambda: fy_close.lock_financial_year(
-        ports=ports, fy_id=a.fy.id, audit_repo=audit))
-    _expect(db, fy_close.CloseError,
+    _expect(db, fy_close.FinancialYearNotFound,
+            lambda: fy_close.lock_financial_year(
+                ports=ports, fy_id=a.fy.id, audit_repo=audit))
+    _expect(db, fy_close.FinancialYearNotFound,
             lambda: fy_close.regenerate_opening_balance(
                 ports=ports, group_repo=groups, prior_fy_id=a.fy.id,
                 new_fy_id=b.fy.id, audit_repo=audit))
@@ -539,6 +540,7 @@ def test_every_engine_route_refuses_another_companys_ids(client):
 
     # every id-addressed route
     reason = {"reason": "x"}
+    reason_long = {"reason": "cross-company probe"}
     for method, path, payload, expected in (
             ("GET", f"vouchers/{posted}", None, 404),
             ("PUT", f"vouchers/{draft}", {"narration": "x"}, 404),
@@ -551,9 +553,15 @@ def test_every_engine_route_refuses_another_companys_ids(client):
             ("POST", f"financial-years/{fy_a}/periods/1/lock", reason, 404),
             ("POST", f"financial-years/{fy_a}/periods/1/unlock", reason, 409),
             ("POST", f"financial-years/{fy_a}/close",
-             {"new_fy_id": fy_b}, 409),
+             {"new_fy_id": fy_b}, 404),
             ("POST", f"financial-years/{fy_b}/close",
-             {"new_fy_id": fy_a}, 409)):
+             {"new_fy_id": fy_a}, 404),
+            ("POST", f"financial-years/{fy_a}/lock",
+             {"confirm_label": "2026-27", **reason_long}, 404),
+            ("POST", f"financial-years/{fy_a}/regenerate-opening",
+             {"new_fy_id": fy_b, **reason_long}, 404),
+            ("POST", f"financial-years/{fy_b}/regenerate-opening",
+             {"new_fy_id": fy_a, **reason_long}, 404)):
         got = client.request(method, f"/api/v1/{path}", json=payload)
         assert got.status_code == expected, (method, path, got.text)
 

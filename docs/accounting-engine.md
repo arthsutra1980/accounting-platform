@@ -158,8 +158,9 @@ reference therefore never reaches a stored draft or the journal.
 | HTTP API ([ADR-0019](decisions/0019-api-versioning.md)) | `api/accounting.py` under `/api/v1` |
 
 **Maker-checker:** `vouchers:write` drafts; `vouchers:post` posts, cancels and reverses;
-`periods:manage` creates years, locks months and closes years; `vouchers:read` and `reports:read`
-cover reads. Role mapping is in `services/authz.py`.
+`periods:manage` creates years, locks months, closes years and regenerates opening balances;
+`fy:finalize` (admins and the CA role only) performs the irreversible final year lock;
+`vouchers:read` and `reports:read` cover reads. Role mapping is in `services/authz.py`.
 
 ## Testing
 
