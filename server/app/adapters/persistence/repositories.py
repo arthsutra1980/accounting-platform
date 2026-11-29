@@ -983,13 +983,20 @@ class SqlVoucherRepo:
         v.reverses_voucher_id = reverses_voucher_id
         self._s.flush()
 
-    def set_reversal_link(self, voucher_id: uuid.UUID,
-                          reversal_voucher_id: uuid.UUID) -> None:
-        v = self._s.get(m.Voucher, voucher_id)
-        if v is None:
-            raise LookupError(f"voucher {voucher_id} not found")
-        v.reversal_voucher_id = reversal_voucher_id
+    def claim_reversal(self, voucher_id: uuid.UUID, *,
+                       reversal_voucher_id: uuid.UUID) -> bool:
+        # Guarded claim of the original's one reversal slot (ADR-0025 #5). The
+        # row lock makes a concurrent claimant wait, then re-check the WHERE
+        # against the committed row, so it matches nothing.
+        claimed = self._s.execute(
+            update(m.Voucher)
+            .where(m.Voucher.id == voucher_id, m.Voucher.status == "posted",
+                   m.Voucher.reversal_voucher_id.is_(None))
+            .values(reversal_voucher_id=reversal_voucher_id)
+            .returning(m.Voucher.id)
+            .execution_options(synchronize_session="fetch")).first()
         self._s.flush()
+        return claimed is not None
 
 
 # ---------------------------------------------------------------------------

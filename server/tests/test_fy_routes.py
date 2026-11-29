@@ -317,6 +317,11 @@ def test_close_refusals_are_409(client, engine):
     r = _close(client, env["prior"], env["new"])
     assert r.status_code == 409, r.text
     assert _books(engine, env) == before
+    # closing a year into itself is refused too
+    r = _close(client, env["prior"], env["prior"])
+    assert r.status_code == 409, r.text
+    assert "immediately follow" in r.json()["detail"]
+    assert _books(engine, env) == before
 
     assert client.post(f"/api/v1/financial-years/{env['new']}/periods/1/unlock",
                        json={}).status_code == 200

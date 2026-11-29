@@ -402,7 +402,6 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
             lambda: vrepo.update_header(a.draft.id, narration="x"),
             lambda: vrepo.set_number(a.draft.id, "HACK"),
             lambda: vrepo.set_reverses_link(a.posted.id, b.posted.id),
-            lambda: vrepo.set_reversal_link(a.posted.id, b.posted.id),
             lambda: fys.set_status(a.fy.id, "locked"),
             lambda: prds.set_status(a.period.id, status="locked")):
         _expect(db, LookupError, call)
@@ -412,6 +411,8 @@ def test_engine_services_cannot_act_on_another_company(db, tenants):
             a.draft.id, posted_by=None, posted_at=_NOW) == 0
         assert vrepo.mark_cancelled(
             a.posted.id, cancelled_by_voucher_id=b.posted.id) == 0
+        assert vrepo.claim_reversal(
+            a.posted.id, reversal_voucher_id=b.posted.id) is False
 
     tenants.use(a.company_id)
     assert _snapshot(db) == before

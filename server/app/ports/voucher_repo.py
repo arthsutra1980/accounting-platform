@@ -127,8 +127,12 @@ class VoucherRepo(Protocol):
         (ADR-0025 #5, C3.4)."""
         ...
 
-    def set_reversal_link(self, voucher_id: uuid.UUID,
-                          reversal_voucher_id: uuid.UUID) -> None:
-        """On the original (which stays ``posted``): point at its reversal
-        voucher (ADR-0025 #5, C3.4)."""
+    def claim_reversal(self, voucher_id: uuid.UUID, *,
+                       reversal_voucher_id: uuid.UUID) -> bool:
+        """Atomically claim the original's one reversal slot (D3.0):
+        ``UPDATE vouchers SET reversal_voucher_id=? WHERE id=? AND
+        status='posted' AND reversal_voucher_id IS NULL``. The original stays
+        ``posted`` (ADR-0025 #5). Returns **True** if this call claimed it,
+        **False** if it is already reversed or not ``posted``. The row lock it
+        takes serialises concurrent reversals of one voucher."""
         ...

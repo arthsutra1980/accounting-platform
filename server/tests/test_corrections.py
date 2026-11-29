@@ -15,6 +15,7 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 import _c3_helpers as h
 from app.adapters.persistence import repositories as repo
@@ -150,3 +151,23 @@ def test_cancel_into_locked_month_refused(db, set_tenant):
                                    voucher_id=original.id, reason="x")
     # original untouched — still posted
     assert repo.SqlVoucherRepo(db).get(original.id).status == "posted"
+
+
+# --- D3.0: the database itself refuses a second reversal ----------------------
+def test_second_reversal_of_one_voucher_is_rejected_by_the_database(
+        db, set_tenant):
+    org_id, a, _b = h.two_companies(db)
+    set_tenant(org_id, a)
+    fy, jrnl, led = _setup(db, org_id, a)
+    ids = [h.post(db, h.make_draft(
+        db, org_id, a, fy.id, jrnl.id, date=_APR,
+        lines=h.balanced_lines(led, *_LED)).id).id for _ in range(2)]
+    original_id, other_id = ids
+    corrections.reverse_voucher(ports=h.posting_ports(db),
+                                voucher_id=original_id, reversal_date=_APR,
+                                reason="x")
+
+    # a writer that skips the claim still cannot point a second voucher at it
+    with pytest.raises(IntegrityError, match="uq_vouchers_reverses_voucher_id"):
+        with db.begin_nested():
+            repo.SqlVoucherRepo(db).set_reverses_link(other_id, original_id)

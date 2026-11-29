@@ -166,3 +166,26 @@ def test_opening_regenerates_while_unlocked_then_fixed(db, set_tenant):
         periods.unlock_period(fy_repo=repo.SqlFinancialYearRepo(db),
                               period_repo=repo.SqlFinancialPeriodRepo(db),
                               fy_id=fy.id, month=1)
+
+
+# --- the new FY must be the one that follows the year being closed ------------
+@pytest.mark.parametrize("target", ["same_year", "gap_year"])
+def test_close_only_into_the_following_year(db, set_tenant, target):
+    org_id, a, _b = h.two_companies(db)
+    set_tenant(org_id, a)
+    fy = _setup_prior_fy_with_activity(db, org_id, a)[0]
+    gap = h.make_fy(db, org_id, a, start=dt.date(2028, 4, 1),
+                    end=dt.date(2029, 3, 31), label="2028-29")
+    new_fy_id = fy.id if target == "same_year" else gap.id
+    vouchers_before = len(repo.SqlVoucherRepo(db).list_for_company(a))
+
+    with pytest.raises(fy_close.CloseError, match="immediately follow"):
+        fy_close.close_financial_year(
+            ports=h.posting_ports(db), group_repo=repo.SqlAccountGroupRepo(db),
+            prior_fy_id=fy.id, new_fy_id=new_fy_id)
+
+    # nothing posted, nothing locked
+    assert repo.SqlFinancialYearRepo(db).get(fy.id).status == "open"
+    assert len(repo.SqlVoucherRepo(db).list_for_company(a)) == vouchers_before
+    assert all(p.status == "open"
+               for p in repo.SqlFinancialPeriodRepo(db).list_for_fy(fy.id))

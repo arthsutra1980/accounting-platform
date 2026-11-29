@@ -72,6 +72,16 @@ def _load_fy_pair(fy_repo: FinancialYearRepo, prior_fy_id: uuid.UUID,
     return prior_fy, new_fy
 
 
+def _require_following_year(prior_fy: dto.FinancialYear,
+                            new_fy: dto.FinancialYear) -> None:
+    """``new_fy`` must start the day after ``prior_fy`` ends — which also rules
+    out their being the same year."""
+    if new_fy.start_date != prior_fy.end_date + timedelta(days=1):
+        raise CloseError(
+            f"financial year {new_fy.label} does not immediately follow "
+            f"{prior_fy.label}; opening balances carry into the next year only")
+
+
 def _nature_resolver(ledger_repo, group_repo: AccountGroupRepo):
     """A cached ledger_id → account-group nature lookup."""
     group_nature: Dict[uuid.UUID, str] = {}
@@ -206,14 +216,16 @@ def close_financial_year(*, ports: corrections.PostingPorts,
     ``periods.create_financial_year``). Returns the opening voucher (or None for
     an empty prior FY).
 
-    Raises ``FinancialYearNotFound`` for an unknown / other-company FY and
-    ``CloseError`` if the prior FY is not ``open``."""
+    Raises ``FinancialYearNotFound`` for an unknown / other-company FY, and
+    ``CloseError`` if the prior FY is not ``open`` or ``new_fy`` does not start
+    the day after it ends."""
     fy_repo = ports.financial_year_repo
     prior_fy, new_fy = _load_fy_pair(fy_repo, prior_fy_id, new_fy_id)
     if prior_fy.status != _p.FY_OPEN:
         raise CloseError(
             f"financial year {prior_fy.label} is {prior_fy.status!r}, not open; "
             f"it has already been closed")
+    _require_following_year(prior_fy, new_fy)
 
     # Generate the opening voucher FIRST (reads the prior FY's closing balances),
     # then lock the prior FY — locking the prior periods does not touch the new
@@ -276,10 +288,7 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
         raise CloseError(
             f"financial year {prior_fy.label} is {prior_fy.status!r}; opening "
             f"balances exist only after close")
-    if new_fy.start_date != prior_fy.end_date + timedelta(days=1):
-        raise CloseError(
-            f"financial year {new_fy.label} does not immediately follow "
-            f"{prior_fy.label}; opening balances carry into the next year only")
+    _require_following_year(prior_fy, new_fy)
 
     opening_vtype_id = _opening_voucher_type_id(ports, new_fy.company_id)
     lines = _opening_lines(prior_fy, ports, group_repo)

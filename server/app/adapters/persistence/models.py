@@ -529,6 +529,10 @@ class Voucher(TimestampMixin, Base):
             name="source_item_key_matches_source"),
         CheckConstraint("source_item_key >= 0",
                         name="source_item_key_nonneg"),
+        # At most one reversal voucher per original (ADR-0025 #5).
+        Index("uq_vouchers_reverses_voucher_id", "reverses_voucher_id",
+              unique=True,
+              postgresql_where=text("reverses_voucher_id IS NOT NULL")),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

@@ -173,7 +173,7 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
     ``reversal_date`` must fall within the original's financial year (the
     reversal shares the original's ``fy_id``); the post resolves/locks that FY's
     period. Raises ``CorrectionError`` (not posted / no reason / already
-    reversed) / ``posting.PeriodLocked``."""
+    reversed, including by a concurrent call) / ``posting.PeriodLocked``."""
     reason = _require_reason(reason)
     original = _load_posted(ports.voucher_repo, voucher_id)
     if original.reversal_voucher_id is not None:
@@ -191,13 +191,18 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         voucher_type_repo=ports.voucher_type_repo,
         narration=narration or f"Reversal of voucher {original.number}",
         created_by=posted_by)
+    # Claim the original's reversal slot BEFORE posting: the check above is only
+    # a fast refusal, this guarded UPDATE is what stops a concurrent double
+    # reversal. The original stays 'posted' (it was a valid transaction).
+    if not ports.voucher_repo.claim_reversal(
+            original.id, reversal_voucher_id=reversal.id):
+        raise CorrectionError(
+            f"voucher {voucher_id} is already reversed or no longer posted; "
+            f"reversal aborted")
+    ports.voucher_repo.set_reverses_link(reversal.id, original.id)
     # No audit_repo: the reverse action records the single audit row below.
     posting.post_voucher(voucher_id=reversal.id, posted_by=posted_by,
                          posted_at=posted_at, **ports.as_kwargs())
-
-    # Cross-link; the original stays 'posted' (it was a valid transaction).
-    ports.voucher_repo.set_reverses_link(reversal.id, original.id)
-    ports.voucher_repo.set_reversal_link(original.id, reversal.id)
     refreshed = ports.voucher_repo.get(reversal.id)
     assert refreshed is not None
     if audit_repo is not None:
