@@ -1,6 +1,6 @@
 # ADR-0022: Object storage: `BlobStorage` port, Cloudflare R2 now, swappable
 
-- **Status:** Accepted — not yet implemented
+- **Status:** Accepted — partly implemented (port + local disk)
 - **Phase:** phase-1
 - **Date:** 2026-11-28
 - **Supersedes:** —
@@ -61,10 +61,13 @@ re-extraction.
   very large direct uploads → add presigned PUT (additive). · Compliance requiring in-region storage →
   per-tenant bucket/region selection in the adapter.
 
-## Implementation notes (at transcription)
-- **Not implemented yet.** It is planned separately from the Module 6 engine. There is no `BlobStorage`
-  port or adapter, `documents.storage_ref` is still unwritten, and the `content_sha256`, `byte_size` and
-  `content_type` columns do not exist. The [ERD](../diagrams/erd-module6.md) shows them as design.
+## Implementation notes
+- **Built (plan 0005, D0):** the `BlobStorage` port, `LocalDiskBlobStorage` (development /
+  single-node), the key scheme, the three `documents` columns, and byte retention on upload.
+- **Deferred:** `R2BlobStorage` and `presigned_get_url` (not on the port yet). No route serves
+  originals.
+- `get`, `exists` and `delete` also take the caller's organization and company, and the adapter
+  refuses a ref outside that tenant's prefix.
 
 See the [accounting engine overview](../accounting-engine.md).
 

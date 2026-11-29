@@ -28,6 +28,8 @@ services:
       # Redis sessions (ADR-0015). Reaches the `redis` service.
       REDIS_URL: redis://redis:6379/0
       OCR_MODE: in_process
+      # Original uploads (ADR-0022, local-disk adapter), kept on a volume.
+      STORAGE_DIR: /var/lib/ledgerflow/blobs
       CORS_ORIGINS: http://localhost:3000
       APP_BASE_URL: http://localhost:3000
       # Google OAuth + email are config-only (P2). Set these to go live; dev
@@ -48,9 +50,9 @@ services:
       redis:
         condition: service_healthy
     volumes:
+      - ledgerflow-blobs:/var/lib/ledgerflow/blobs
       # Local Google ADC (after `gcloud auth application-default login`):
       # - ~/.config/gcloud:/root/.config/gcloud:ro
-      []
 
   postgres:
     image: postgres:16
@@ -83,3 +85,4 @@ services:
 volumes:
   ledgerflow-pgdata:
   ledgerflow-redis:
+  ledgerflow-blobs:

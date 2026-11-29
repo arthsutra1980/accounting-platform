@@ -1,0 +1,1284 @@
+{
+  "components": {
+    "schemas": {
+      "Assumption": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "value",
+          "reason"
+        ],
+        "title": "Assumption",
+        "type": "object"
+      },
+      "Body_extract_api_v1_extract_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "format": "binary",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "Body_extract_api_v1_extract_post",
+        "type": "object"
+      },
+      "Body_import_gstr2a_api_v1_import_gstr2a_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "format": "binary",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "Body_import_gstr2a_api_v1_import_gstr2a_post",
+        "type": "object"
+      },
+      "Exception_": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "title": "Exception_",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "Invoice": {
+        "properties": {
+          "accounting_classification": {
+            "default": "",
+            "title": "Accounting Classification",
+            "type": "string"
+          },
+          "assumptions": {
+            "items": {
+              "$ref": "#/components/schemas/Assumption"
+            },
+            "title": "Assumptions",
+            "type": "array"
+          },
+          "direction": {
+            "default": "unknown",
+            "enum": [
+              "purchase",
+              "sale",
+              "unknown"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "dominant_gst_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dominant Gst Rate"
+          },
+          "entry_mode": {
+            "default": "item",
+            "enum": [
+              "item",
+              "accounting"
+            ],
+            "title": "Entry Mode",
+            "type": "string"
+          },
+          "exceptions": {
+            "items": {
+              "$ref": "#/components/schemas/Exception_"
+            },
+            "title": "Exceptions",
+            "type": "array"
+          },
+          "invoice_date": {
+            "default": "",
+            "title": "Invoice Date",
+            "type": "string"
+          },
+          "invoice_date_display": {
+            "default": "",
+            "title": "Invoice Date Display",
+            "type": "string"
+          },
+          "invoice_number": {
+            "default": "",
+            "title": "Invoice Number",
+            "type": "string"
+          },
+          "invoice_total": {
+            "default": 0.0,
+            "title": "Invoice Total",
+            "type": "number"
+          },
+          "itc_eligible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Itc Eligible"
+          },
+          "itc_remarks": {
+            "default": "",
+            "title": "Itc Remarks",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LineItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "journal": {
+            "items": {
+              "$ref": "#/components/schemas/JournalLine"
+            },
+            "title": "Journal",
+            "type": "array"
+          },
+          "nature_of_transaction": {
+            "default": "unknown",
+            "enum": [
+              "intra-state",
+              "inter-state",
+              "unknown"
+            ],
+            "title": "Nature Of Transaction",
+            "type": "string"
+          },
+          "ocr_engine": {
+            "default": "",
+            "title": "Ocr Engine",
+            "type": "string"
+          },
+          "party_address": {
+            "default": "",
+            "title": "Party Address",
+            "type": "string"
+          },
+          "party_gstin": {
+            "default": "",
+            "title": "Party Gstin",
+            "type": "string"
+          },
+          "party_name": {
+            "default": "",
+            "title": "Party Name",
+            "type": "string"
+          },
+          "party_pincode": {
+            "default": "",
+            "title": "Party Pincode",
+            "type": "string"
+          },
+          "party_registration_type": {
+            "default": "Regular",
+            "title": "Party Registration Type",
+            "type": "string"
+          },
+          "party_state": {
+            "default": "",
+            "title": "Party State",
+            "type": "string"
+          },
+          "party_state_code": {
+            "default": "",
+            "title": "Party State Code",
+            "type": "string"
+          },
+          "place_of_supply": {
+            "default": "",
+            "title": "Place Of Supply",
+            "type": "string"
+          },
+          "place_of_supply_code": {
+            "default": "",
+            "title": "Place Of Supply Code",
+            "type": "string"
+          },
+          "printed_tax": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaxBreakup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raw_text": {
+            "default": "",
+            "title": "Raw Text",
+            "type": "string"
+          },
+          "source": {
+            "default": "invoice",
+            "enum": [
+              "invoice",
+              "gstr2a"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_file": {
+            "default": "",
+            "title": "Source File",
+            "type": "string"
+          },
+          "tax": {
+            "$ref": "#/components/schemas/TaxBreakup"
+          },
+          "taxable_total": {
+            "default": 0.0,
+            "title": "Taxable Total",
+            "type": "number"
+          }
+        },
+        "title": "Invoice",
+        "type": "object"
+      },
+      "JournalLine": {
+        "properties": {
+          "credit": {
+            "default": 0.0,
+            "title": "Credit",
+            "type": "number"
+          },
+          "debit": {
+            "default": 0.0,
+            "title": "Debit",
+            "type": "number"
+          },
+          "ledger": {
+            "title": "Ledger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ledger"
+        ],
+        "title": "JournalLine",
+        "type": "object"
+      },
+      "LineItem": {
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "disc_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disc Pct"
+          },
+          "gst_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gst Rate"
+          },
+          "hsn_sac": {
+            "default": "",
+            "title": "Hsn Sac",
+            "type": "string"
+          },
+          "ledger": {
+            "default": "",
+            "title": "Ledger",
+            "type": "string"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "taxable_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxable Value"
+          },
+          "unit": {
+            "default": "",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "title": "LineItem",
+        "type": "object"
+      },
+      "ReviewedExtractionIn": {
+        "description": "One entry per stored invoice, in the stored order.",
+        "properties": {
+          "invoices": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewedInvoiceIn"
+            },
+            "title": "Invoices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "invoices"
+        ],
+        "title": "ReviewedExtractionIn",
+        "type": "object"
+      },
+      "ReviewedInvoiceIn": {
+        "description": "The editable (printed) facts of one invoice. An omitted or null field is\nleft as stored. Other ``Invoice`` fields sent by a client (journal, tax,\nexceptions, \u2026) are ignored: the server recomputes them.",
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "purchase",
+                  "sale",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "invoice_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Date"
+          },
+          "invoice_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Number"
+          },
+          "invoice_total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Total"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReviewedLineItemIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items"
+          },
+          "party_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Address"
+          },
+          "party_gstin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Gstin"
+          },
+          "party_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Name"
+          },
+          "party_pincode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Pincode"
+          },
+          "party_registration_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Registration Type"
+          },
+          "party_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party State"
+          },
+          "party_state_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party State Code"
+          },
+          "place_of_supply": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Of Supply"
+          },
+          "place_of_supply_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Of Supply Code"
+          },
+          "taxable_total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxable Total"
+          }
+        },
+        "title": "ReviewedInvoiceIn",
+        "type": "object"
+      },
+      "ReviewedLineItemIn": {
+        "description": "One line as printed. The nominal ``ledger`` is derived, so not accepted.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "disc_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disc Pct"
+          },
+          "gst_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gst Rate"
+          },
+          "hsn_sac": {
+            "default": "",
+            "title": "Hsn Sac",
+            "type": "string"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "taxable_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxable Value"
+          },
+          "unit": {
+            "default": "",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "title": "ReviewedLineItemIn",
+        "type": "object"
+      },
+      "TaxBreakup": {
+        "properties": {
+          "cess": {
+            "default": 0.0,
+            "title": "Cess",
+            "type": "number"
+          },
+          "cgst": {
+            "default": 0.0,
+            "title": "Cgst",
+            "type": "number"
+          },
+          "igst": {
+            "default": 0.0,
+            "title": "Igst",
+            "type": "number"
+          },
+          "round_off": {
+            "default": 0.0,
+            "title": "Round Off",
+            "type": "number"
+          },
+          "sgst": {
+            "default": 0.0,
+            "title": "Sgst",
+            "type": "number"
+          }
+        },
+        "title": "TaxBreakup",
+        "type": "object"
+      },
+      "UploadResultOut": {
+        "description": "Response of ``/extract`` and ``/import/gstr2a``, in upload order.",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/UploadedDocumentOut"
+            },
+            "title": "Documents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents"
+        ],
+        "title": "UploadResultOut",
+        "type": "object"
+      },
+      "UploadedDocumentOut": {
+        "description": "One uploaded file and the invoices read from it.",
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "invoices": {
+            "items": {
+              "$ref": "#/components/schemas/Invoice"
+            },
+            "title": "Invoices",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "filename",
+          "status",
+          "invoices"
+        ],
+        "title": "UploadedDocumentOut",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VoucherDraftIn": {
+        "description": "Create a draft voucher (no ledger impact until POST).",
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "fy_id": {
+            "format": "uuid",
+            "title": "Fy Id",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/VoucherLineIn"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "narration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Narration"
+          },
+          "source": {
+            "default": "manual",
+            "enum": [
+              "manual",
+              "extraction"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_document_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Document Id"
+          },
+          "source_item_key": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Item Key"
+          },
+          "voucher_type_id": {
+            "format": "uuid",
+            "title": "Voucher Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fy_id",
+          "voucher_type_id",
+          "date",
+          "lines"
+        ],
+        "title": "VoucherDraftIn",
+        "type": "object"
+      },
+      "VoucherLineIn": {
+        "description": "One draft Dr/Cr line. Exactly one of debit/credit must be non-zero (the\nservice + DB CHECK enforce it); amounts are decimal strings.",
+        "properties": {
+          "bill_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bill Ref"
+          },
+          "bill_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bill Type"
+          },
+          "cost_centre_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Centre Id"
+          },
+          "credit": {
+            "default": "0",
+            "title": "Credit",
+            "type": "string"
+          },
+          "debit": {
+            "default": "0",
+            "title": "Debit",
+            "type": "string"
+          },
+          "ledger_id": {
+            "format": "uuid",
+            "title": "Ledger Id",
+            "type": "string"
+          },
+          "narration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Narration"
+          }
+        },
+        "required": [
+          "ledger_id"
+        ],
+        "title": "VoucherLineIn",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "LedgerFlow v2 \u2014 server",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/documents": {
+      "get": {
+        "description": "Documents for the active company. RLS scopes the query, so a user in\ncompany A can never see company B's documents.",
+        "operationId": "list_documents_api_v1_documents_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Documents",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/documents/{document_id}": {
+      "get": {
+        "description": "One document: its reading, status and the vouchers made from it.",
+        "operationId": "get_document_api_v1_documents__document_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/documents/{document_id}/extraction": {
+      "put": {
+        "description": "Save the human-reviewed reading. Send one entry per stored invoice, in\nthe stored order; only printed fields are taken, and tax, journal and\nwarnings are recomputed on the server. Existing vouchers are not changed.",
+        "operationId": "save_reviewed_extraction_api_v1_documents__document_id__extraction_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewedExtractionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such document in the active company"
+          },
+          "409": {
+            "description": "The document's status does not allow review"
+          },
+          "422": {
+            "description": "Wrong invoice count, or not an invoice document"
+          }
+        },
+        "summary": "Save Reviewed Extraction",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/extract": {
+      "post": {
+        "description": "Read each uploaded PDF / PNG / JPEG into classified invoices, scoped to\nthe active company, and keep one document (reading + original) per file.\n\n**Response changed (D1.0.2):** was a flat ``Invoice[]``; now\n``{documents: [{id, filename, status, invoices}]}``.",
+        "operationId": "extract_api_v1_extract_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_extract_api_v1_extract_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "413": {
+            "description": "Too many files, or a file / request over the size cap"
+          },
+          "415": {
+            "description": "A file's content is not an accepted type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "The original could not be stored; nothing was saved"
+          }
+        },
+        "summary": "Extract",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/import/gstr2a": {
+      "post": {
+        "description": "Read GSTR-2A Excel downloads into money-only purchase rows. They are\nreconciliation input (``/reconcile``) and are never bridged into vouchers.\n\n**Response changed (D1.0.2):** was a flat ``Invoice[]``; now\n``{documents: [{id, filename, status, invoices}]}``.",
+        "operationId": "import_gstr2a_api_v1_import_gstr2a_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_gstr2a_api_v1_import_gstr2a_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "413": {
+            "description": "Too many files, or a file / request over the size cap"
+          },
+          "415": {
+            "description": "A file's content is not an accepted type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "The original could not be stored; nothing was saved"
+          }
+        },
+        "summary": "Import Gstr2A",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/vouchers": {
+      "get": {
+        "description": "Vouchers for the active company (RLS-scoped), optionally by status.",
+        "operationId": "list_vouchers_api_v1_vouchers_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Vouchers",
+        "tags": [
+          "accounting"
+        ]
+      },
+      "post": {
+        "description": "Create a draft voucher (no ledger impact until POST).",
+        "operationId": "create_voucher_api_v1_vouchers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoucherDraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Voucher",
+        "tags": [
+          "accounting"
+        ]
+      }
+    }
+  }
+}

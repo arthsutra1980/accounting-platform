@@ -10,7 +10,7 @@ permission asks it to.
 | Schema | [Module 6 ERD](diagrams/erd-module6.md) |
 | Ledger model | [ADR-0020](decisions/0020-ledger-model.md) |
 | Money and rounding | [ADR-0021](decisions/0021-decimal-rounding.md) |
-| Source-document storage (not built yet) | [ADR-0022](decisions/0022-object-storage.md) |
+| Source-document storage | [ADR-0022](decisions/0022-object-storage.md) |
 | Numbering, idempotency, corrections, periods, FY close | [ADR-0025](decisions/0025-engine-semantics.md) |
 | Tenancy and roles | [ADR-0013](decisions/0013-postgres-system-of-record.md), [ADR-0016](decisions/0016-tenancy-rbac.md) |
 
@@ -57,6 +57,34 @@ flowchart LR
 Cancel and reverse require a reason. Posting, cancel, reverse, period lock and unlock, FY close, FY
 lock and opening regeneration each write one `audit_logs` row.
 
+## Documents: upload and review
+
+`POST /api/v1/extract` (PDF, PNG, JPEG) and `/api/v1/import/gstr2a` (XLSX) check each file by its
+bytes, keep the original behind the `BlobStorage` port and record its SHA-256, size and sniffed type.
+If the original cannot be stored, nothing is saved. Both return one entry per file:
+
+```json
+{"documents": [{"id": "…", "filename": "…", "status": "extracted", "invoices": []}]}
+```
+
+This replaced a flat invoice array, which is a **breaking change** for clients.
+Snapshot: [openapi-documents.json](api/openapi-documents.json).
+
+`PUT /api/v1/documents/{id}/extraction` saves the reviewed reading. Send one entry per stored
+invoice, in order. Only printed fields are taken; tax, journal and warnings are recomputed. An
+invoice's position is its identity (`vouchers.source_item_key`), so invoices cannot be added or
+removed. Saving does not change existing vouchers.
+
+Status: `uploaded → extracted → reviewed → partially_bridged → bridged`, or `failed`. It never moves
+backwards. `GET /api/v1/documents/{id}` lists the vouchers made from a document. **There is no bridge
+route yet**, so nothing sets the two bridged statuses.
+
+`services/fy_resolver.py` picks the financial year for a date: exactly one open year, otherwise
+`NO_FY`, `FY_CLOSED`, `FY_LOCKED`, `AMBIGUOUS` or `BAD_DATE`. No route uses it yet.
+
+The local-disk storage adapter is for development or a single node. Originals are lost if
+`STORAGE_DIR` is not on a durable volume, and it is not shared between instances.
+
 ## Invariants and what enforces them
 
 | Invariant | Enforced by |
@@ -66,7 +94,8 @@ lock and opening regeneration each write one `audit_logs` row.
 | Posted rows never change | Database trigger on `ledger_entries` rejects `UPDATE` and `DELETE` |
 | A voucher posts at most once | Conditional `draft → posted` update, plus `UNIQUE(voucher_id, line_no)` |
 | Numbers are gapless | Counter row locked inside the posting transaction |
-| One draft per source document and voucher type | `UNIQUE(company_id, source, source_document_id, voucher_type_id)` |
+| One draft per source invoice and voucher type | `UNIQUE(company_id, source, source_document_id, source_item_key, voucher_type_id)` |
+| A voucher's date is within its financial year | `vouchers.create_draft` / `edit_draft` |
 | Money is exact | `NUMERIC` ↔ `Decimal`, one `ROUND_HALF_UP` helper; the API sends money as strings |
 | Companies are isolated | Forced row-level security on all 11 engine tables, keyed on organization **and** company |
 
@@ -107,5 +136,5 @@ migrations down and up, so never point it at a real database.
 ## Not in this module
 
 Full masters, sales and purchase workflows, inventory and item lines, cost centres, bill-wise
-allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, object storage,
+allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, a cloud object-storage adapter,
 and any frontend.
