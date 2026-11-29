@@ -42,6 +42,7 @@ _SECRET_KEYS = frozenset({
     "database_url", "redis_url", "session_secret", "google_client_secret",
     "resend_api_key", "r2_account_id", "r2_access_key_id",
     "r2_secret_access_key", "r2_bucket", "r2_endpoint", "ocr_service_secret",
+    "queue_redis_url",
 })
 
 # Local default DB location (legacy SQLite). Retained only for the one-time
@@ -157,6 +158,14 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
     r2_bucket: str = ""
     r2_endpoint: str = ""       # blank = derived from r2_account_id
+
+    # --- background work (ADR-0023) ----------------------------------------
+    # "inline" (default) runs each job inside the API process. "redis" queues it
+    # with RQ for `python -m app.worker`, on a dedicated persistent TCP Redis —
+    # not `redis_url`.
+    queue: str = "inline"
+    # Secret: .env / env vars only. Required when queue=redis.
+    queue_redis_url: str = ""
 
     # --- upload limits (/extract, /import/gstr2a) --------------------------
     max_upload_file_bytes: int = 25 * 1024 * 1024

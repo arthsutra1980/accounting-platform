@@ -31,6 +31,10 @@ from .adapters.persistence import repositories as repo
 from .adapters.persistence.db import make_engine, make_session_factory
 from .adapters.sessions.redis_session_store import RedisSessionStore
 from .adapters.storage.local_disk import LocalDiskBlobStorage
+from .adapters.task_queue.inline import InlineTaskQueue
+from .adapters.task_queue.placeholder import placeholder_extract_document
+from .adapters.task_queue.registry import HandlerRegistry
+from .adapters.task_queue.rq_queue import RqTaskQueue, make_rq_queue
 from .ports.account_group_repo import AccountGroupRepo
 from .ports.audit_log_repo import AuditLogRepo
 from .ports.blob_storage import BlobStorage
@@ -49,6 +53,7 @@ from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
 from .ports.session_store import SessionStore
+from .ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
 from .ports.voucher_type_repo import VoucherTypeRepo
@@ -296,3 +301,39 @@ def get_extractor() -> InvoiceExtractor:
         return HttpExtractor(s.ocr_service_url, s.ocr_service_secret)
     raise NotImplementedError(
         f"OCR_MODE={s.ocr_mode!r} is not available; use 'in_process' or 'http'.")
+
+
+# ---------------------------------------------------------------------------
+# Background work (ADR-0023) — the job handlers and the queue that carries jobs
+# to them. The worker (app.worker) dispatches through the same registry.
+# ---------------------------------------------------------------------------
+@lru_cache
+def get_job_registry() -> HandlerRegistry:
+    registry = HandlerRegistry()
+    # Plan 0007 Phase D replaces the placeholder with the real extraction job.
+    registry.register(EXTRACT_DOCUMENT_JOB, placeholder_extract_document)
+    return registry
+
+
+@lru_cache
+def get_queue_redis():
+    """Client for the dedicated queue Redis — never the sessions ``redis_url``
+    (ADR-0023). Bytes responses: RQ stores binary job data."""
+    url = get_settings().queue_redis_url
+    if not url:
+        raise ValueError("the redis queue needs: QUEUE_REDIS_URL")
+    import redis
+    return redis.from_url(url)
+
+
+@lru_cache
+def get_task_queue() -> TaskQueue:
+    """Selected by ``QUEUE``: "inline" (default) runs each job in this process;
+    "redis" hands it to the worker through RQ."""
+    s = get_settings()
+    if s.queue == "inline":
+        return InlineTaskQueue(get_job_registry())
+    if s.queue == "redis":
+        return RqTaskQueue(make_rq_queue(get_queue_redis()))
+    raise NotImplementedError(
+        f"QUEUE={s.queue!r} is not available; use 'inline' or 'redis'.")
