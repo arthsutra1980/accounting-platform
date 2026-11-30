@@ -625,6 +625,10 @@ _PROBES = {
     "save-review": ("PUT", "documents/{b_doc}/extraction",
                     {"invoices": [{"party_name": "Hijacked"}]}),
     "bridge": ("POST", "documents/{b_doc}/bridge", None),
+    # plan 0008 BE2: B's extracted doc isn't re-queueable for its owner either
+    # (409), so only the cross-company 404 is probed for re-queue
+    "discard": ("DELETE", "documents/{b_doc}", None),
+    "requeue": ("POST", "documents/{b_doc}/requeue", None),
     "fy-lock": ("POST", "financial-years/{b_prior}/lock",
                 {"confirm_label": "2026-27", "reason": _WHY}),
     "regenerate": ("POST", "financial-years/{b_prior}/regenerate-opening",
@@ -637,8 +641,8 @@ _PROBES = {
         {"new_fy_id": "{b_new}", "reason": _WHY}),
 }
 # probes naming only B's ids: B's own user must get 200 from the same request
-_OWNER_CAN = ("read-document", "save-review", "bridge", "fy-lock",
-              "regenerate")
+_OWNER_CAN = {"read-document": 200, "save-review": 200, "bridge": 200,
+              "discard": 204, "fy-lock": 200, "regenerate": 200}
 
 
 def _activate(client, company_id):
@@ -718,7 +722,7 @@ def test_a_new_route_refuses_another_companys_ids(two_books, probe):
         assert _activate(two_books.owner,
                          two_books.b_id).status_code == 200
         r = _send(two_books.owner, probe, two_books.ids)
-        assert r.status_code == 200, r.text
+        assert r.status_code == _OWNER_CAN[probe], r.text
         if probe != "read-document":
             assert two_books.state() != before
 
