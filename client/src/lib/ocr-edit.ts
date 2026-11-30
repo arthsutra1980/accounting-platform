@@ -14,6 +14,7 @@ import type {
   LineItem,
   ReviewedInvoice,
 } from "@/lib/api/types";
+import { ApiError } from "@/lib/api/errors";
 import { paiseToDecimal, sumPaise } from "@/lib/money";
 
 export type Direction = Invoice["direction"];
@@ -23,6 +24,8 @@ export interface EditLine {
   hsn_sac: string;
   quantity: string;
   rate: string;
+  /** GST % of the line; tax follows from it (server-side) */
+  gst_rate: string;
   taxable_value: string;
 }
 
@@ -46,8 +49,21 @@ export interface EditForm {
 
 export type FieldErrors = Partial<Record<string, string>>;
 
-/** Statuses the server lets a reviewer save over (and that are still open). */
-const EDITABLE = new Set(["extracted", "reviewed", "partially_bridged"]);
+/**
+ * Statuses the server lets a reviewer save over (and that are still open).
+ * A `rejected_duplicate` save is "Fix & re-check" (BE4.3): a clean identity
+ * moves it to Review, a real duplicate stays rejected.
+ */
+const EDITABLE = new Set([
+  "extracted",
+  "reviewed",
+  "partially_bridged",
+  "rejected_duplicate",
+]);
+
+/** Saving this document re-checks it for duplicates (Fix & re-check). */
+export const isFixAndRecheck = (detail: Pick<DocumentDetail, "status">) =>
+  detail.status === "rejected_duplicate";
 
 /** Whether this document's reading can be corrected from the inbox. */
 export function canEditReading(detail: DocumentDetail): boolean {
@@ -68,6 +84,7 @@ const BLANK_LINE: EditLine = {
   hsn_sac: "",
   quantity: "",
   rate: "",
+  gst_rate: "",
   taxable_value: "",
 };
 
@@ -78,6 +95,7 @@ export function formFromInvoice(inv: Invoice): EditForm {
     hsn_sac: it.hsn_sac ?? "",
     quantity: text(it.quantity),
     rate: text(it.rate),
+    gst_rate: text(it.gst_rate),
     taxable_value: text(it.taxable_value),
   }));
   return {
@@ -174,6 +192,28 @@ export function withServerTax(form: EditForm, result: Invoice): EditForm {
   return { ...form, lines, taxable, cgst, sgst, igst, total };
 }
 
+/**
+ * Whether the form's numbers can be sent to `/recompute` for a live preview
+ * of tax and total (anything unreadable is left for Save's validation).
+ */
+export function canPreviewTax(form: EditForm): boolean {
+  const ok = (v: string, re: RegExp) => !v.trim() || re.test(v.trim());
+  return (
+    ok(form.taxable, AMOUNT) &&
+    form.lines.every(
+      (l) =>
+        ok(l.quantity, QUANTITY) &&
+        ok(l.rate, QUANTITY) &&
+        ok(l.gst_rate, QUANTITY) &&
+        ok(l.taxable_value, AMOUNT)
+    )
+  );
+}
+
+/** Whether any invoice in the editor differs from what was loaded. */
+export const isDirty = (forms: EditForm[], initial: EditForm[]) =>
+  forms.some((f, i) => JSON.stringify(f) !== JSON.stringify(initial[i]));
+
 // ——— save ————————————————————————————————————————————————————————————————
 
 /** Errors keyed by input id (`total`, `quantity-0`, …); empty when valid. */
@@ -184,6 +224,11 @@ export function validateForm(form: EditForm, initial: EditForm): FieldErrors {
       errors[`quantity-${i}`] = "Enter a number, like 10 or 2.5";
     if (line.rate.trim() && !QUANTITY.test(line.rate.trim()))
       errors[`rate-${i}`] = "Enter a number, like 100 or 99.5";
+    if (
+      line.gst_rate.trim() &&
+      !(QUANTITY.test(line.gst_rate.trim()) && Number(line.gst_rate) <= 100)
+    )
+      errors[`gst-${i}`] = "Enter a GST rate, like 18 or 5";
     if (line.taxable_value.trim() && !AMOUNT.test(line.taxable_value.trim()))
       errors[`taxable-${i}`] = "Enter an amount with up to 2 decimals";
   });
@@ -246,13 +291,13 @@ export function reviewedInvoice(
       return {
         unit: "",
         disc_pct: null,
-        gst_rate: null,
         amount: null,
         ...kept,
         description: line.description.trim(),
         hsn_sac: line.hsn_sac.trim(),
         quantity: num(line.quantity),
         rate: num(line.rate),
+        gst_rate: num(line.gst_rate),
         taxable_value: num(line.taxable_value),
       } as LineItem;
     });
@@ -267,4 +312,52 @@ export function reviewedInvoice(
     if (total !== null) edit.invoice_total = total;
   }
   return edit;
+}
+
+// ——— save outcomes ————————————————————————————————————————————————————————
+
+/** What a failed `PUT …/extraction` means for the editor. */
+export type SaveFailure =
+  /** BE4.2/4.3: the edited GSTIN + invoice no. are already in another document */
+  | { kind: "duplicate"; original: { id: string; filename: string } }
+  /** BE4.6: Fix & re-check needs both the GSTIN and the invoice no. */
+  | { kind: "identity_required"; message: string }
+  | { kind: "other"; message: string };
+
+const IDENTITY_REQUIRED =
+  "Enter the supplier GSTIN and invoice number to re-check this document.";
+
+const coded = (detail: unknown, code: string) =>
+  typeof detail === "object" &&
+  detail !== null &&
+  (detail as { code?: unknown }).code === code
+    ? (detail as Record<string, unknown>)
+    : null;
+
+/**
+ * The coded 409/422 bodies carry `detail` as an object; every other error
+ * (incl. the plain "cannot be reviewed" 409) has a string `detail`, already
+ * turned into a safe message by the API client.
+ */
+export function saveFailure(err: unknown): SaveFailure {
+  if (!(err instanceof ApiError))
+    return { kind: "other", message: "Something went wrong. Please try again." };
+  const dup = err.status === 409 ? coded(err.detail, "duplicate") : null;
+  const original = dup?.original as { id?: unknown; filename?: unknown } | undefined;
+  if (original && typeof original.id === "string")
+    return {
+      kind: "duplicate",
+      original: {
+        id: original.id,
+        filename:
+          typeof original.filename === "string" ? original.filename : "another document",
+      },
+    };
+  const idReq = err.status === 422 ? coded(err.detail, "identity_required") : null;
+  if (idReq)
+    return {
+      kind: "identity_required",
+      message: typeof idReq.message === "string" ? idReq.message : IDENTITY_REQUIRED,
+    };
+  return { kind: "other", message: err.message };
 }

@@ -25,12 +25,15 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { selectedDocument, splitByPane } from "@/lib/inbox";
 import { useInboxDocuments } from "@/lib/inbox-queries";
 import { SAMPLE_INVOICES } from "@/lib/sample-data";
+import { useGuardedSelection } from "@/lib/unsaved-changes";
 import { useBatch } from "@/lib/store/batch";
 
 export default function DocumentInboxPage() {
   const { activeCompany } = useAuth();
   const companyId = activeCompany?.id ?? null;
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // the in-panel OCR editor guards picking another document while unsaved
+  const { selectedId, setSelectedId, select, dirty, setDirty } =
+    useGuardedSelection();
 
   return (
     <div className="space-y-6">
@@ -50,7 +53,13 @@ export default function DocumentInboxPage() {
             <Plus className="size-4" /> New document
             <Kbd>s</Kbd>
           </Link>
-          <UploadButton disabled={!companyId} onQueued={setSelectedId} />
+          <UploadButton
+            disabled={!companyId}
+            // don't pull the panel away from unsaved corrections
+            onQueued={(id) => {
+              if (!dirty) setSelectedId(id);
+            }}
+          />
         </div>
       </div>
 
@@ -58,7 +67,8 @@ export default function DocumentInboxPage() {
         <Inbox
           companyId={companyId}
           selectedId={selectedId}
-          onSelect={setSelectedId}
+          onSelect={select}
+          onDirtyChange={setDirty}
         />
       ) : (
         <Card>
@@ -75,10 +85,13 @@ function Inbox({
   companyId,
   selectedId,
   onSelect,
+  onDirtyChange,
 }: {
   companyId: string;
   selectedId: string | null;
-  onSelect: (id: string) => void;
+  /** asks before leaving unsaved corrections; `current` is the shown row */
+  onSelect: (id: string, current?: string | null) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const { data, isLoading, refetch } = useInboxDocuments(companyId);
 
@@ -105,7 +118,7 @@ function Inbox({
           key={d.id}
           doc={d}
           selected={d.id === selected?.id}
-          onSelect={() => onSelect(d.id)}
+          onSelect={() => onSelect(d.id, selected?.id)}
         />
       ))}
     </ul>
@@ -146,7 +159,13 @@ function Inbox({
       <section aria-labelledby="inbox-detail" className="min-w-0">
         <PaneHeading id="inbox-detail">Lifecycle</PaneHeading>
         {selected ? (
-          <DetailPanel companyId={companyId} doc={selected} />
+          <DetailPanel
+            key={selected.id}
+            companyId={companyId}
+            doc={selected}
+            onDirtyChange={onDirtyChange}
+            onOpenDocument={(id) => onSelect(id, selected.id)}
+          />
         ) : (
           <EmptyHint>Nothing to show yet.</EmptyHint>
         )}

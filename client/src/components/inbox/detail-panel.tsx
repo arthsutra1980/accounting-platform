@@ -4,31 +4,41 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { EditOcrModal } from "@/components/inbox/edit-ocr-modal";
 import { LifecycleStepper } from "@/components/inbox/lifecycle-stepper";
 import {
   ExtractedFields,
   LinkedVouchers,
   MastersNote,
 } from "@/components/inbox/reading-panel";
+import { OcrEditor } from "@/components/inbox/ocr-editor";
 import { DocumentStatusPill } from "@/components/inbox/status-pill";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import type { DocumentDetail } from "@/lib/api/types";
 import { useDocumentDetail } from "@/lib/inbox-queries";
 import { deriveLifecycle } from "@/lib/lifecycle";
-import { canEditReading } from "@/lib/ocr-edit";
+import { canEditReading, isFixAndRecheck } from "@/lib/ocr-edit";
 
 const PANEL =
   "rounded-[var(--radius)] border border-border bg-surface p-[18px] shadow-[var(--shadow-card)]";
 
-/** The right-hand panel: fields, masters note, lifecycle and Edit OCR. */
+/**
+ * The right-hand panel: fields, masters note, lifecycle — or, while editing,
+ * the OCR editor in place of all of it (the inbox list stays). Mount it keyed
+ * by the document, so picking another one starts afresh.
+ */
 export function DetailPanel({
   companyId,
   doc,
+  onDirtyChange,
+  onOpenDocument,
 }: {
   companyId: string | null;
   doc: DocumentRow;
+  /** the editor has unsaved changes (a stable setter) */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** select another document (a duplicate's original) */
+  onOpenDocument?: (id: string) => void;
 }) {
   const { data, isError, isPlaceholderData, refetch } = useDocumentDetail(
     companyId,
@@ -39,28 +49,33 @@ export function DetailPanel({
   const [editing, setEditing] = useState<DocumentDetail | null>(null);
   // never edit over a previous version still on screen while the new one loads
   const editable = !!data && !isPlaceholderData && canEditReading(data);
-  return (
-    <>
-      <DetailView
-        doc={doc}
-        detail={data}
-        failed={isError}
-        onRetry={() => refetch()}
-        onEdit={editable ? () => setEditing(data) : undefined}
+  if (editing?.id === doc.id)
+    return (
+      <OcrEditor
+        detail={editing}
+        onBack={() => setEditing(null)}
+        onDirtyChange={onDirtyChange}
+        onOpenDocument={onOpenDocument}
+        onSaved={async (saved) => {
+          // the list and this detail both show the reading; back shows the saved one
+          await qc.invalidateQueries({ queryKey: ["documents"] });
+          toast.success(
+            isFixAndRecheck(editing) && saved.status === "reviewed"
+              ? "Re-checked — moved to Review"
+              : "Corrections saved"
+          );
+          setEditing(null);
+        }}
       />
-      {editing?.id === doc.id && (
-        <EditOcrModal
-          detail={editing}
-          onClose={() => setEditing(null)}
-          onSaved={async () => {
-            // the list and this detail both show the reading; reopening reads the saved one
-            await qc.invalidateQueries({ queryKey: ["documents"] });
-            toast.success("Corrections saved");
-            setEditing(null);
-          }}
-        />
-      )}
-    </>
+    );
+  return (
+    <DetailView
+      doc={doc}
+      detail={data}
+      failed={isError}
+      onRetry={() => refetch()}
+      onEdit={editable ? () => setEditing(data) : undefined}
+    />
   );
 }
 
@@ -95,7 +110,9 @@ export function DetailView({
                 onClick={onEdit}
                 className="rounded-lg border border-border bg-surface px-2.5 py-1 text-[12.5px] font-semibold text-brand hover:bg-brand-tint"
               >
-                ✎ Edit OCR
+                {detail && isFixAndRecheck(detail)
+                  ? "Fix & re-check"
+                  : "✎ Edit OCR"}
               </button>
             )}
             <DocumentStatusPill status={doc.status} />

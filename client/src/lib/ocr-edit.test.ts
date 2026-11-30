@@ -5,10 +5,14 @@ import {
   canEditReading,
   formFromInvoice,
   multiplyDecimal,
+  canPreviewTax,
+  isDirty,
   reviewedInvoice,
+  saveFailure,
   validateForm,
   withServerTax,
 } from "./ocr-edit";
+import { ApiError } from "@/lib/api/errors";
 import { documentDetail, storedInvoice } from "@/test/fixtures/inbox";
 
 describe("multiplyDecimal", () => {
@@ -127,7 +131,13 @@ describe("the Edit-OCR form", () => {
     expect(
       canEditReading(documentDetail({ ...withReading, status: "reviewed" }))
     ).toBe(true);
-    for (const status of ["bridged", "failed", "rejected_duplicate", "queued"])
+    // a rejected duplicate is fixed and re-checked through the same save
+    expect(
+      canEditReading(
+        documentDetail({ ...withReading, status: "rejected_duplicate" })
+      )
+    ).toBe(true);
+    for (const status of ["bridged", "failed", "queued"])
       expect(
         canEditReading(
           documentDetail({ ...withReading, status } as Parameters<
@@ -138,5 +148,68 @@ describe("the Edit-OCR form", () => {
     expect(canEditReading(documentDetail({ ...withReading, kind: "gstr2a" })))
       .toBe(false);
     expect(canEditReading(documentDetail())).toBe(false); // no reading
+  });
+});
+
+describe("FE3b additions", () => {
+  const stored = storedInvoice();
+  const initial = formFromInvoice(stored);
+
+  it("sends a blanked field as an empty string (null means unchanged)", () => {
+    expect(
+      reviewedInvoice(stored, initial, {
+        ...initial,
+        party_gstin: "",
+        invoice_number: "  ",
+      })
+    ).toEqual({ party_gstin: "", invoice_number: "" });
+  });
+
+  it("edits the GST rate per line and sends it with the line", () => {
+    expect(initial.lines[0].gst_rate).toBe("18");
+    const edit = reviewedInvoice(stored, initial, {
+      ...initial,
+      lines: [{ ...initial.lines[0], gst_rate: "5" }],
+    });
+    expect(edit.items![0].gst_rate).toBe(5);
+    expect(
+      validateForm(
+        { ...initial, lines: [{ ...initial.lines[0], gst_rate: "180" }] },
+        initial
+      )
+    ).toHaveProperty("gst-0");
+  });
+
+  it("previews tax only from readable numbers, and tracks unsaved changes", () => {
+    expect(canPreviewTax(initial)).toBe(true);
+    expect(
+      canPreviewTax({ ...initial, lines: [{ ...initial.lines[0], rate: "1." }] })
+    ).toBe(false);
+    expect(isDirty([initial], [initial])).toBe(false);
+    expect(isDirty([{ ...initial, party_name: "X" }], [initial])).toBe(true);
+  });
+
+  it("reads the coded save refusals, and falls back to the message", () => {
+    expect(
+      saveFailure(
+        new ApiError("x", 409, {
+          code: "duplicate",
+          message: "m",
+          original: { id: "d0", filename: "first.pdf", status: "extracted" },
+        })
+      )
+    ).toEqual({
+      kind: "duplicate",
+      original: { id: "d0", filename: "first.pdf" },
+    });
+    expect(
+      saveFailure(
+        new ApiError("x", 422, { code: "identity_required", message: "Enter it" })
+      )
+    ).toEqual({ kind: "identity_required", message: "Enter it" });
+    expect(
+      saveFailure(new ApiError("cannot be reviewed", 409, "cannot be reviewed"))
+    ).toEqual({ kind: "other", message: "cannot be reviewed" });
+    expect(saveFailure(new Error("boom")).kind).toBe("other");
   });
 });

@@ -61,6 +61,13 @@ describe("DetailView", () => {
     );
   });
 
+  it("offers Fix & re-check on a rejected duplicate", () => {
+    const el = dom(documentDetail({ status: "rejected_duplicate" }), () => {});
+    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual(
+      ["Fix & re-check"]
+    );
+  });
+
   it("links each voucher with its number and status", () => {
     const el = dom(
       documentDetail({
