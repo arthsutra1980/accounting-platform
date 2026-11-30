@@ -1,0 +1,278 @@
+{
+  "components": {
+    "schemas": {
+      "FYCloseIn": {
+        "description": "Close this FY and carry opening balances into ``new_fy_id``.",
+        "properties": {
+          "new_fy_id": {
+            "format": "uuid",
+            "title": "New Fy Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_fy_id"
+        ],
+        "title": "FYCloseIn",
+        "type": "object"
+      },
+      "FYLockIn": {
+        "description": "Finally lock a closed FY. Irreversible, so the caller echoes the year's\nlabel as confirmation and states why.",
+        "properties": {
+          "confirm_label": {
+            "title": "Confirm Label",
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 5,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm_label",
+          "reason"
+        ],
+        "title": "FYLockIn",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "RegenerateOpeningIn": {
+        "description": "Re-derive the opening balances this (closed) FY carried into\n``new_fy_id``.",
+        "properties": {
+          "new_fy_id": {
+            "format": "uuid",
+            "title": "New Fy Id",
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 5,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_fy_id",
+          "reason"
+        ],
+        "title": "RegenerateOpeningIn",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "LedgerFlow v2 \u2014 server",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/financial-years/{fy_id}/close": {
+      "post": {
+        "description": "Close ``fy_id`` and carry balance-sheet opening balances into ``new_fy_id``\n(P&L \u2192 Retained Earnings); locks the prior FY's 12 periods. Audited as\n``fy.close``. Returns the generated opening voucher (or null).",
+        "operationId": "close_financial_year_api_v1_financial_years__fy_id__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fy_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fy Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FYCloseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Close Financial Year",
+        "tags": [
+          "accounting"
+        ]
+      }
+    },
+    "/api/v1/financial-years/{fy_id}/lock": {
+      "post": {
+        "description": "Finally lock a closed FY. **Irreversible**: its months can no longer be\nunlocked nor its carried opening regenerated. ``confirm_label`` must equal\nthe year's label. Audited as ``fy.lock`` with the reason.",
+        "operationId": "lock_financial_year_api_v1_financial_years__fy_id__lock_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fy_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fy Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FYLockIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lock Financial Year",
+        "tags": [
+          "accounting"
+        ]
+      }
+    },
+    "/api/v1/financial-years/{fy_id}/regenerate-opening": {
+      "post": {
+        "description": "Re-derive the opening balances closed FY ``fy_id`` carried into\n``new_fy_id`` after a prior-year adjustment (reason required). A no-op when\nnothing changed; otherwise the stale opening is cancelled and a new one\nposted, audited as ``fy.opening.regenerate``. Returns the live opening\nvoucher (or null).",
+        "operationId": "regenerate_opening_api_v1_financial_years__fy_id__regenerate_opening_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fy_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fy Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegenerateOpeningIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Regenerate Opening",
+        "tags": [
+          "accounting"
+        ]
+      }
+    }
+  }
+}

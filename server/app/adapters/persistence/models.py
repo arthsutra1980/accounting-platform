@@ -24,8 +24,11 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import (Boolean, Date, DateTime, ForeignKey, Index, String,
-                        Text, func, text)
+from decimal import Decimal
+
+from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
+                        Index, Integer, Numeric, String, Text,
+                        UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -232,11 +235,27 @@ class Document(TimestampMixin, Base):
     The first tenant-data table (ADR-0018) and the seed for Module 3. ``org_id``
     + ``company_id`` carry the tenant; RLS filters every query to the active
     company. ``extraction_json`` holds the pipeline's result verbatim (the
-    pipeline itself is unchanged, P5). ``storage_ref`` is where the bytes live
-    when object storage lands (a future ADR); null in Phase-0.
+    pipeline itself is unchanged, P5). ``storage_ref`` is the ``scheme:key`` of
+    the retained original (ADR-0022).
     """
 
     __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint("byte_size >= 0", name="byte_size_nonneg"),
+        CheckConstraint(
+            "status IN ('uploaded', 'queued', 'processing', 'extracted', "
+            "'reviewed', 'partially_bridged', 'bridged', 'failed', "
+            "'rejected_duplicate')",
+            name="status_valid"),
+        # duplicate-upload lookup (D1.3.1). Not unique: failed uploads may
+        # repeat, and rows from before D1.3 may already hold the same bytes.
+        Index("ix_documents_company_content_sha256", "company_id",
+              "content_sha256"),
+        # same-invoice lookup (plan 0008). Not unique: rejected duplicates
+        # carry the same identity as the document they repeat.
+        Index("ix_documents_company_invoice_identity", "company_id",
+              "party_gstin", "invoice_number"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     org_id: Mapped[uuid.UUID] = mapped_column(
@@ -247,14 +266,502 @@ class Document(TimestampMixin, Base):
         nullable=False, index=True)
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
     storage_ref: Mapped[Optional[str]] = mapped_column(String(1024))
+    # Integrity facts about the stored original (ADR-0022); NULL on rows that
+    # predate byte retention. content_type is sniffed from the bytes.
+    content_sha256: Mapped[Optional[str]] = mapped_column(CHAR(64))
+    byte_size: Mapped[Optional[int]] = mapped_column(BigInteger)
+    content_type: Mapped[Optional[str]] = mapped_column(String(128))
     # invoice | gstr2a | ...
     kind: Mapped[str] = mapped_column(String(32), nullable=False,
                                      server_default=text("'invoice'"))
     extraction_json: Mapped[Optional[dict]] = mapped_column(JSONB)
-    # uploaded | extracted | failed
-    status: Mapped[str] = mapped_column(String(16), nullable=False,
+    # Which invoice this is, for duplicate detection: written by the extraction
+    # job in normalised form (app.domain.reconcile.invoice_key), so not for
+    # display. NULL unless the reading holds exactly one invoice with both.
+    party_gstin: Mapped[Optional[str]] = mapped_column(String(64))
+    invoice_number: Mapped[Optional[str]] = mapped_column(String(64))
+    # app.domain.document_status
+    status: Mapped[str] = mapped_column(String(32), nullable=False,
                                        server_default=text("'uploaded'"))
+    # Soft delete (ADR-0022): set = hidden from the inbox and from both
+    # duplicate lookups. The row and the stored original are kept.
+    discarded_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
+    # Times an extraction job has claimed this document (its retry budget).
+    extraction_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0"))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
     company: Mapped["Company"] = relationship(back_populates="documents")
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — masters-lite (Module 6, Phase C0). Tenant-data plane:
+# every table carries org_id + company_id and is under RLS (policies in the C0
+# migration). Money has not entered yet — none of these tables hold monetary
+# values, so there are no Numeric columns here (ADR-0021). Natures/codes/specs
+# are defined ORM-free in app.domain.coa; these are just their tables.
+# ---------------------------------------------------------------------------
+class _TenantColumns:
+    """Mixin: the two tenant-scoping columns every engine table carries (the RLS
+    key, ADR-0013/0016). Declared as plain attributes so each concrete table
+    gets its own FK/index with the naming convention applied."""
+
+    @staticmethod
+    def org_fk() -> Mapped[uuid.UUID]:
+        return mapped_column(
+            PGUUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False, index=True)
+
+    @staticmethod
+    def company_fk() -> Mapped[uuid.UUID]:
+        return mapped_column(
+            PGUUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"),
+            nullable=False, index=True)
+
+
+class FinancialYear(TimestampMixin, Base):
+    """A company's financial year (e.g. 2026-27). Periods (C3) and voucher number
+    series (C2) hang off it. ``status`` is ``open | closed | locked``."""
+
+    __tablename__ = "financial_years"
+    __table_args__ = (
+        UniqueConstraint("company_id", "label", name="uq_financial_years_company_label"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    label: Mapped[str] = mapped_column(String(16), nullable=False)
+    # open | closed | locked
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'open'"))
+
+
+class FinancialPeriod(TimestampMixin, Base):
+    """A monthly period of a financial year (ADR-0025 #6, Phase C3). The FY is
+    divided into 12 periods (``month`` = 1..12 from the FY start); a posting's
+    date maps to its period and a posting into a ``locked`` period is refused
+    unless an authorised role unlocks it. FY close locks all 12.
+
+    Carries ``org_id`` + ``company_id`` for the uniform tenant RLS policy (every
+    engine table does — ADR-0013/0016). One period per (fy, month)."""
+
+    __tablename__ = "financial_periods"
+    __table_args__ = (
+        UniqueConstraint("fy_id", "month", name="uq_financial_periods_fy_month"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    month: Mapped[int] = mapped_column(Integer, nullable=False)
+    # open | locked
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'open'"))
+    locked_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    locked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
+
+
+class AccountGroup(TimestampMixin, Base):
+    """A node in the chart-of-accounts tree (self-referential). ``nature`` is one
+    of asset|liability|income|expense|equity (the five of ADR-0020). Group names
+    are unique within a company."""
+
+    __tablename__ = "account_groups"
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_account_groups_company_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    parent_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("account_groups.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    nature: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+
+
+class Party(TimestampMixin, Base):
+    """A customer/supplier **identity** (ADR-0025 addendum). Separate from its
+    accounting ledger: the balance lives on the ledger (``ledgers.party_id`` →
+    this row), the identity lives here. Party names are unique within a company."""
+
+    __tablename__ = "parties"
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_parties_company_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # customer | supplier | both
+    party_type: Mapped[str] = mapped_column(String(16), nullable=False,
+                                            server_default=text("'both'"))
+    gstin: Mapped[Optional[str]] = mapped_column(String(15))
+    state_code: Mapped[str] = mapped_column(String(2), nullable=False,
+                                            server_default=text("''"))
+    pan: Mapped[Optional[str]] = mapped_column(String(10))
+    address: Mapped[Optional[str]] = mapped_column(Text)
+    pincode: Mapped[Optional[str]] = mapped_column(String(6))
+    # Regular | Composition | Unregistered/Consumer
+    registration_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'Regular'"))
+
+
+class Ledger(TimestampMixin, Base):
+    """A posting account under an account group. Vouchers/entries Dr/Cr against
+    ledgers. ``party_id`` (nullable, UNIQUE) links a per-party AR/AP sub-ledger
+    to its ``parties`` identity row — a party has at most one control ledger.
+    ``code`` is set (and unique) only for system ledgers (stable resolution key);
+    user ledgers leave it NULL. Ledger names are unique within a company."""
+
+    __tablename__ = "ledgers"
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_ledgers_company_name"),
+        # Stable system code is unique per company when present (partial).
+        Index("uq_ledgers_company_code", "company_id", "code", unique=True,
+              postgresql_where=text("code IS NOT NULL")),
+        # A party has at most one control ledger (ERD: PARTIES ||--o| LEDGERS).
+        Index("uq_ledgers_party_id", "party_id", unique=True,
+              postgresql_where=text("party_id IS NOT NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    account_group_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("account_groups.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    party_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("parties.id", ondelete="RESTRICT"))
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    code: Mapped[Optional[str]] = mapped_column(String(32))
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+
+
+class VoucherType(TimestampMixin, Base):
+    """A class of voucher (Sales/Purchase/Payment/…). Carries the numbering
+    config (prefix + width); the live counter lives per FY in
+    ``voucher_number_sequences``. Type codes are unique within a company."""
+
+    __tablename__ = "voucher_types"
+    __table_args__ = (
+        UniqueConstraint("company_id", "code", name="uq_voucher_types_company_code"),
+        UniqueConstraint("company_id", "name", name="uq_voucher_types_company_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    # sales|purchase|payment|receipt|journal|contra|opening_balance
+    nature: Mapped[str] = mapped_column(String(24), nullable=False)
+    number_prefix: Mapped[str] = mapped_column(String(8), nullable=False,
+                                               server_default=text("''"))
+    number_width: Mapped[int] = mapped_column(Integer, nullable=False,
+                                              server_default=text("4"))
+    is_system: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+
+
+class VoucherNumberSequence(Base):
+    """The gapless per-(company × voucher_type × FY) counter (ADR-0025 #3). The
+    row is ``SELECT … FOR UPDATE``'d at POST (C2), incremented, and the number
+    formatted from ``prefix`` + zero-padded ``last_number`` to ``width``. Created
+    here (schema) in C0; the posting service drives it in C2."""
+
+    __tablename__ = "voucher_number_sequences"
+    __table_args__ = (
+        UniqueConstraint("company_id", "voucher_type_id", "fy_id",
+                         name="uq_voucher_number_sequences_series"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    voucher_type_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("voucher_types.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    last_number: Mapped[int] = mapped_column(Integer, nullable=False,
+                                             server_default=text("0"))
+    prefix: Mapped[str] = mapped_column(String(8), nullable=False,
+                                        server_default=text("''"))
+    width: Mapped[int] = mapped_column(Integer, nullable=False,
+                                       server_default=text("4"))
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — vouchers + draft lines (Module 6, Phase C1). The two-tier
+# ledger's FIRST tier (ADR-0020): a voucher is captured/edited as mutable draft
+# ``voucher_lines``; the immutable ``ledger_entries`` tier (C2) is written only
+# at POST. A draft touches no ledger. Money enters here — ``debit``/``credit``
+# are ``NUMERIC(18,2)`` ↔ Python ``Decimal`` (ADR-0021), never float.
+# ---------------------------------------------------------------------------
+class Voucher(TimestampMixin, Base):
+    """A voucher header (ADR-0020 §6). Created as a ``draft`` with mutable
+    ``voucher_lines`` and NO ledger impact; ``number`` is NULL until POST (C2),
+    which stamps ``posted_by``/``posted_at`` and writes the immutable journal.
+
+    Corrections never edit a posted voucher — the self-referential links record a
+    cancellation (same-dated contra, original → ``cancelled``,
+    ``cancelled_by_voucher_id``) or a reversal (new dated voucher;
+    ``reverses_voucher_id`` on the reversal, ``reversal_voucher_id`` on the
+    original, which stays ``posted``) — ADR-0025 #5. Those flows are built in C3;
+    the columns are the seam.
+
+    ``source`` + ``source_document_id`` + ``source_item_key`` carry the
+    idempotency unit for the extraction→draft bridge (ADR-0025 #4): a UNIQUE
+    ``(company_id, source, source_document_id, source_item_key,
+    voucher_type_id)`` stops a replayed pipeline spawning duplicate drafts, while
+    several invoices of one document stay distinct. ``source_document_id`` is NULL for manual
+    vouchers, so (NULLs distinct) manual entry is never deduped — only an
+    extraction tied to a real document is.
+    """
+
+    __tablename__ = "vouchers"
+    __table_args__ = (
+        UniqueConstraint("company_id", "source", "source_document_id",
+                         "source_item_key", "voucher_type_id",
+                         name="uq_vouchers_source_document"),
+        CheckConstraint(
+            "(source = 'extraction') = (source_item_key IS NOT NULL)",
+            name="source_item_key_matches_source"),
+        CheckConstraint("source_item_key >= 0",
+                        name="source_item_key_nonneg"),
+        # At most one reversal voucher per original (ADR-0025 #5).
+        Index("uq_vouchers_reverses_voucher_id", "reverses_voucher_id",
+              unique=True,
+              postgresql_where=text("reverses_voucher_id IS NOT NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    voucher_type_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("voucher_types.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    # NULL until POST — abandoned drafts must not burn a gapless number (ADR-0025 #3).
+    number: Mapped[Optional[str]] = mapped_column(String(32))
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    # draft | posted | cancelled | reversed
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'draft'"))
+    narration: Mapped[Optional[str]] = mapped_column(Text)
+    # manual | extraction
+    source: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        server_default=text("'manual'"))
+    source_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"))
+    # Which invoice of the source document: its position in extraction_json.
+    # Set exactly when source='extraction'.
+    source_item_key: Mapped[Optional[int]] = mapped_column(Integer)
+    cancelled_by_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
+    reverses_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
+    reversal_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="SET NULL"))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    posted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    posted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    lines: Mapped[list["VoucherLine"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan",
+        order_by="VoucherLine.line_no")
+
+
+class VoucherLine(Base):
+    """One Dr/Cr line of a voucher's draft (ADR-0020 §1/§3). Mutable only while
+    the parent voucher is ``draft``; deleting the voucher cascades its lines.
+
+    ``debit`` / ``credit`` are ``NUMERIC(18,2)`` (↔ ``Decimal``, ADR-0021);
+    **exactly one is non-zero** per line (the ``ck_voucher_lines_dr_xor_cr`` CHECK,
+    ADR-0020 §3). Tax is modelled as its own lines against the tax-head ledgers,
+    not as columns — so a line is purely an amount against one ledger. ``bill_ref``
+    /``bill_type`` (ADR-0025 #7) and ``cost_centre_id`` (ADR-0025 #8) are captured
+    seams; their engines are deferred. ``cost_centre_id`` carries no FK on purpose
+    — the ``cost_centres`` master does not exist yet.
+
+    Carries ``org_id`` + ``company_id`` so the uniform tenant RLS policy applies
+    to the child table too (ADR-0013/0016), mirroring ``ledger_entries``.
+    """
+
+    __tablename__ = "voucher_lines"
+    __table_args__ = (
+        # ADR-0020 §3: exactly one of debit/credit is non-zero on every line.
+        CheckConstraint("(debit = 0) <> (credit = 0)", name="dr_xor_cr"),
+        UniqueConstraint("voucher_id", "line_no",
+                         name="uq_voucher_lines_voucher_line_no"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    ledger_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("ledgers.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    debit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    credit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    narration: Mapped[Optional[str]] = mapped_column(Text)
+    bill_ref: Mapped[Optional[str]] = mapped_column(String(64))
+    # new | against | advance | on_account
+    bill_type: Mapped[Optional[str]] = mapped_column(String(16))
+    cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+
+    voucher: Mapped["Voucher"] = relationship(back_populates="lines")
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — the immutable journal (Module 6, Phase C2). The two-tier
+# ledger's SECOND tier (ADR-0020): the append-only book of record. Written ONCE,
+# atomically, at POST (the posting service, ``app.services.posting``) and never
+# UPDATEd or DELETEd — the immutability is guaranteed structurally by a DB
+# trigger (the C2 migration), not by runtime discipline. All balances / trial
+# balance / reports derive from this table by aggregation (ADR-0020 §2), so there
+# is no stored running balance to drift. Grain = one row per posted voucher line
+# (voucher × ledger × side), mirroring the draft ``voucher_lines`` plus posting
+# metadata. Money is ``NUMERIC(18,2)`` ↔ ``Decimal`` (ADR-0021), never float.
+# ---------------------------------------------------------------------------
+class LedgerEntry(Base):
+    """One immutable posted Dr/Cr line (ADR-0020 §1/§2). Append-only: there is no
+    ``updated_at`` and the repository exposes no update/delete; a BEFORE UPDATE OR
+    DELETE trigger (C2.5) rejects any mutation even via direct SQL.
+
+    Carries the posting metadata the draft line lacks: ``fy_id``, ``entry_date``
+    (the posted voucher's date), ``period_id`` (the monthly period — **nullable
+    and left NULL until C3**, which builds ``financial_periods`` and stamps it;
+    there is deliberately **no FK** on it yet), ``posted_by`` / ``posted_at``.
+    ``line_no`` mirrors the source draft line and, with the
+    ``uq_ledger_entries_voucher_line`` UNIQUE, structurally guarantees **one
+    posted journal per voucher** (ADR-0025 #4's partial-unique guard — a second
+    posting set for the same voucher collides), behind the posting service's
+    conditional ``status='draft'`` transition.
+
+    ``bill_ref`` / ``bill_type`` (ADR-0025 #7) and ``cost_centre_id`` (ADR-0025
+    #8) are carried from the draft line as captured seams; their engines are
+    deferred. ``cost_centre_id`` carries no FK (the master does not exist yet),
+    mirroring ``voucher_lines``.
+    """
+
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        # Exactly one of debit/credit non-zero, same as the draft line
+        # (ADR-0020 §3) — the posted journal is a clean Dr/Cr fact table.
+        CheckConstraint("(debit = 0) <> (credit = 0)", name="dr_xor_cr"),
+        # One posted journal per voucher: a replayed posting set collides here
+        # (ADR-0025 #4 partial-unique guard, behind the status-transition guard).
+        UniqueConstraint("voucher_id", "line_no",
+                         name="uq_ledger_entries_voucher_line"),
+        # Balance aggregation (trial balance, ledger view — C4).
+        Index("ix_ledger_entries_company_ledger", "company_id", "ledger_id"),
+        Index("ix_ledger_entries_company_entry_date", "company_id", "entry_date"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    ledger_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("ledgers.id", ondelete="RESTRICT"),
+        nullable=False)
+    # Monthly period (ADR-0025 #6). C3 wires this: the posting service stamps it
+    # from the entry date, and the FK ties it to financial_periods (RESTRICT — a
+    # period that owns posted entries cannot be deleted). Nullable only so the
+    # pre-C3 journal rows (stamped NULL) stay valid; every new post stamps it.
+    period_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("financial_periods.id", ondelete="RESTRICT"), index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    entry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    debit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    credit: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    narration: Mapped[Optional[str]] = mapped_column(Text)
+    bill_ref: Mapped[Optional[str]] = mapped_column(String(64))
+    bill_type: Mapped[Optional[str]] = mapped_column(String(16))
+    cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+    posted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# ---------------------------------------------------------------------------
+# Accounting engine — audit trail (Module 6, Phase C4; ERD AUDIT_LOGS). An
+# append-only record of every state-changing engine action (post / cancel /
+# reverse / period lock+unlock / FY close): who did it, to which entity, with a
+# before/after snapshot and — for a posted-voucher correction — a required
+# reason (the maker-checker trail, SRS §6). Tenant-data: carries org_id +
+# company_id and is under RLS (policy in the C4 migration). Written by the engine
+# services through the AuditLogRepo port; there is no update/delete path (it is a
+# log). Only created_at (no updated_at) — an audit row is never edited.
+# ---------------------------------------------------------------------------
+class AuditLog(Base):
+    """One immutable audit-trail record (ADR-0025 #6 audit hook, ERD AUDIT_LOGS).
+
+    ``entity_type`` + ``entity_id`` name the affected row (``voucher`` /
+    ``financial_period`` / ``financial_year``); ``action`` is the engine verb
+    (``voucher.post`` / ``voucher.cancel`` / ``voucher.reverse`` /
+    ``period.lock`` / ``period.unlock`` / ``fy.close`` …). ``before_json`` /
+    ``after_json`` are compact JSON snapshots of the change. ``reason`` is NULL
+    for routine actions and required (enforced in the service) for a posted-
+    voucher correction. ``entity_id`` carries no FK on purpose — it is
+    polymorphic across several tables, and the log must survive the entity.
+    """
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        # Fetch an entity's history (audit drill-down) + company-wide listing.
+        Index("ix_audit_logs_company_entity", "company_id", "entity_type",
+              "entity_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    entity_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                                 nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    before_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    after_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())

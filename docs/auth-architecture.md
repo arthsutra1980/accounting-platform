@@ -107,6 +107,7 @@ The composition root (`app/deps.py`) wires adapters by env (P1/P2). The domain s
 | `POST /api/v1/invitations/accept` | user | accept by token |
 | `GET/PATCH /api/v1/orgs/{id}/users` | `users:manage` | list / reassign / revoke |
 | `POST /api/v1/session/active-org` · `active-company` | session | switch active context |
-| `POST /api/v1/extract` · `/api/v1/import/gstr2a` | `documents:write` | tenant-scoped; persists `documents` |
+| `POST /api/v1/extract` · `/api/v1/import/gstr2a` | `documents:write` | tenant-scoped; content-checked upload; persists `documents` + originals |
+| `PUT /api/v1/documents/{id}/extraction` | `documents:write` | RLS-scoped; saves the reviewed reading |
 | `GET /api/v1/documents` · `/api/v1/documents/{id}` | `documents:read` | RLS-scoped history |
 | `POST /api/v1/export/*` · `/api/v1/recompute` | `documents:*` | scoped to active company |

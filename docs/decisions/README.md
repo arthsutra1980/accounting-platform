@@ -29,6 +29,12 @@ New ADR: copy [template.md](template.md), take the next number, fill it in, add 
 | [0017](0017-user-onboarding.md) | User onboarding flows + global identity | phase-1 | Accepted | — |
 | [0018](0018-auth-integration.md) | Auth integration: two planes, email adapters, document persistence | phase-1 | Accepted | — |
 | [0019](0019-api-versioning.md) | Adopt `/api/v1` API versioning | phase-1 | Accepted | — |
+| [0020](0020-ledger-model.md) | Two-tier ledger: draft lines → immutable `ledger_entries` | phase-1 | Accepted | — |
+| [0021](0021-decimal-rounding.md) | Decimal precision + per-line HALF_UP GST rounding | phase-1 | Accepted | — |
+| [0022](0022-object-storage.md) | Object storage behind a `BlobStorage` port (R2) | phase-1 | Accepted | — |
+| [0023](0023-redis-queue.md) | Redis roles + background work behind a `TaskQueue` port | phase-1 | Accepted | — |
+| [0024](0024-ocr-service.md) | OCR as an independent service (`HttpExtractor`) | phase-1 | Accepted | — |
+| [0025](0025-engine-semantics.md) | Engine semantics: numbering, idempotency, corrections, periods | phase-1 | Accepted | — |
 
 ## Status values
 - **Proposed** — under discussion.

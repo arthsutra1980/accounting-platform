@@ -49,3 +49,37 @@ def test_non_active_membership_grants_nothing():
     for bad in ("invited", "revoked"):
         mems = [_Mem(role="org_admin", status=bad, company_id=None)]
         assert authz.permissions_for(mems, COMP_A) == set()
+
+
+# --- accounting engine permissions (C4.4 maker-checker) ---------------------
+def test_accountant_is_a_maker_not_a_checker():
+    """An accountant captures/edits drafts (maker) but cannot post/correct or
+    control periods (checker-only)."""
+    perms = authz.permissions_for(
+        [_Mem(role="accountant", status="active", company_id=COMP_A)], COMP_A)
+    assert authz.VOUCHERS_WRITE in perms and authz.VOUCHERS_READ in perms
+    assert authz.REPORTS_READ in perms
+    assert authz.VOUCHERS_POST not in perms
+    assert authz.PERIODS_MANAGE not in perms
+
+
+def test_finance_manager_is_a_checker():
+    perms = authz.permissions_for(
+        [_Mem(role="finance_manager", status="active", company_id=COMP_A)], COMP_A)
+    assert {authz.VOUCHERS_POST, authz.PERIODS_MANAGE,
+            authz.VOUCHERS_WRITE} <= perms
+
+
+def test_org_admin_has_all_engine_permissions():
+    perms = authz.permissions_for(
+        [_Mem(role="org_admin", status="active", company_id=None)], COMP_A)
+    assert {authz.VOUCHERS_READ, authz.VOUCHERS_WRITE, authz.VOUCHERS_POST,
+            authz.PERIODS_MANAGE, authz.REPORTS_READ} <= perms
+
+
+def test_auditor_reads_vouchers_and_reports_only():
+    perms = authz.permissions_for(
+        [_Mem(role="auditor", status="active", company_id=COMP_A)], COMP_A)
+    assert authz.VOUCHERS_READ in perms and authz.REPORTS_READ in perms
+    assert authz.VOUCHERS_WRITE not in perms
+    assert authz.VOUCHERS_POST not in perms

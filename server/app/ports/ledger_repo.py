@@ -1,0 +1,41 @@
+"""Port: ledgers (posting accounts under a group — Phase C0).
+
+Tenant-data under RLS. A ledger belongs to one account group; a system ledger
+carries a stable ``code`` (the resolution key used by the C5 bridge + reports);
+a per-party AR/AP control ledger carries ``party_id`` (→ its ``parties`` row).
+Ledger names are unique within a company — a duplicate raises
+``DuplicateLedgerName``. ``find_by_code`` / ``find_by_name`` make seeding +
+per-rate-nominal resolution idempotent (find-or-create).
+"""
+from __future__ import annotations
+
+import uuid
+from typing import List, Optional, Protocol
+
+from .dto import Ledger
+
+
+class DuplicateLedgerName(ValueError):
+    """Two ledgers with the same name in one company. Callers catch this to
+    return 409; it lives on the port so adapters and services share it."""
+
+
+class LedgerRepo(Protocol):
+    def get(self, ledger_id: uuid.UUID) -> Optional[Ledger]: ...
+
+    def find_by_name(self, company_id: uuid.UUID,
+                     name: str) -> Optional[Ledger]: ...
+
+    def find_by_code(self, company_id: uuid.UUID,
+                     code: str) -> Optional[Ledger]:
+        """The system ledger with this stable code, if any (never by name)."""
+        ...
+
+    def list_for_company(self, company_id: uuid.UUID) -> List[Ledger]: ...
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               account_group_id: uuid.UUID, name: str,
+               code: Optional[str] = None, is_system: bool = False,
+               party_id: Optional[uuid.UUID] = None) -> Ledger:
+        """Add a ledger; raises ``DuplicateLedgerName`` on a name clash."""
+        ...

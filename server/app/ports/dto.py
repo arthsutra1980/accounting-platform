@@ -13,7 +13,8 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Optional
+from decimal import Decimal
+from typing import List, Optional
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,166 @@ class Invitation:
 
 
 @dataclass(frozen=True)
+class FinancialYear:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    start_date: date
+    end_date: date
+    label: str
+    status: str
+
+
+@dataclass(frozen=True)
+class FinancialPeriod:
+    """One monthly period of a financial year (ADR-0025 #6, Phase C3). ``month``
+    is the 1..12 index from the FY start; ``status`` is ``open | locked``. A
+    posting into a ``locked`` period is refused unless an authorised role unlocks
+    it (``locked_by`` / ``locked_at`` record who/when)."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    month: int
+    status: str
+    locked_by: Optional[uuid.UUID] = None
+    locked_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class AccountGroup:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    parent_id: Optional[uuid.UUID]
+    name: str
+    nature: str
+    is_system: bool
+
+
+@dataclass(frozen=True)
+class Party:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    name: str
+    party_type: str
+    gstin: Optional[str]
+    state_code: str
+    pan: Optional[str]
+    address: Optional[str]
+    pincode: Optional[str]
+    registration_type: str
+
+
+@dataclass(frozen=True)
+class Ledger:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    account_group_id: uuid.UUID
+    party_id: Optional[uuid.UUID]
+    name: str
+    code: Optional[str]
+    is_system: bool
+
+
+@dataclass(frozen=True)
+class VoucherType:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    name: str
+    code: str
+    nature: str
+    number_prefix: str
+    number_width: int
+    is_system: bool
+
+
+@dataclass(frozen=True)
+class VoucherLine:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    voucher_id: uuid.UUID
+    ledger_id: uuid.UUID
+    line_no: int
+    debit: Decimal
+    credit: Decimal
+    narration: Optional[str]
+    bill_ref: Optional[str]
+    bill_type: Optional[str]
+    cost_centre_id: Optional[uuid.UUID]
+
+
+@dataclass(frozen=True)
+class Voucher:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    voucher_type_id: uuid.UUID
+    number: Optional[str]
+    date: date
+    status: str
+    narration: Optional[str]
+    source: str
+    source_document_id: Optional[uuid.UUID]
+    source_item_key: Optional[int]
+    cancelled_by_voucher_id: Optional[uuid.UUID]
+    reverses_voucher_id: Optional[uuid.UUID]
+    reversal_voucher_id: Optional[uuid.UUID]
+    created_by: Optional[uuid.UUID]
+    posted_by: Optional[uuid.UUID]
+    posted_at: Optional[datetime]
+    created_at: Optional[datetime] = None
+    lines: List[VoucherLine] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    """One immutable posted journal line (ADR-0020). A read snapshot of a
+    ``ledger_entries`` row; the posted journal is never mutated through a DTO."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    voucher_id: uuid.UUID
+    ledger_id: uuid.UUID
+    period_id: Optional[uuid.UUID]
+    line_no: int
+    entry_date: date
+    debit: Decimal
+    credit: Decimal
+    narration: Optional[str]
+    bill_ref: Optional[str]
+    bill_type: Optional[str]
+    cost_centre_id: Optional[uuid.UUID]
+    posted_by: Optional[uuid.UUID]
+    posted_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class AuditLog:
+    """One immutable audit-trail record (Phase C4, ERD AUDIT_LOGS). Written when
+    an engine action changes state (post / cancel / reverse / period lock+unlock
+    / FY close); ``before_json`` / ``after_json`` snapshot the change and
+    ``reason`` is required for posted-voucher corrections (cancel/reverse)."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    actor_user_id: Optional[uuid.UUID]
+    entity_type: str
+    entity_id: uuid.UUID
+    action: str
+    before_json: Optional[dict]
+    after_json: Optional[dict]
+    reason: Optional[str]
+    created_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
 class Document:
     id: uuid.UUID
     org_id: uuid.UUID
@@ -85,3 +246,10 @@ class Document:
     status: str
     created_by: Optional[uuid.UUID]
     created_at: Optional[datetime] = None
+    content_sha256: Optional[str] = None
+    byte_size: Optional[int] = None
+    content_type: Optional[str] = None
+    extraction_attempts: int = 0
+    party_gstin: Optional[str] = None
+    invoice_number: Optional[str] = None
+    discarded_at: Optional[datetime] = None

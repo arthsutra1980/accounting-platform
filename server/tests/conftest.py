@@ -123,7 +123,7 @@ class FakeIdentityProvider:
 
 
 @pytest.fixture()
-def client(engine, monkeypatch):
+def client(engine, monkeypatch, tmp_path):
     """A TestClient wired to the test Postgres + fakeredis + a fake IdP.
 
     Each request runs its own committing transaction (production ``get_db``
@@ -139,23 +139,25 @@ def client(engine, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
     monkeypatch.setenv("SEED_DEFAULT_ORG", "false")
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "blobs"))
+    # a developer's .env / config.yaml must not send tests to R2 or a real queue
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("QUEUE", "inline")
 
     from app import deps
     deps.get_settings.cache_clear()
     deps.get_engine.cache_clear()
     deps.get_session_factory.cache_clear()
+    deps.get_blob_storage.cache_clear()
+    deps.get_task_queue.cache_clear()
+    deps.get_job_registry.cache_clear()
 
     import app.main as main
 
     factory = make_session_factory(engine)
 
     def _override_db():
-        session = factory()
-        try:
-            with session.begin():
-                yield session
-        finally:
-            session.close()
+        yield from deps.transactional_session(factory)
 
     store = RedisSessionStore(
         fakeredis.FakeStrictRedis(decode_responses=True), ttl_seconds=3600)
@@ -167,19 +169,40 @@ def client(engine, monkeypatch):
     main.app.dependency_overrides[deps.get_identity_provider] = lambda: idp
     main.app.dependency_overrides[deps.get_email_sender] = lambda: emails
     main.app.dependency_overrides[deps.get_extractor] = lambda: _FakeExtractor()
+    # jobs run outside FastAPI's injection: hand them the same override
+    monkeypatch.setattr(
+        deps, "get_job_extractor",
+        lambda: main.app.dependency_overrides.get(deps.get_extractor,
+                                                  deps.get_extractor)())
 
     with TestClient(main.app, follow_redirects=False) as c:
         c.idp = idp
         c.store = store
         c.emails = emails.sent
         c.app = main.app          # for building extra clients (multi-user tests)
+        c.blob_root = tmp_path / "blobs"
         yield c
+
+    deps.get_blob_storage.cache_clear()
 
     main.app.dependency_overrides.clear()
     with engine.begin() as conn:
         conn.execute(text(
             "TRUNCATE documents, memberships, user_invitations, companies, "
             "users, organizations RESTART IDENTITY CASCADE"))
+
+
+def after_extraction(client, response):
+    """The entries of an accepted upload as they stand once the inline queue has
+    run its jobs: each one's status and reading, re-read from the API."""
+    assert response.status_code == 202, response.text
+    entries = []
+    for entry in response.json()["documents"]:
+        detail = client.get(f"/api/v1/documents/{entry['id']}").json()
+        reading = detail["extraction"] or {}
+        entries.append({**entry, "status": detail["status"],
+                        "invoices": reading.get("invoices", [])})
+    return entries
 
 
 @pytest.fixture()

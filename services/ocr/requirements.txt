@@ -1,9 +1,14 @@
-# services/ocr — reading pipeline deps (logic unchanged from v1, pinned to v1).
+# services/ocr — the standalone OCR service (ADR-0024); reading deps pinned to v1.
 #
-# For the migration OCR runs IN-PROCESS inside `server`, so these are also
-# listed in server/requirements.txt. They live here alone once the OCR service
-# is split into its own deployable (post-migration).
+# OCR still runs IN-PROCESS inside `server` by default (OCR_MODE=in_process), so
+# the reading deps are also listed in server/requirements.txt until then.
 
+# --- HTTP surface (service/app.py) ---
+fastapi==0.128.8
+uvicorn[standard]==0.39.0
+python-multipart==0.0.20        # multipart upload on POST /extract
+
+# --- reading pipeline ---
 pydantic==2.13.4                # reading data models (LLMInvoice, shared.models)
 PyMuPDF==1.26.5                 # PDF rasterization + embedded text layer
 google-cloud-vision==3.14.0     # managed OCR for scans and images

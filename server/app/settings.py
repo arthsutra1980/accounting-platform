@@ -17,13 +17,33 @@ e.g. ``DATABASE_URL``, ``REDIS_URL``, ``GOOGLE_CLIENT_ID``, ``SESSION_TTL``.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import yaml
+from pydantic_settings import (BaseSettings, PydanticBaseSettingsSource,
+                               SettingsConfigDict, YamlConfigSettingsSource)
 
+_log = logging.getLogger(__name__)
 
 _SERVER_DIR = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _SERVER_DIR.parent
+
+# Non-sensitive operational config (which adapters, URLs, toggles, tunables)
+# lives in a gitignored ``config.yaml`` so a config change never needs a commit;
+# secrets stay in ``.env`` / real env vars. Discovery mirrors ``.env``: repo
+# root then server/, with the server-dir file winning. Precedence overall:
+# real env var > .env > config.yaml > the field defaults below.
+_YAML_FILES = (str(_REPO_ROOT / "config.yaml"), str(_SERVER_DIR / "config.yaml"))
+
+# Keys that must NEVER be placed in config.yaml (it is shareable); if seen there
+# we warn so a secret does not leak into the operational-config file.
+_SECRET_KEYS = frozenset({
+    "database_url", "redis_url", "session_secret", "google_client_secret",
+    "resend_api_key", "r2_account_id", "r2_access_key_id",
+    "r2_secret_access_key", "r2_bucket", "r2_endpoint", "ocr_service_secret",
+    "queue_redis_url",
+})
 
 # Local default DB location (legacy SQLite). Retained only for the one-time
 # port of the seeded client into organizations/companies (B1.8); no runtime path
@@ -40,7 +60,24 @@ class Settings(BaseSettings):
     # and real environment variables always override either (12-factor, P2).
     model_config = SettingsConfigDict(
         env_file=(str(_REPO_ROOT / ".env"), str(_SERVER_DIR / ".env")),
+        yaml_file=_YAML_FILES,
         extra="ignore")
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls,
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Precedence (first wins): real env var > .env > config.yaml > defaults.
+        The YAML source sits below the env/.env sources, so a value set in the
+        environment always overrides config.yaml (12-factor, P2), while
+        config.yaml overrides the code defaults without a commit."""
+        _warn_if_secrets_in_yaml()
+        return (init_settings, env_settings, dotenv_settings,
+                YamlConfigSettingsSource(settings_cls), file_secret_settings)
 
     # --- persistence: PostgreSQL system-of-record (ADR-0013) ---------------
     # SQLAlchemy URL for the Postgres engine. `postgresql+psycopg://…` uses
@@ -100,13 +137,66 @@ class Settings(BaseSettings):
     # `ocr_service_url`. Selects the InvoiceExtractor adapter in deps.py.
     ocr_mode: str = "in_process"
     ocr_service_url: str = ""
+    # Secret: .env / env vars only. Must match the OCR service's own value.
+    ocr_service_secret: str = ""
 
     # --- reading ------------------------------------------------------------
     # Which LLM reads the invoice. The reading pipeline keeps its own provider
     # env; this is forward config for the reader wiring.
     llm_provider: str = "gemini"
 
+    # --- document originals (ADR-0022) -------------------------------------
+    # "local" (default) is for dev / single-node use: see
+    # adapters/storage/local_disk.py. STORAGE_DIR must be outside the web root
+    # and the repo, on a durable volume if originals are to survive a redeploy.
+    # "r2" is Cloudflare R2 (adapters/storage/r2.py), configured by R2_*.
+    storage_backend: str = "local"
+    storage_dir: str = str(Path.home() / ".ledgerflow" / "blobs")
+    # Secrets: .env / env vars only. The bucket must be private.
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = ""
+    r2_endpoint: str = ""       # blank = derived from r2_account_id
+
+    # --- background work (ADR-0023) ----------------------------------------
+    # "inline" (default) runs each job inside the API process. "redis" queues it
+    # with RQ for `python -m app.worker`, on a dedicated persistent TCP Redis —
+    # not `redis_url`.
+    queue: str = "inline"
+    # Secret: .env / env vars only. Required when queue=redis.
+    queue_redis_url: str = ""
+
+    # --- upload limits (/extract, /import/gstr2a) --------------------------
+    max_upload_file_bytes: int = 25 * 1024 * 1024
+    max_upload_files: int = 50
+    max_upload_request_bytes: int = 100 * 1024 * 1024
+    max_xlsx_uncompressed_bytes: int = 100 * 1024 * 1024
+
     @property
     def cors_origin_list(self) -> list[str]:
         """`cors_origins` as a list, splitting on commas and dropping blanks."""
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+def _warn_if_secrets_in_yaml() -> None:
+    """Best-effort guard: config.yaml is for *non-sensitive* operational config.
+    If a secret key is found there, warn loudly — it belongs in .env / env vars,
+    not in the shareable operational file."""
+    for path in _YAML_FILES:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = yaml.safe_load(fh) or {}
+        except FileNotFoundError:
+            continue
+        except Exception as exc:  # noqa: BLE001 - never block startup on this
+            _log.warning("could not read %s for the secret-key check: %s", path, exc)
+            continue
+        if not isinstance(data, dict):
+            continue
+        leaked = _SECRET_KEYS & {str(k).lower() for k in data}
+        if leaked:
+            _log.warning(
+                "config.yaml (%s) contains secret key(s) %s — move these to .env / "
+                "environment variables; config.yaml is for non-sensitive config only.",
+                path, ", ".join(sorted(leaked)))

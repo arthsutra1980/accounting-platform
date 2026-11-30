@@ -80,10 +80,16 @@ class ReconSummary(BaseModel):
     lines: List[ReconLine] = []
 
 
-def _key(inv: Invoice) -> tuple:
-    num = re.sub(r"[^A-Z0-9]", "", (inv.invoice_number or "").upper())
+def invoice_key(party_gstin: str, invoice_number: str) -> tuple:
+    """What makes two readings the same invoice: (supplier GSTIN, normalised
+    invoice number). Shared with the inbox's duplicate detection."""
+    num = re.sub(r"[^A-Z0-9]", "", (invoice_number or "").upper())
     num = re.sub(r"(?<!\d)0+(\d)", r"\1", num)     # drop leading zeros in groups
-    return ((inv.party_gstin or "").strip().upper(), num)
+    return ((party_gstin or "").strip().upper(), num)
+
+
+def _key(inv: Invoice) -> tuple:
+    return invoice_key(inv.party_gstin, inv.invoice_number)
 
 
 def _heads_of(inv: Invoice):

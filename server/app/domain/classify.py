@@ -26,6 +26,11 @@ from .tax_heads import TAX_HEAD_RES
 from reading.parser import hsn_rate_map
 from .validate import validate_gstin, validate_place_of_supply
 
+# Stamped into documents.extraction_json so a reading produced by older
+# accounting rules can be detected. Bump it whenever classify()'s output for the
+# same input changes.
+CLASSIFIER_VERSION = "1"
+
 # HSN/SAC chapters whose ITC is blocked under sec.17(5) (illustrative subset)
 BLOCKED_ITC_HSN_PREFIX = ("8703",)  # motor vehicles for personal use, etc.
 

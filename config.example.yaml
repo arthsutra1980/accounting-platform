@@ -1,0 +1,73 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# config.example.yaml — operational config template (COMMITTED).
+#
+# Copy to `config.yaml` (gitignored) and edit freely — changing an adapter, URL
+# or toggle here never needs a git commit.
+#
+#   cp config.example.yaml config.yaml
+#
+# Precedence (first wins):  real env var  >  .env  >  config.yaml  >  code default
+#
+# Put NON-SENSITIVE operational config here. SECRETS go in `.env` / real env
+# vars, never here (config.yaml is gitignored but still shareable). Secrets:
+#   DATABASE_URL, REDIS_URL, SESSION_SECRET, GOOGLE_CLIENT_ID,
+#   GOOGLE_CLIENT_SECRET, RESEND_API_KEY,
+#   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET,
+#   R2_ENDPOINT (https://<account-id>.r2.cloudflarestorage.com),
+#   OCR_SERVICE_SECRET (ocr_mode=http; same value on the OCR service),
+#   QUEUE_REDIS_URL (queue=redis; a dedicated queue Redis, not REDIS_URL)
+#
+# Every key is optional — omit one and the code default (app/settings.py) applies.
+# Keys are the lower-case setting names.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# --- adapters / mode switches ------------------------------------------------
+# Where document originals are stored: "local" (default; dev / single-node) or
+# "r2" (Cloudflare R2, private bucket; set the R2_* secrets in .env, and leave
+# R2_ENDPOINT out to derive it from R2_ACCOUNT_ID). Refs already saved by one
+# backend are not readable through the other, so switching does not move files.
+storage_backend: local
+# Local blob directory (used when storage_backend=local). Keep it outside the
+# repo and the web root; put it on a durable volume if originals must survive a
+# redeploy.
+storage_dir: ~/.ledgerflow/blobs
+
+# OCR extraction: "in_process" (runs inside the server) or "http" (calls the
+# split-out OCR service at ocr_service_url).
+ocr_mode: in_process
+ocr_service_url: ""
+
+# Background jobs: "inline" (default; runs inside the API process) or "redis"
+# (RQ; run `python -m app.worker`, and set QUEUE_REDIS_URL in .env to a
+# dedicated Redis that holds persistent TCP connections).
+queue: inline
+
+# Which LLM reads the invoice.
+llm_provider: gemini
+
+# --- API surface -------------------------------------------------------------
+# Browser origins allowed to call the API (comma-separated). Never "*".
+cors_origins: http://localhost:3000
+# Public base URL of the frontend (used to build invite-accept links).
+app_base_url: http://localhost:3000
+
+# --- auth / sessions (non-secret bits; the SECRET is session_secret in .env) -
+oauth_redirect_uri: http://localhost:8000/api/v1/auth/callback
+session_ttl: 1209600            # 14 days, seconds
+session_cookie_name: lf_session
+session_cookie_secure: false    # true in prod (HTTPS only)
+session_cookie_samesite: lax
+session_cookie_domain: ""       # blank = host-only cookie
+
+# --- email (the API key is resend_api_key in .env) ---------------------------
+email_provider: log             # log (dev) | resend (prod)
+email_from: Ledgerline <onboarding@resend.dev>
+
+# --- startup -----------------------------------------------------------------
+seed_default_org: true
+
+# --- upload limits -----------------------------------------------------------
+max_upload_file_bytes: 26214400          # 25 MiB
+max_upload_files: 50
+max_upload_request_bytes: 104857600      # 100 MiB
+max_xlsx_uncompressed_bytes: 104857600   # 100 MiB
