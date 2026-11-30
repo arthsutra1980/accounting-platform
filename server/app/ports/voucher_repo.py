@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional, Protocol
+from typing import Collection, List, Optional, Protocol
 
 from .dto import Voucher
 
@@ -62,6 +62,12 @@ class VoucherRepo(Protocol):
         self, *, company_id: uuid.UUID,
         source_document_id: uuid.UUID) -> List[Voucher]:
         """Every voucher made from a document, ordered by ``source_item_key``."""
+        ...
+
+    def list_for_source_documents(
+        self, *, company_id: uuid.UUID,
+        source_document_ids: Collection[uuid.UUID]) -> List[Voucher]:
+        """``list_for_source_document`` for several documents at once."""
         ...
 
     def list_for_company(self, company_id: uuid.UUID,

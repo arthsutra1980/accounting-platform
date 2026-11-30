@@ -44,6 +44,13 @@ class DocumentRepo(Protocol):
         matches another company's row."""
         ...
 
+    def find_by_invoice(
+            self, company_id: uuid.UUID, *, party_gstin: str,
+            invoice_number: str,
+            exclude_id: uuid.UUID) -> Optional[Document]:
+        """``find_by_invoice_for_extraction`` without its lock, for reads."""
+        ...
+
     def list_for_company(self, company_id: uuid.UUID) -> List[Document]:
         """Documents for a company (RLS already scopes to the active company),
         without the discarded ones."""

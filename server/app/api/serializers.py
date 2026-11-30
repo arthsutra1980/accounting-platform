@@ -1,6 +1,7 @@
 """DTO → JSON-dict serializers shared by the API routers."""
 from __future__ import annotations
 
+from app.domain import document_status
 from app.ports import dto
 
 
@@ -120,4 +121,127 @@ def ledger_view_dict(view) -> dict:
         "nature": view.nature, "total_debit": str(view.total_debit),
         "total_credit": str(view.total_credit), "net": str(view.net),
         "entries": [ledger_entry_dict(e) for e in view.entries],
+    }
+
+
+# --- document inbox (plan 0008, BE3) ----------------------------------------
+def reading_invoices(d: dto.Document) -> list[dict]:
+    """The invoices in the stored reading (the reviewed one once a review has
+    been saved, since that replaces the extracted one)."""
+    reading = d.extraction_json
+    stored = reading.get("invoices") if isinstance(reading, dict) else None
+    if not isinstance(stored, list):
+        return []
+    return [i for i in stored if isinstance(i, dict)]
+
+
+def _confidence(invoices: list[dict]) -> float | None:
+    """The lowest OCR confidence the reading reports, or None if it reports
+    none."""
+    found = [i["confidence"] for i in invoices
+             if isinstance(i.get("confidence"), (int, float))]
+    return min(found, default=None)
+
+
+def _timestamp(value) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _document_voucher_dict(v: dto.Voucher) -> dict:
+    return {"id": str(v.id), "status": v.status, "number": v.number,
+            "source_item_key": v.source_item_key,
+            "voucher_type_id": str(v.voucher_type_id),
+            "reversal_voucher_id": _opt(v.reversal_voucher_id)}
+
+
+def _document_base(d: dto.Document, vouchers: list[dto.Voucher]) -> dict:
+    return {"id": str(d.id), "filename": d.filename, "kind": d.kind,
+            "status": d.status, "created_at": _timestamp(d.created_at),
+            "confidence": _confidence(reading_invoices(d)),
+            "vouchers": [_document_voucher_dict(v) for v in vouchers]}
+
+
+def document_summary_dict(d: dto.Document,
+                          vouchers: list[dto.Voucher]) -> dict:
+    """One inbox row. A file with several invoices (see ``invoice_count``) shows
+    the first one's party and number, and the sum of all the totals."""
+    invoices = reading_invoices(d)
+    first = invoices[0] if invoices else {}
+    totals = [i["invoice_total"] for i in invoices
+              if isinstance(i.get("invoice_total"), (int, float))]
+    # a failed document's reading is a placeholder that holds only the error
+    readable = d.status != document_status.FAILED
+    return {**_document_base(d, vouchers),
+            "invoice_count": len(invoices) if readable else 0,
+            "party_name": first.get("party_name") or None,
+            "invoice_number": first.get("invoice_number") or None,
+            "total": round(sum(totals), 2) if totals and readable else None}
+
+
+_INVOICE_FIELDS = ("direction", "party_name", "party_gstin", "invoice_number",
+                   "invoice_date", "taxable_total", "invoice_total")
+_ITEM_FIELDS = ("description", "hsn_sac", "quantity", "unit", "rate",
+                "taxable_value", "gst_rate")
+_TAX_FIELDS = ("cgst", "sgst", "igst", "cess", "round_off")
+
+
+def _gstin_key(value) -> str:
+    return str(value or "").strip().upper()
+
+
+def _invoice_fields_dict(index: int, invoice: dict, kind: str,
+                         parties: list[dto.Party]) -> dict:
+    tax = invoice.get("tax")
+    tax = tax if isinstance(tax, dict) else {}
+    items = invoice.get("items")
+    items = items if isinstance(items, list) else []
+    name = invoice.get("party_name")
+    gstin = _gstin_key(invoice.get("party_gstin"))
+    booked = kind == "invoice"           # GSTR-2A rows never create masters
+    return {
+        "invoice_index": index,
+        **{f: invoice.get(f) for f in _INVOICE_FIELDS},
+        **{f: tax.get(f) for f in _TAX_FIELDS},
+        "items": [{f: item.get(f) for f in _ITEM_FIELDS}
+                  for item in items if isinstance(item, dict)],
+        # Is the supplier's GSTIN on a party of this company? None: no GSTIN.
+        "party_gstin_known": (
+            any(_gstin_key(p.gstin) == gstin for p in parties)
+            if booked and gstin else None),
+        # Will bridging create a party? The bridge matches by exact name (and
+        # uses a generic ledger when there is none), so this can differ from
+        # ``party_gstin_known``.
+        "party_is_new": (
+            bool(name) and all(p.name != name for p in parties)
+            if booked else None),
+    }
+
+
+def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
+                         parties: list[dto.Party],
+                         original: dto.Document | None) -> dict:
+    """``original`` is the document a ``rejected_duplicate`` one repeats, if it
+    is still in the inbox."""
+    duplicate = None
+    if d.status == document_status.REJECTED_DUPLICATE:
+        reason = next(
+            (e.get("message") for i in reading_invoices(d)
+             for e in i.get("exceptions") or []
+             if e.get("code") == "DUPLICATE_DOCUMENT"), None)
+        duplicate = {
+            "reason": reason,
+            "original_document_id":
+                None if original is None else str(original.id),
+            "original_filename":
+                None if original is None else original.filename}
+    return {
+        **_document_base(d, vouchers),
+        "extraction": d.extraction_json,
+        "discarded_at": _timestamp(d.discarded_at),
+        "invoices": [] if d.status == document_status.FAILED else [
+            _invoice_fields_dict(n, i, d.kind, parties)
+            for n, i in enumerate(reading_invoices(d))],
+        # no stock masters yet: item lines are shown from the reading only
+        "stock_masters": "deferred",
+        "duplicate": duplicate,
     }

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from functools import partial
 from typing import Annotated, List
@@ -50,6 +51,7 @@ from app.settings import Settings
 
 from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
                       UploadedDocumentOut, UploadResultOut)
+from .serializers import document_detail_dict, document_summary_dict
 from .security import (active_company_cfg, get_current_session,
                        require_permission, tenant_context)
 
@@ -259,43 +261,47 @@ def recompute_batch(batch: InvoiceBatch, company: Company,
 @router.get("/documents")
 def list_documents(session: WriteCtx,
                    _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
-                   docs=Depends(get_document_repo)):
-    """Documents for the active company. RLS scopes the query, so a user in
-    company A can never see company B's documents."""
+                   docs=Depends(get_document_repo),
+                   voucher_repo=Depends(get_voucher_repo)):
+    """The active company's inbox: one light row per document, with the
+    vouchers made from it. RLS scopes the queries, so a user in company A can
+    never see company B's documents."""
     rows = docs.list_for_company(session.active_company_id)
-    return {"documents": [
-        {"id": str(d.id), "filename": d.filename, "kind": d.kind,
-         "status": d.status, "created_at": d.created_at.isoformat()
-         if d.created_at else None} for d in rows]}
+    linked = defaultdict(list)
+    for v in voucher_repo.list_for_source_documents(
+            company_id=session.active_company_id,
+            source_document_ids=[d.id for d in rows]):
+        linked[v.source_document_id].append(v)
+    return {"documents": [document_summary_dict(d, linked[d.id])
+                          for d in rows]}
 
 
-def _document_detail(d: dto.Document, voucher_repo) -> dict:
+def _document_detail(d: dto.Document, docs, voucher_repo, party_repo) -> dict:
     linked = voucher_repo.list_for_source_document(
         company_id=d.company_id, source_document_id=d.id)
-    return {"id": str(d.id), "filename": d.filename, "kind": d.kind,
-            "status": d.status, "extraction": d.extraction_json,
-            "created_at": d.created_at.isoformat() if d.created_at else None,
-            "discarded_at": d.discarded_at.isoformat()
-            if d.discarded_at else None,
-            "vouchers": [
-                {"id": str(v.id), "status": v.status, "number": v.number,
-                 "source_item_key": v.source_item_key,
-                 "voucher_type_id": str(v.voucher_type_id),
-                 "reversal_voucher_id": None if v.reversal_voucher_id is None
-                 else str(v.reversal_voucher_id)}
-                for v in linked]}
+    original = None
+    if (d.status == document_status.REJECTED_DUPLICATE
+            and d.party_gstin and d.invoice_number):
+        original = docs.find_by_invoice(
+            d.company_id, party_gstin=d.party_gstin,
+            invoice_number=d.invoice_number, exclude_id=d.id)
+    return document_detail_dict(
+        d, linked, party_repo.list_for_company(d.company_id), original)
 
 
 @router.get("/documents/{document_id}")
 def get_document(document_id: uuid.UUID, session: WriteCtx,
                  _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
                  docs=Depends(get_document_repo),
-                 voucher_repo=Depends(get_voucher_repo)):
-    """One document: its reading, status and the vouchers made from it."""
+                 voucher_repo=Depends(get_voucher_repo),
+                 party_repo=Depends(get_party_repo)):
+    """One document: its reading (``extraction`` as stored, ``invoices`` as the
+    inbox shows it), status, the vouchers made from it, whether bridging would
+    create each party, and why a duplicate was rejected."""
     d = docs.get(document_id)
     if d is None:          # RLS hides other tenants' rows → they read as 404
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    return _document_detail(d, voucher_repo)
+    return _document_detail(d, docs, voucher_repo, party_repo)
 
 
 @router.put("/documents/{document_id}/extraction", responses={
@@ -307,7 +313,8 @@ def save_reviewed_extraction(
         session: WriteCtx,
         _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
         docs=Depends(get_document_repo),
-        voucher_repo=Depends(get_voucher_repo)):
+        voucher_repo=Depends(get_voucher_repo),
+        party_repo=Depends(get_party_repo)):
     """Save the human-reviewed reading. Send one entry per stored invoice, in
     the stored order; only printed fields are taken, and tax, journal and
     warnings are recomputed on the server. Existing vouchers are not changed."""
@@ -326,7 +333,7 @@ def save_reviewed_extraction(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except document_review.ReviewRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    return _document_detail(d, voucher_repo)
+    return _document_detail(d, docs, voucher_repo, party_repo)
 
 
 # ---- discard / re-queue (plan 0008, BE2) -----------------------------------

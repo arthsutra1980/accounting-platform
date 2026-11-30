@@ -18,7 +18,7 @@ from typing import Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, null, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.domain import document_status
 from app.domain.clients import fill_state_code
@@ -507,6 +507,15 @@ class SqlDocumentRepo:
         self._s.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(
             f"document-invoice:{company_id}:{party_gstin}:{invoice_number}",
             0))))
+        # a separate statement, so it sees what the previous lock holder committed
+        return self.find_by_invoice(
+            company_id, party_gstin=party_gstin,
+            invoice_number=invoice_number, exclude_id=exclude_id)
+
+    def find_by_invoice(
+            self, company_id: uuid.UUID, *, party_gstin: str,
+            invoice_number: str,
+            exclude_id: uuid.UUID) -> Optional[dto.Document]:
         d = self._s.scalar(
             select(m.Document)
             .where(m.Document.company_id == company_id,
@@ -964,6 +973,17 @@ class SqlVoucherRepo:
         stmt = (select(m.Voucher)
                 .where(m.Voucher.company_id == company_id,
                        m.Voucher.source_document_id == source_document_id)
+                .order_by(m.Voucher.source_item_key, m.Voucher.created_at,
+                          m.Voucher.id))
+        return [_voucher(v) for v in self._s.scalars(stmt)]
+
+    def list_for_source_documents(
+            self, *, company_id: uuid.UUID,
+            source_document_ids: Collection[uuid.UUID]) -> List[dto.Voucher]:
+        stmt = (select(m.Voucher)
+                .options(selectinload(m.Voucher.lines))
+                .where(m.Voucher.company_id == company_id,
+                       m.Voucher.source_document_id.in_(source_document_ids))
                 .order_by(m.Voucher.source_item_key, m.Voucher.created_at,
                           m.Voucher.id))
         return [_voucher(v) for v in self._s.scalars(stmt)]
