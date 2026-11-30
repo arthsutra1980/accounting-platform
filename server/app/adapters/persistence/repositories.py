@@ -17,7 +17,7 @@ from decimal import Decimal
 from types import EllipsisType
 from typing import Collection, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, null, select, update
+from sqlalchemy import and_, case, func, null, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -466,6 +466,17 @@ class SqlInvitationRepo:
 # ---------------------------------------------------------------------------
 # Document (tenant-data — RLS already scopes these queries)
 # ---------------------------------------------------------------------------
+def _stale_extraction(idle_for: timedelta):
+    """The one "this extraction job looks lost" rule: a not-discarded
+    ``queued`` / ``processing`` document untouched for ``idle_for``. Shared by
+    the stale sweep, the user re-queue and the inbox's ``stale`` flag.
+    ``updated_at`` and now() are both the database's clock."""
+    return and_(
+        m.Document.status.in_(sorted(document_status.IN_EXTRACTION)),
+        m.Document.discarded_at.is_(None),
+        m.Document.updated_at <= func.now() - idle_for)
+
+
 class SqlDocumentRepo:
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -599,15 +610,40 @@ class SqlDocumentRepo:
         return self._s.execute(stmt).rowcount
 
     def requeue(self, document_id: uuid.UUID, *,
-                allowed_from: Collection[str]) -> int:
+                allowed_from: Collection[str],
+                stale_after: Optional[timedelta] = None) -> int:
+        allowed = m.Document.status.in_(sorted(allowed_from))
+        # The stale rule is part of the WHERE, so a job that settles or a
+        # claim that lands meanwhile is never overtaken.
+        which = allowed if stale_after is None else or_(
+            allowed, _stale_extraction(stale_after))
         stmt = (update(m.Document)
                 .where(m.Document.id == document_id,
-                       m.Document.discarded_at.is_(None),
-                       m.Document.status.in_(sorted(allowed_from)))
-                .values(status=document_status.QUEUED, extraction_attempts=0,
+                       m.Document.discarded_at.is_(None), which)
+                .values(status=document_status.QUEUED,
+                        # A stale claim keeps its number, so the abandoned
+                        # attempt can never settle over the new one.
+                        extraction_attempts=case(
+                            (allowed, 0),
+                            else_=m.Document.extraction_attempts),
                         extraction_json=null(), party_gstin=None,
                         invoice_number=None))
         return self._s.execute(stmt).rowcount
+
+    def extraction_wait(self, document_ids: Collection[uuid.UUID], *,
+                        stale_after: timedelta) -> Dict[uuid.UUID, int]:
+        if not document_ids:
+            return {}
+        left = func.extract(
+            "epoch", m.Document.updated_at + stale_after - func.now())
+        stmt = (select(m.Document.id,
+                       case((_stale_extraction(stale_after), 0),
+                            else_=func.greatest(func.ceil(left), 1)))
+                .where(m.Document.id.in_(list(document_ids)),
+                       m.Document.status.in_(
+                           sorted(document_status.IN_EXTRACTION)),
+                       m.Document.discarded_at.is_(None)))
+        return {i: int(s) for i, s in self._s.execute(stmt)}
 
     def claim_extraction(self, document_id: uuid.UUID, *,
                          company_id: uuid.UUID) -> Optional[int]:
@@ -634,19 +670,17 @@ class SqlDocumentRepo:
         stmt = (update(m.Document)
                 .where(m.Document.id == document_id,
                        m.Document.status == document_status.PROCESSING,
-                       m.Document.extraction_attempts == attempt)
+                       m.Document.extraction_attempts == attempt,
+                       # discarded mid-read: the result is dropped
+                       m.Document.discarded_at.is_(None))
                 .values(**values))
         return self._s.execute(stmt).rowcount == 1
 
     def lock_stale_extractions(self, company_id: uuid.UUID, *,
                                idle_for: timedelta) -> List[dto.Document]:
-        # updated_at and now() are both the database's clock
         stmt = (select(m.Document)
                 .where(m.Document.company_id == company_id,
-                       m.Document.status.in_((document_status.QUEUED,
-                                              document_status.PROCESSING)),
-                       m.Document.discarded_at.is_(None),
-                       m.Document.updated_at <= func.now() - idle_for)
+                       _stale_extraction(idle_for))
                 .order_by(m.Document.created_at, m.Document.id)
                 .with_for_update(skip_locked=True, key_share=True))
         return [_document(d) for d in self._s.scalars(stmt)]
@@ -838,6 +872,14 @@ class SqlPartyRepo:
         stmt = (select(m.Party).where(m.Party.company_id == company_id)
                 .order_by(m.Party.name))
         return [_party(p) for p in self._s.scalars(stmt)]
+
+    def existing_names(self, company_id: uuid.UUID,
+                       names: Collection[str]) -> set[str]:
+        if not names:
+            return set()
+        return set(self._s.scalars(select(m.Party.name).where(
+            m.Party.company_id == company_id,
+            m.Party.name.in_(sorted(set(names))))))
 
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
                party_type: str = "both", gstin: Optional[str] = None,

@@ -16,7 +16,10 @@ re-check", plan 0008 BE4): the save runs the duplicate check again on the
 edited identity and is refused while it still matches.
 
 ``failed`` and ``rejected_duplicate`` documents can be re-queued by a user
-(``REQUEUEABLE``) to be read again.
+(``REQUEUEABLE``) to be read again. A ``queued`` / ``processing`` one
+(``IN_EXTRACTION``) can too, but only once its job looks lost: untouched for
+``extraction_job.STALE_AFTER``, the same rule the stale sweep uses (plan 0008
+BE5).
 
 ``TRANSITIONS`` lists every allowed move. Apart from that hand-back, the
 re-queue and the duplicate fix nothing moves backwards: reviewing or
@@ -52,6 +55,9 @@ ALL = tuple(TRANSITIONS)
 # What a user may re-queue. Not ``sources_of(QUEUED)``: that also holds the
 # job's own hand-back from ``processing``.
 REQUEUEABLE = frozenset({FAILED, REJECTED_DUPLICATE})
+
+# Owned by the extraction job; a user may re-queue these only once stale.
+IN_EXTRACTION = frozenset({QUEUED, PROCESSING})
 
 # A document that made vouchers is their evidence, and discarding it would also
 # let the same invoice be uploaded and booked again.

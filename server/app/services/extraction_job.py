@@ -8,7 +8,9 @@ the final write only lands if this run still owns the claim.
 
 A failed attempt hands the document back as ``queued`` and raises, so the queue
 retries it; the last attempt of the budget marks it ``failed`` with a user-safe
-message and raises, so the queue dead-letters it. ORM-free (P3).
+message and raises, so the queue dead-letters it. A document discarded (or
+taken over by a re-queue) while it was being read keeps nothing from this
+attempt, which then ends without an error. ORM-free (P3).
 """
 from __future__ import annotations
 
@@ -133,16 +135,24 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
         return
 
     def _write(docs: DocumentRepo, status: str, reading: dict | None,
-               identity: Optional[Tuple[str, str]] = None) -> None:
-        if not docs.settle_extraction(
+               identity: Optional[Tuple[str, str]] = None) -> bool:
+        """Settle this attempt. False: it no longer owns the document."""
+        if docs.settle_extraction(
                 document_id, attempt=attempt, status=status,
                 extraction_json=reading, identity=identity):
+            return True
+        current = docs.get(document_id)
+        if current is not None and current.discarded_at is not None:
+            _log.info("document %s was discarded while being read; attempt "
+                      "%s result dropped", document_id, attempt)
+        else:
             _log.warning("document %s was taken over; attempt %s result "
                          "dropped", document_id, attempt)
+        return False
 
-    def _settle(status: str, reading: dict | None = None) -> None:
+    def _settle(status: str, reading: dict | None = None) -> bool:
         with work(org_id, company_id) as repos:
-            _write(repos.docs, status, reading)
+            return _write(repos.docs, status, reading)
 
     def _settle_read(invoices: List[Invoice]) -> None:
         identity = document_identity(document.kind, invoices)
@@ -183,14 +193,19 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
         _settle(document_status.FAILED,
                 _failure_payload(document, exc.code, str(exc)))
     except Exception:
+        if attempt < MAX_ATTEMPTS:
+            owned = _settle(document_status.QUEUED)
+        else:
+            owned = _settle(document_status.FAILED,
+                            None if document is None else _failure_payload(
+                                document, "EXTRACTION_FAILED",
+                                _FAILED_MESSAGE))
+        if not owned:
+            # Discarded or taken over (``_write`` said which): a retry would
+            # find nothing to claim, so this attempt simply ends.
+            return
         _log.exception("extraction attempt %s/%s failed for document %s",
                        attempt, MAX_ATTEMPTS, document_id)
-        if attempt < MAX_ATTEMPTS:
-            _settle(document_status.QUEUED)
-        else:
-            _settle(document_status.FAILED,
-                    None if document is None else _failure_payload(
-                        document, "EXTRACTION_FAILED", _FAILED_MESSAGE))
         raise
 
 

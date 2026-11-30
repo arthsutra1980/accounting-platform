@@ -154,28 +154,66 @@ def _document_voucher_dict(v: dto.Voucher) -> dict:
             "reversal_voucher_id": _opt(v.reversal_voucher_id)}
 
 
-def _document_base(d: dto.Document, vouchers: list[dto.Voucher]) -> dict:
+def _document_base(d: dto.Document, vouchers: list[dto.Voucher],
+                   stale: bool) -> dict:
     return {"id": str(d.id), "filename": d.filename, "kind": d.kind,
             "status": d.status, "created_at": _timestamp(d.created_at),
             "confidence": _confidence(reading_invoices(d)),
+            # queued / processing and untouched past the stale-job timeout:
+            # the user may re-queue it (plan 0008 BE5)
+            "stale": stale,
             "vouchers": [_document_voucher_dict(v) for v in vouchers]}
 
 
-def document_summary_dict(d: dto.Document,
-                          vouchers: list[dto.Voucher]) -> dict:
+def _shown_invoices(d: dto.Document) -> list[dict]:
+    """The invoices the inbox shows: none for a failed document, whose reading
+    is a placeholder that holds only the error."""
+    if d.status == document_status.FAILED:
+        return []
+    return reading_invoices(d)
+
+
+def party_names_to_check(d: dto.Document) -> set[str]:
+    """The party names ``document_summary_dict`` needs looked up, so a list
+    can ask for a whole page in one query."""
+    if d.kind != "invoice":
+        return set()
+    return {i["party_name"] for i in _shown_invoices(d)
+            if isinstance(i.get("party_name"), str) and i["party_name"]}
+
+
+def _party_is_new(name, kind: str, known_names: set[str]) -> bool | None:
+    """Will bridging this invoice create a party? The bridge matches by exact
+    name (and uses a generic ledger when there is none). None: the document
+    kind never creates masters (GSTR-2A rows)."""
+    if kind != "invoice":
+        return None
+    return bool(name) and name not in known_names
+
+
+def document_summary_dict(d: dto.Document, vouchers: list[dto.Voucher], *,
+                          known_party_names: set[str],
+                          stale: bool = False) -> dict:
     """One inbox row. A file with several invoices (see ``invoice_count``) shows
-    the first one's party and number, and the sum of all the totals."""
-    invoices = reading_invoices(d)
+    the first one's party and number, and the sum of all the totals.
+    ``known_party_names`` must hold whichever of ``party_names_to_check(d)``
+    are parties of the company. ``party_is_new`` is true if bridging would
+    create a party for any invoice in it (the detail's per-invoice flag), and
+    None when there is nothing to bridge (not an invoice document, or no
+    reading yet / failed)."""
+    invoices = _shown_invoices(d)
     first = invoices[0] if invoices else {}
     totals = [i["invoice_total"] for i in invoices
               if isinstance(i.get("invoice_total"), (int, float))]
-    # a failed document's reading is a placeholder that holds only the error
-    readable = d.status != document_status.FAILED
-    return {**_document_base(d, vouchers),
-            "invoice_count": len(invoices) if readable else 0,
+    flags = [_party_is_new(i.get("party_name"), d.kind, known_party_names)
+             for i in invoices]
+    return {**_document_base(d, vouchers, stale),
+            "invoice_count": len(invoices),
             "party_name": first.get("party_name") or None,
             "invoice_number": first.get("invoice_number") or None,
-            "total": round(sum(totals), 2) if totals and readable else None}
+            "total": round(sum(totals), 2) if totals else None,
+            "party_is_new": (any(flags) if invoices and d.kind == "invoice"
+                             else None)}
 
 
 _INVOICE_FIELDS = ("direction", "party_name", "party_gstin", "invoice_number",
@@ -208,18 +246,15 @@ def _invoice_fields_dict(index: int, invoice: dict, kind: str,
         "party_gstin_known": (
             any(_gstin_key(p.gstin) == gstin for p in parties)
             if booked and gstin else None),
-        # Will bridging create a party? The bridge matches by exact name (and
-        # uses a generic ledger when there is none), so this can differ from
-        # ``party_gstin_known``.
-        "party_is_new": (
-            bool(name) and all(p.name != name for p in parties)
-            if booked else None),
+        # Can differ from ``party_gstin_known``: the bridge matches by name.
+        "party_is_new": _party_is_new(name, kind, {p.name for p in parties}),
     }
 
 
 def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
                          parties: list[dto.Party],
-                         original: dto.Document | None) -> dict:
+                         original: dto.Document | None, *,
+                         stale: bool = False) -> dict:
     """``original`` is the document a ``rejected_duplicate`` one repeats, if it
     is still in the inbox."""
     duplicate = None
@@ -235,12 +270,11 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
             "original_filename":
                 None if original is None else original.filename}
     return {
-        **_document_base(d, vouchers),
+        **_document_base(d, vouchers, stale),
         "extraction": d.extraction_json,
         "discarded_at": _timestamp(d.discarded_at),
-        "invoices": [] if d.status == document_status.FAILED else [
-            _invoice_fields_dict(n, i, d.kind, parties)
-            for n, i in enumerate(reading_invoices(d))],
+        "invoices": [_invoice_fields_dict(n, i, d.kind, parties)
+                     for n, i in enumerate(_shown_invoices(d))],
         # no stock masters yet: item lines are shown from the reading only
         "stock_masters": "deferred",
         "duplicate": duplicate,

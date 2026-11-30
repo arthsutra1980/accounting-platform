@@ -154,7 +154,9 @@ def test_a_rejected_duplicate_is_checked_again_when_requeued(client, engine):
     assert "DUPLICATE_DOCUMENT" not in str(row.extraction_json)
 
 
-@pytest.mark.parametrize("status", sorted(set(ds.ALL) - ds.REQUEUEABLE))
+# queued / processing are re-queued once stale: test_inbox_gaps.py (BE5)
+@pytest.mark.parametrize(
+    "status", sorted(set(ds.ALL) - ds.REQUEUEABLE - ds.IN_EXTRACTION))
 def test_only_a_failed_or_rejected_document_is_requeued(client, engine,
                                                         status):
     org, a, _b, _reader = _setup(client)

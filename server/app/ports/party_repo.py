@@ -8,7 +8,7 @@ can surface a 409 (mirrors ``DuplicateGSTIN`` on ``company_repo``).
 from __future__ import annotations
 
 import uuid
-from typing import List, Optional, Protocol
+from typing import Collection, List, Optional, Protocol
 
 from .dto import Party
 
@@ -25,6 +25,12 @@ class PartyRepo(Protocol):
                      name: str) -> Optional[Party]: ...
 
     def list_for_company(self, company_id: uuid.UUID) -> List[Party]: ...
+
+    def existing_names(self, company_id: uuid.UUID,
+                       names: Collection[str]) -> set[str]:
+        """Which of ``names`` are parties of the company (exact match), in one
+        query; the inbox list asks this for a whole page at once."""
+        ...
 
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
                party_type: str = "both", gstin: Optional[str] = None,

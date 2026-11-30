@@ -16,8 +16,9 @@ same invoice file sent to a company again returns the document it already has
 (D1.3).
 
 Plan 0008: a document can be discarded (soft, ADR-0022), and a ``failed`` or
-``rejected_duplicate`` one re-queued to be read again; saving a reviewed
-reading re-runs the duplicate check, which also fixes a falsely rejected one.
+``rejected_duplicate`` one (or one stuck ``queued`` / ``processing``)
+re-queued to be read again; saving a reviewed reading re-runs the duplicate
+check, which also fixes a falsely rejected one.
 """
 from __future__ import annotations
 
@@ -52,7 +53,8 @@ from app.settings import Settings
 
 from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
                       UploadedDocumentOut, UploadResultOut)
-from .serializers import document_detail_dict, document_summary_dict
+from .serializers import (document_detail_dict, document_summary_dict,
+                          party_names_to_check)
 from .security import (active_company_cfg, get_current_session,
                        require_permission, tenant_context)
 
@@ -63,6 +65,7 @@ Company = Annotated[CompanyConfig, Depends(active_company_cfg)]
 WriteCtx = Annotated[SessionData, Depends(tenant_context)]
 
 
+_STALE_MINUTES = int(extraction_job.STALE_AFTER.total_seconds() // 60)
 _FILENAME_MAX = 512                              # documents.filename
 _INVOICE_TYPES = (upload_types.PDF, upload_types.PNG, upload_types.JPG)
 _GSTR2A_TYPES = (upload_types.XLSX,)
@@ -259,22 +262,41 @@ def recompute_batch(batch: InvoiceBatch, company: Company,
 
 
 # ---- document history (tenant-scoped) --------------------------------------
+def _stale_ids(docs, rows: List[dto.Document]) -> set[uuid.UUID]:
+    """Which of ``rows`` are queued / processing past the stale-job timeout
+    (one query, and none when nothing is being read)."""
+    reading = [d.id for d in rows
+               if d.status in document_status.IN_EXTRACTION]
+    wait = docs.extraction_wait(reading,
+                                stale_after=extraction_job.STALE_AFTER)
+    return {i for i, seconds in wait.items() if seconds == 0}
+
+
 @router.get("/documents")
 def list_documents(session: WriteCtx,
                    _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
                    docs=Depends(get_document_repo),
-                   voucher_repo=Depends(get_voucher_repo)):
+                   voucher_repo=Depends(get_voucher_repo),
+                   party_repo=Depends(get_party_repo)):
     """The active company's inbox: one light row per document, with the
-    vouchers made from it. RLS scopes the queries, so a user in company A can
-    never see company B's documents."""
-    rows = docs.list_for_company(session.active_company_id)
+    vouchers made from it, whether bridging it would create a party
+    (``party_is_new``) and whether it is stuck being read (``stale``: it may
+    then be re-queued). The query count does not grow with the number of
+    documents. RLS scopes the queries, so a user in company A can never see
+    company B's documents."""
+    company_id = session.active_company_id
+    rows = docs.list_for_company(company_id)
     linked = defaultdict(list)
     for v in voucher_repo.list_for_source_documents(
-            company_id=session.active_company_id,
-            source_document_ids=[d.id for d in rows]):
+            company_id=company_id, source_document_ids=[d.id for d in rows]):
         linked[v.source_document_id].append(v)
-    return {"documents": [document_summary_dict(d, linked[d.id])
-                          for d in rows]}
+    known = party_repo.existing_names(
+        company_id, set().union(*map(party_names_to_check, rows)))
+    stale = _stale_ids(docs, rows)
+    return {"documents": [
+        document_summary_dict(d, linked[d.id], known_party_names=known,
+                              stale=d.id in stale)
+        for d in rows]}
 
 
 def _document_detail(d: dto.Document, docs, voucher_repo, party_repo) -> dict:
@@ -287,7 +309,8 @@ def _document_detail(d: dto.Document, docs, voucher_repo, party_repo) -> dict:
             d.company_id, party_gstin=d.party_gstin,
             invoice_number=d.invoice_number, exclude_id=d.id)
     return document_detail_dict(
-        d, linked, party_repo.list_for_company(d.company_id), original)
+        d, linked, party_repo.list_for_company(d.company_id), original,
+        stale=d.id in _stale_ids(docs, [d]))
 
 
 @router.get("/documents/{document_id}")
@@ -298,7 +321,8 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
                  party_repo=Depends(get_party_repo)):
     """One document: its reading (``extraction`` as stored, ``invoices`` as the
     inbox shows it), status, the vouchers made from it, whether bridging would
-    create each party, and why a duplicate was rejected."""
+    create each party, why a duplicate was rejected, and whether it is stuck
+    being read (``stale``: it may then be re-queued)."""
     d = docs.get(document_id)
     if d is None:          # RLS hides other tenants' rows → they read as 404
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
@@ -396,8 +420,11 @@ def discard_document(document_id: uuid.UUID, session: WriteCtx,
              response_model=UploadedDocumentOut,
              status_code=status.HTTP_202_ACCEPTED, responses={
     404: {"description": "No such document in the active company"},
-    409: {"description": "Not failed or rejected_duplicate, discarded, or no "
-                         "stored original"}})
+    409: {"description": "Not failed / rejected_duplicate / stale, discarded, "
+                         "or no stored original (``detail`` is a message); or "
+                         "queued / processing and not stale yet: ``detail`` "
+                         "is ``{code: \"still_processing\", message, "
+                         "retry_after_seconds}`` and nothing changed"}})
 def requeue_document(document_id: uuid.UUID, session: WriteCtx,
                      _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
                      docs=Depends(get_document_repo),
@@ -406,7 +433,13 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
     """Queue a ``failed`` or ``rejected_duplicate`` document to be read again,
     with a fresh retry budget. Its old reading is cleared; poll
     ``GET /documents`` as after an upload. The duplicate check runs again, so a
-    duplicate stays rejected while the original is still in the inbox."""
+    duplicate stays rejected while the original is still in the inbox.
+
+    A ``queued`` / ``processing`` document is re-queued only once it is
+    ``stale`` (untouched for 30 minutes: its job looks lost, the same rule the
+    stale sweep uses). It keeps its attempt count, so a late result from the
+    abandoned job is dropped. Before that the answer is 409 with
+    ``code: "still_processing"`` and ``retry_after_seconds``."""
     d = _lock_own_document(docs, document_id, session)
     if d.discarded_at is not None:
         raise HTTPException(status.HTTP_409_CONFLICT,
@@ -415,7 +448,17 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "this document has no stored original to read; upload it again")
-    if not docs.requeue(d.id, allowed_from=document_status.REQUEUEABLE):
+    if not docs.requeue(d.id, allowed_from=document_status.REQUEUEABLE,
+                        stale_after=extraction_job.STALE_AFTER):
+        if d.status in document_status.IN_EXTRACTION:
+            wait = docs.extraction_wait(
+                [d.id], stale_after=extraction_job.STALE_AFTER)
+            raise HTTPException(status.HTTP_409_CONFLICT, {
+                "code": "still_processing",
+                "message": "This document is still being read. It can be "
+                           "re-queued once it has been stuck for "
+                           f"{_STALE_MINUTES} minutes.",
+                "retry_after_seconds": max(wait.get(d.id, 1), 1)})
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"a {d.status!r} document cannot be re-queued")
     # The job reads the row, so it must not start before the commit.

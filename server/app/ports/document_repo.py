@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from types import EllipsisType
-from typing import Collection, List, Optional, Protocol, Tuple
+from typing import Collection, Dict, List, Optional, Protocol, Tuple
 import uuid
 
 from .dto import Document
@@ -97,10 +97,23 @@ class DocumentRepo(Protocol):
         ...
 
     def requeue(self, document_id: uuid.UUID, *,
-                allowed_from: Collection[str]) -> int:
+                allowed_from: Collection[str],
+                stale_after: Optional[timedelta] = None) -> int:
         """Send a not-discarded document whose status is in ``allowed_from``
         back to ``queued`` with a fresh retry budget, clearing its reading and
-        invoice identity. Returns the affected row count."""
+        invoice identity. With ``stale_after``, a ``queued`` / ``processing``
+        one untouched that long (the stale sweep's rule, checked in the same
+        statement) is sent back too, keeping its attempt number so the
+        abandoned attempt cannot settle over the new one. Returns the affected
+        row count."""
+        ...
+
+    def extraction_wait(self, document_ids: Collection[uuid.UUID], *,
+                        stale_after: timedelta) -> Dict[uuid.UUID, int]:
+        """For each of these documents still ``queued`` / ``processing`` (and
+        not discarded): seconds until it counts as stale under
+        ``stale_after``, 0 once it does. Other documents are left out. One
+        query."""
         ...
 
     # --- extraction job (plan 0007) ----------------------------------------
@@ -116,7 +129,8 @@ class DocumentRepo(Protocol):
                           extraction_json: Optional[dict] = None,
                           identity: Optional[Tuple[str, str]] = None) -> bool:
         """End the claim numbered ``attempt``. False (nothing written) if the
-        document is no longer ``processing`` under that claim. A None
+        document is no longer ``processing`` under that claim, or has been
+        discarded meanwhile. A None
         ``extraction_json`` leaves the stored reading alone; otherwise
         ``identity`` (party GSTIN, invoice number) is written with it, None
         clearing both."""
