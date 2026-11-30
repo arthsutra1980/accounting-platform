@@ -285,7 +285,7 @@ describe("Fix & re-check", () => {
     expect(onOpen).toHaveBeenCalledWith("d0");
   });
 
-  it("marks GSTIN and invoice no. when the identity is required", async () => {
+  it("marks the blank GSTIN / invoice no. when the identity is required", async () => {
     vi.mocked(api.putExtraction).mockRejectedValue(
       new api.ApiError("Please check…", 422, {
         code: "identity_required",
@@ -300,7 +300,8 @@ describe("Fix & re-check", () => {
       { party_gstin: "" },
     ]);
     expect(input("party_gstin").getAttribute("aria-invalid")).toBe("true");
-    expect(input("invoice_number").getAttribute("aria-invalid")).toBe("true");
+    // only the blank field is marked
+    expect(input("invoice_number").getAttribute("aria-invalid")).not.toBe("true");
     expect(alerts()).toEqual([
       "Enter the supplier GSTIN and invoice number to re-check this document.",
     ]);

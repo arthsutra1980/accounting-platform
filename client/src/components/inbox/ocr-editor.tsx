@@ -237,9 +237,18 @@ export function OcrEditor({
       } else if (failure.kind === "identity_required") {
         // identity only exists for one-invoice documents
         setCurrent(0);
+        // flag only the blank field(s); if neither is blank the server
+        // still couldn't use them, so flag both
+        const gstinBlank = !forms[0].party_gstin.trim();
+        const numberBlank = !forms[0].invoice_number.trim();
+        const both = gstinBlank === numberBlank;
         setErrors({
-          party_gstin: "Enter the supplier GSTIN",
-          invoice_number: "Enter the invoice number",
+          ...(both || gstinBlank
+            ? { party_gstin: "Enter the supplier GSTIN" }
+            : {}),
+          ...(both || numberBlank
+            ? { invoice_number: "Enter the invoice number" }
+            : {}),
         });
         setProblem(failure.message);
       } else {
