@@ -109,7 +109,7 @@ rewrite, which has no tool yet.
 
 ### Database
 
-Apply migration `e5d2a9c14f73` **before** deploying this code; see
+Apply migrations up to the head (`b3f7a9d21c84`) **before** deploying this code; see
 [Apply the migration](#apply-the-migration-to-production).
 
 ## Run it
@@ -237,9 +237,11 @@ A smoke test after any deploy: upload one invoice and poll `GET /api/v1/document
 
 ```text
 queued ──claim──▶ processing ──success──▶ extracted
-  ▲                   │
+  ▲                   │      └─ same invoice already held ──▶ rejected_duplicate
   └── attempt failed ─┤ (retries left)
                       └── last attempt, or unreadable GSTR-2A ──▶ failed
+
+failed / rejected_duplicate / stale queued·processing ──POST /requeue──▶ queued
 ```
 
 - **Budget:** 1 try and 3 retries. RQ waits 10 s, 60 s and 300 s. Inline retries at once. The count
@@ -250,9 +252,15 @@ queued ──claim──▶ processing ──success──▶ extracted
   (`EXTRACTION_FAILED`, `GSTR2A_PARSE_FAILED` or `GSTR2A_NO_ROWS`). Details are only in the log.
 - **Dead-letter:** after the last attempt RQ keeps the job in the `extraction` queue's
   `FailedJobRegistry` for 14 days. An unreadable GSTR-2A is not an RQ failure. Inline keeps none.
-- **Remedy for `failed`:** fix the cause, then **upload the file again**. A failed document does not
-  count as a duplicate. `rq requeue` does nothing here, because a job only claims a `queued`
-  document. There is no re-queue API.
+- **Remedy for `failed`:** fix the cause, then re-queue it from the inbox
+  (`POST /api/v1/documents/{id}/requeue`: fresh retry budget, old reading cleared), or upload the file
+  again (a failed document does not count as a duplicate). `rq requeue` does nothing here, because a
+  job only claims a `queued` document.
+- **`rejected_duplicate`** is not a failure: the company already holds that invoice. A misread
+  invoice number is corrected with Fix & re-check (a reviewed-reading save), not by re-reading. See
+  [the inbox](../accounting-engine.md#documents-inbox).
+- **Discarded mid-read:** a document discarded while `processing` is never written to; the job logs
+  INFO `document … was discarded while being read` and exits without a retry.
 - **Redelivery is safe:** only a `queued` document can be claimed, and a result is saved only by the
   attempt that still holds the claim.
 
@@ -264,6 +272,11 @@ committed (the upload still answers `202`). If attempts remain, it sets the docu
 enqueues it again; otherwise it marks it `failed`. A document merely waiting in a long backlog may be
 enqueued twice, which is harmless. Without the sweep, such documents stay stuck.
 
+A user can also re-queue a stale document from the inbox: list and detail rows carry `stale: true`
+under the **same** 30-minute rule (one SQL predicate shared with the sweep). Unlike a `failed`
+re-queue it keeps the attempt count, so the abandoned job's late result is dropped. Before 30 minutes
+the API answers `409` `code: "still_processing"` with `retry_after_seconds`.
+
 ### What to alert on
 
 | Signal | Likely cause |
@@ -271,7 +284,8 @@ enqueued twice, which is harmless. Without the sweep, such documents stay stuck.
 | Log `extraction attempt N/4 failed for document …` repeating | OCR service, Google quota or storage trouble |
 | Log `an after-commit callback failed` (API) | The queue Redis was unreachable at upload time |
 | Log `could not re-run extraction of document …` (sweep) | Queue unreachable; with `inline`, the reading failed |
-| Log `was taken over; attempt N result dropped` | A job outlived the 30-minute limit |
+| Log `was taken over; attempt N result dropped` | A job outlived the 30-minute limit, or a user re-queued it as stale |
+| Log `was discarded while being read` (INFO) | A user discarded the document mid-read; expected, no action |
 | `rq info`: queue depth growing, or no workers | Too few workers, or they are down |
 | `rq info`: failed jobs rising | Documents are exhausting their retries |
 | The sweep has not run or exits non-zero | Lost jobs are no longer recovered |
@@ -291,10 +305,16 @@ ROLLBACK;
 
 ## Apply the migration to production
 
-Migration `e5d2a9c14f73` (`documents.status` also allows `queued` and `processing`; new column
-`documents.extraction_attempts`) is the head of this branch. It is additive, so the previous code
-keeps working on the migrated schema. Apply it **before** deploying the new code. It takes a brief
-exclusive lock on `documents`.
+The head of this branch is now `b3f7a9d21c84`. Production may need all three of:
+
+| Revision | Plan | Change |
+|---|---|---|
+| `e5d2a9c14f73` | 0007 | `documents.status` also allows `queued` and `processing`; new column `documents.extraction_attempts` |
+| `a8c4e1f6b250` | 0008 | `documents.status` also allows `rejected_duplicate`; nullable `documents.party_gstin` / `invoice_number` (not backfilled) + an index on (company_id, party_gstin, invoice_number) |
+| `b3f7a9d21c84` | 0008 | Nullable `documents.discarded_at` (soft discard) |
+
+All are additive, so the previous code keeps working on the migrated schema. Apply them **before**
+deploying the new code. Each takes a brief exclusive lock on `documents`.
 
 > **Danger.** A bare `alembic downgrade base` run against the production database has already wiped
 > its data once.
@@ -359,11 +379,11 @@ pg_dump "$(printf '%s' "${PROD_DATABASE_URL:?not set}" | sed 's/^postgresql+psyc
 nothing. Name the target revision; `<current>:head` fails for some starting points.
 
 ```bash
-DATABASE_URL="${PROD_DATABASE_URL:?not set}" alembic -c server/alembic.ini upgrade <current>:e5d2a9c14f73 --sql
+DATABASE_URL="${PROD_DATABASE_URL:?not set}" alembic -c server/alembic.ini upgrade <current>:b3f7a9d21c84 --sql
 ```
 
-If the preview shows **more than** the `e5d2a9c14f73` change, production is behind by several
-revisions. Stop and review each one before continuing.
+The preview must show only the revisions in the table above that production lacks. If it shows
+**more**, production is behind by other revisions too. Stop and review each one before continuing.
 
 **6. Upgrade. `upgrade head` only.**
 
@@ -371,7 +391,7 @@ revisions. Stop and review each one before continuing.
 DATABASE_URL="${PROD_DATABASE_URL:?not set}" alembic -c server/alembic.ini upgrade head
 ```
 
-**7. Verify, then clear the variable.** `current` must show `e5d2a9c14f73 (head)`.
+**7. Verify, then clear the variable.** `current` must show `b3f7a9d21c84 (head)`.
 
 ```bash
 DATABASE_URL="${PROD_DATABASE_URL:?not set}" alembic -c server/alembic.ini current
@@ -383,7 +403,8 @@ unset PROD_DATABASE_URL
 
 **If something goes wrong:** the upgrade runs in a transaction, so a failed upgrade leaves the schema
 as it was. If the new code misbehaves, **redeploy the old code and leave the schema in place**. Let
-`queued` and `processing` documents finish first: the old code does not know those states. Fix schema
+`queued` and `processing` documents finish first: the old code does not know those states (nor
+`rejected_duplicate`, nor the discard flag: pre-0008 code would show discarded documents again). Fix schema
 problems with a new forward migration, or restore the backup. Do not downgrade.
 
 ## Staging checklist (pending host choice)

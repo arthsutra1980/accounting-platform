@@ -212,10 +212,11 @@ purchase register by `/reconcile`; booking them would count those purchases twic
 **Duplicate uploads.** When a company sends `/extract` a file it already holds (same SHA-256,
 whatever the name), nothing is saved or queued. That file's entry is the existing document, with its
 current status and reading and `duplicate: true`. This also applies to a repeat within one request.
-A `failed` document does not count, so the file can be retried. Companies are matched separately, so
+A `failed` or discarded document does not count, so the file can be retried or added again. Companies are matched separately, so
 one never learns what another has uploaded. A per-file lock held until commit stops two simultaneous
 uploads both saving it; the database index is not unique. GSTR-2A imports are not deduplicated.
-Only identical bytes match: a re-scan of the same paper invoice is a different file.
+Only identical bytes match here: a re-scan of the same paper invoice is a different file, and is
+caught after it is read by the [invoice duplicate check](#duplicate-invoices-rejected_duplicate).
 
 `PUT /api/v1/documents/{id}/extraction` saves the reviewed reading. Send one entry per stored
 invoice, in order. Only printed fields are taken; tax, journal and warnings are recomputed. An
@@ -240,13 +241,122 @@ value; `items`, when sent, replaces all of that invoice's lines.
 | `reviewed` | A reviewed reading is saved | `reviewed`, `partially_bridged`, `bridged` |
 | `partially_bridged` | Bridged, with at least one invoice not booked | `partially_bridged`, `bridged` |
 | `bridged` | Every invoice had a voucher when it was bridged | `bridged` |
-| `failed` | The file could not be read. Upload it again | none |
+| `failed` | The file could not be read. Re-queue it, or upload it again | `queued` (re-queue) |
+| `rejected_duplicate` | The company already holds this invoice (same supplier GSTIN + invoice number). Never bridged | `reviewed` (Fix & re-check), `queued` (re-queue) |
 
-Apart from a retry handing `processing` back to `queued`, it never moves backwards: saving a review of a bridged or partly bridged document keeps its status.
+Apart from a retry handing `processing` back to `queued`, a user's re-queue and the Fix & re-check
+of a duplicate, it never moves backwards: saving a review of a bridged or partly bridged document
+keeps its status. The rules live in `domain/document_status.py`. A **discarded** document keeps its
+status; discarding is a separate flag (`discarded_at`), see [the inbox](#documents-inbox).
 `GET /api/v1/documents/{id}` returns the status, the reading and the vouchers made from it.
 
 `services/fy_resolver.py` picks the financial year for a date: exactly one open year, otherwise
 `NO_FY`, `FY_CLOSED`, `FY_LOCKED`, `AMBIGUOUS` or `BAD_DATE`.
+
+## Documents: inbox
+
+The Document Inbox (plan 0008) is built on the routes above plus three more: discard, re-queue and
+the duplicate re-check on save. The client polls `GET /documents` while any document is `queued` or
+`processing`.
+
+### List and detail payloads
+
+`GET /api/v1/documents` returns one light row per live (not discarded) document of the active
+company, newest first, with the vouchers made from it. The query count does not grow with the
+number of documents. Beyond the identity and status fields each row carries:
+
+| Field | Meaning |
+|---|---|
+| `invoice_count`, `party_name`, `invoice_number`, `total` | From the reading (first invoice; `total` sums every invoice). `null` before it is read |
+| `party_is_new` | `true` if bridging would create a party for any invoice (exact name match against the party masters); `null` for non-invoice kinds and when there is nothing to bridge yet (queued, processing, failed) |
+| `stale` | `true` only for a live `queued` / `processing` document untouched for 30 minutes (`extraction_job.STALE_AFTER`): its job looks lost and it may be re-queued |
+| `confidence` | Always `null` today: the reader does not report one yet |
+
+`GET /api/v1/documents/{id}` adds the stored `extraction`, the inbox view of each invoice (with a
+per-invoice `party_is_new`), `stale`, `discarded_at`, `stock_masters: "deferred"` (stock is not built;
+no stock item is created on posting) and, for a `rejected_duplicate` document, `duplicate`:
+`{reason, original_document_id, original_filename}` (the original's fields are `null` once it is no
+longer in the inbox). A discarded document can still be read by id.
+
+### Duplicate invoices (`rejected_duplicate`)
+
+Same-file uploads are caught by SHA-256 before anything is saved (see above). A **re-scan** of an
+invoice the company already holds is caught after it is read:
+
+- **Identity.** Only a one-invoice `invoice` document has one: its supplier GSTIN (trimmed,
+  upper-cased) and invoice number (upper-cased, punctuation dropped, leading zeros in digit groups
+  dropped; the same `invoice_key` as reconciliation). A multi-invoice file or a GSTR-2A import never
+  has one, so it is never rejected. The identity is stored in `documents.party_gstin` /
+  `invoice_number` with every reading.
+- **Match.** Another document of the same company with the same identity that is a live `invoice`
+  and not `queued`, `processing`, `failed` or `rejected_duplicate`. The oldest match is the original.
+- **Verdict.** The extraction job saves the reading but sets `rejected_duplicate` with a
+  `DUPLICATE_DOCUMENT` error naming the original's file. It is never bridged (`409`).
+- **Race safety.** The check and the write run under a transaction-scoped advisory lock on
+  (company, GSTIN, invoice number), taken by the extraction job and by a reviewed-reading save, so two
+  documents cannot both pass as the same invoice.
+
+### Saving edits: the duplicate re-check and "Fix & re-check"
+
+Every `PUT /documents/{id}/extraction` recomputes the identity from the edited reading, writes it,
+and runs the duplicate check again (excluding the document itself). So:
+
+- Editing a document **into** a duplicate of another live document is refused with `409`
+  `code: "duplicate"`, and nothing is saved.
+- **Fix & re-check:** a `rejected_duplicate` document can be saved without reading it again. If the
+  corrected GSTIN / invoice number is clean, it becomes `reviewed` (into Review) and the duplicate
+  info clears. If it still matches, it stays `rejected_duplicate` and the save is refused with `409`
+  `code: "duplicate"`. Both fields must be filled in: a blank or incomplete GSTIN or invoice number
+  on a rejected document is refused with `422` `code: "identity_required"` (other statuses may still
+  save a reading with no identity).
+
+### Discard
+
+`DELETE /api/v1/documents/{id}` (`documents:write`) answers `204`. It is a **soft** discard
+(ADR-0022): `discarded_at` is set, the row and the stored original are kept as audit evidence, and
+nothing is ever hard-deleted. A discarded document leaves the inbox list, no longer counts for the
+SHA-256 or invoice duplicate checks (so the same file or invoice can be added again), and cannot be
+reviewed, bridged or re-queued (`409`). A `bridged` or `partially_bridged` document cannot be
+discarded (`409`): it is the evidence for its vouchers. Discarding twice is harmless.
+
+A document may be discarded while it is being read: the job's result is then dropped (nothing is
+written), it logs an INFO line and exits without a retry.
+
+### Re-queue
+
+`POST /api/v1/documents/{id}/requeue` (`documents:write`) answers `202` with the same entry shape as
+an upload (`status: "queued"`), and the job runs after the commit. The old reading and identity are
+cleared, and the duplicate check runs again when it is read, so a real duplicate is rejected again
+while its original is in the inbox (use Fix & re-check for a misread invoice number instead).
+
+| Current state | Result |
+|---|---|
+| `failed`, `rejected_duplicate` | Re-queued with a fresh retry budget |
+| `queued` / `processing`, `stale` | Re-queued; it **keeps** its attempt count, so a late result from the abandoned job is dropped |
+| `queued` / `processing`, not stale yet | `409` `code: "still_processing"` with `retry_after_seconds`; nothing changes |
+| Discarded, no stored original, or any other status | `409` with a message |
+
+### Error codes
+
+Most refusals have a plain-string `detail`. These three carry an object, so a client can branch on
+`detail.code`:
+
+| Route | Status | `detail` |
+|---|---|---|
+| `PUT /documents/{id}/extraction` | `409` | `{code: "duplicate", message, original: {id, filename, status}}` |
+| `PUT /documents/{id}/extraction` | `422` | `{code: "identity_required", message}` (a `rejected_duplicate` document saved without GSTIN + invoice number) |
+| `POST /documents/{id}/requeue` | `409` | `{code: "still_processing", message, retry_after_seconds}` |
+
+### The inbox flow
+
+1. Upload → `queued` → `processing` → `extracted` (or `failed` / `rejected_duplicate`), seen by polling.
+2. Review: Edit OCR saves through `PUT …/extraction` (→ `reviewed`). CGST/SGST/IGST are never taken
+   from the client: the server recomputes them, with the intra- or inter-state split decided by
+   `classify()` under the company (P4).
+3. **Approve & post is two steps (P4):** `POST …/bridge` makes the draft(s), one per invoice; the
+   user then posts each with `POST /vouchers/{id}/post`. Nothing is posted by the bridge.
+4. A posted document shows under Processed. A failed or rejected one can be re-queued; any document
+   not yet bridged can be discarded.
 
 ## Documents: bridge to drafts
 
@@ -289,7 +399,7 @@ manual voucher.
 | Response | When |
 |---|---|
 | `404` | No such document in the active company |
-| `409` | The status does not allow bridging (`uploaded`, `queued`, `processing`) |
+| `409` | The status does not allow bridging (`uploaded`, `queued`, `processing`, `rejected_duplicate`), or the document is discarded |
 | `413` | More than 500 invoices |
 | `422` | GSTR-2A, not an invoice document, or `failed`; or no invoice is bridgeable (`detail` is then `{message, items}`, or a message with an empty `items` for an empty reading) |
 
