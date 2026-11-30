@@ -80,6 +80,9 @@ def save_reviewed_extraction(docs: DocumentRepo, document_id: uuid.UUID,
     if document.kind != "invoice":
         raise ReviewRejected(
             f"a {document.kind!r} document is not reviewed for bridging")
+    if document.discarded_at is not None:
+        raise document_status.InvalidTransition(
+            "a discarded document cannot be reviewed")
     status = document_status.after_review(document.status)
     stored = (document.extraction_json or {}).get("invoices") or []
     if len(edits) != len(stored):

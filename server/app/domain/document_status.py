@@ -11,10 +11,14 @@ column default and the state of older rows.
 
 ``rejected_duplicate`` is the extraction job's verdict that the company already
 holds this invoice (same supplier GSTIN + invoice number, plan 0008). It is
-terminal: such a document cannot be reviewed or bridged.
+a dead end for review and bridging.
 
-``TRANSITIONS`` lists every allowed move. Apart from that hand-back nothing
-moves backwards: reviewing or re-bridging a document that is already (partially) bridged keeps its status.
+``failed`` and ``rejected_duplicate`` documents can be re-queued by a user
+(``REQUEUEABLE``) to be read again.
+
+``TRANSITIONS`` lists every allowed move. Apart from that hand-back and the
+re-queue nothing moves backwards: reviewing or re-bridging a document that is
+already (partially) bridged keeps its status.
 ``bridged`` / ``partially_bridged`` are set by the bridge (D1.2).
 """
 from __future__ import annotations
@@ -37,11 +41,19 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     REVIEWED: frozenset({REVIEWED, PARTIALLY_BRIDGED, BRIDGED}),
     PARTIALLY_BRIDGED: frozenset({PARTIALLY_BRIDGED, BRIDGED}),
     BRIDGED: frozenset({BRIDGED}),
-    FAILED: frozenset(),
-    REJECTED_DUPLICATE: frozenset(),
+    FAILED: frozenset({QUEUED}),
+    REJECTED_DUPLICATE: frozenset({QUEUED}),
 }
 
 ALL = tuple(TRANSITIONS)
+
+# What a user may re-queue. Not ``sources_of(QUEUED)``: that also holds the
+# job's own hand-back from ``processing``.
+REQUEUEABLE = frozenset({FAILED, REJECTED_DUPLICATE})
+
+# A document that made vouchers is their evidence, and discarding it would also
+# let the same invoice be uploaded and booked again.
+UNDISCARDABLE = frozenset({PARTIALLY_BRIDGED, BRIDGED})
 
 
 class InvalidTransition(ValueError):

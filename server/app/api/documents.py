@@ -14,6 +14,9 @@ a reviewed reading can be saved back onto it (D1.0), and the bridge
 route turns that reading into draft vouchers without posting them (D1.2). The
 same invoice file sent to a company again returns the document it already has
 (D1.3).
+
+Plan 0008: a document can be discarded (soft, ADR-0022), and a ``failed`` or
+``rejected_duplicate`` one re-queued to be read again.
 """
 from __future__ import annotations
 
@@ -46,7 +49,7 @@ from app.services.extraction import (flag_duplicates, flag_stock_conflicts,
 from app.settings import Settings
 
 from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
-                      UploadResultOut)
+                      UploadedDocumentOut, UploadResultOut)
 from .security import (active_company_cfg, get_current_session,
                        require_permission, tenant_context)
 
@@ -272,6 +275,8 @@ def _document_detail(d: dto.Document, voucher_repo) -> dict:
     return {"id": str(d.id), "filename": d.filename, "kind": d.kind,
             "status": d.status, "extraction": d.extraction_json,
             "created_at": d.created_at.isoformat() if d.created_at else None,
+            "discarded_at": d.discarded_at.isoformat()
+            if d.discarded_at else None,
             "vouchers": [
                 {"id": str(v.id), "status": v.status, "number": v.number,
                  "source_item_key": v.source_item_key,
@@ -322,6 +327,70 @@ def save_reviewed_extraction(
     except document_review.ReviewRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     return _document_detail(d, voucher_repo)
+
+
+# ---- discard / re-queue (plan 0008, BE2) -----------------------------------
+def _lock_own_document(docs, document_id: uuid.UUID,
+                       session: SessionData) -> dto.Document:
+    """The active company's document, row-locked; anything else is a 404."""
+    d = docs.get_for_update(document_id)
+    if d is None or d.company_id != session.active_company_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
+    return d
+
+
+@router.delete("/documents/{document_id}",
+               status_code=status.HTTP_204_NO_CONTENT, responses={
+    404: {"description": "No such document in the active company"},
+    409: {"description": "The document has been (partially) bridged"}})
+def discard_document(document_id: uuid.UUID, session: WriteCtx,
+                     _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
+                     docs=Depends(get_document_repo)):
+    """Soft-discard a document: it leaves the inbox and no longer counts as a
+    duplicate, so the same file or invoice can be added again. The row and the
+    stored original are kept as audit evidence. A (partially) bridged document
+    is refused. Discarding twice is harmless."""
+    d = _lock_own_document(docs, document_id, session)
+    if d.discarded_at is not None:
+        return
+    if not docs.discard(d.id, refused_from=document_status.UNDISCARDABLE):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"a {d.status!r} document cannot be discarded")
+
+
+@router.post("/documents/{document_id}/requeue",
+             response_model=UploadedDocumentOut,
+             status_code=status.HTTP_202_ACCEPTED, responses={
+    404: {"description": "No such document in the active company"},
+    409: {"description": "Not failed or rejected_duplicate, discarded, or no "
+                         "stored original"}})
+def requeue_document(document_id: uuid.UUID, session: WriteCtx,
+                     _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
+                     docs=Depends(get_document_repo),
+                     on_commit=Depends(get_on_commit),
+                     task_queue: TaskQueue = Depends(get_task_queue)):
+    """Queue a ``failed`` or ``rejected_duplicate`` document to be read again,
+    with a fresh retry budget. Its old reading is cleared; poll
+    ``GET /documents`` as after an upload. The duplicate check runs again, so a
+    duplicate stays rejected while the original is still in the inbox."""
+    d = _lock_own_document(docs, document_id, session)
+    if d.discarded_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "a discarded document cannot be re-queued")
+    if d.storage_ref is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "this document has no stored original to read; upload it again")
+    if not docs.requeue(d.id, allowed_from=document_status.REQUEUEABLE):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"a {d.status!r} document cannot be re-queued")
+    # The job reads the row, so it must not start before the commit.
+    on_commit(partial(task_queue.enqueue, EXTRACT_DOCUMENT_JOB,
+                      extraction_job.extraction_job_payload(d)))
+    return JSONResponse(
+        {"id": str(d.id), "filename": d.filename,
+         "status": document_status.QUEUED, "invoices": [],
+         "duplicate": False}, status_code=status.HTTP_202_ACCEPTED)
 
 
 # ---- reviewed reading → draft vouchers (plan 0005, D1.2) --------------------

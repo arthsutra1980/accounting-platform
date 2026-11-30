@@ -344,6 +344,9 @@ class _ItemError(Exception):
 
 def _check_document(document: dto.Document) -> list:
     """Refuse a document that must never be booked; return its stored invoices."""
+    if document.discarded_at is not None:
+        raise document_status.InvalidTransition(
+            "a discarded document cannot be bridged")
     if document.kind != "invoice":
         # GSTR-2A is matched against the purchase register (SOP 12), so booking
         # it would count those purchases twice.

@@ -27,9 +27,9 @@ class DocumentRepo(Protocol):
                                    content_sha256: str,
                                    kind: str) -> Optional[Document]:
         """The company's oldest document of ``kind`` holding these bytes, not
-        counting ``failed`` ones. First locks (company, hash) until the
-        transaction ends, so two uploads of one file cannot both find nothing.
-        Never matches another company's row."""
+        counting ``failed`` or discarded ones. First locks (company, hash)
+        until the transaction ends, so two uploads of one file cannot both find
+        nothing. Never matches another company's row."""
         ...
 
     def find_by_invoice_for_extraction(
@@ -38,14 +38,15 @@ class DocumentRepo(Protocol):
             exclude_id: uuid.UUID) -> Optional[Document]:
         """The company's oldest successfully read ``invoice`` document, other
         than ``exclude_id``, with this normalised identity; ``queued``,
-        ``processing``, ``failed`` and ``rejected_duplicate`` ones do not
-        count. First locks (company, identity) until the transaction ends, so
-        two jobs reading one invoice cannot both find nothing. Never matches
-        another company's row."""
+        ``processing``, ``failed``, ``rejected_duplicate`` and discarded ones
+        do not count. First locks (company, identity) until the transaction
+        ends, so two jobs reading one invoice cannot both find nothing. Never
+        matches another company's row."""
         ...
 
     def list_for_company(self, company_id: uuid.UUID) -> List[Document]:
-        """Documents for a company (RLS already scopes to the active company)."""
+        """Documents for a company (RLS already scopes to the active company),
+        without the discarded ones."""
         ...
 
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, filename: str,
@@ -73,12 +74,26 @@ class DocumentRepo(Protocol):
         Returns the affected row count (0 = left as it was)."""
         ...
 
+    def discard(self, document_id: uuid.UUID, *,
+                refused_from: Collection[str]) -> int:
+        """Soft-delete: stamp ``discarded_at`` unless it is already set or the
+        status is in ``refused_from``. The row and its original are kept.
+        Returns the affected row count."""
+        ...
+
+    def requeue(self, document_id: uuid.UUID, *,
+                allowed_from: Collection[str]) -> int:
+        """Send a not-discarded document whose status is in ``allowed_from``
+        back to ``queued`` with a fresh retry budget, clearing its reading and
+        invoice identity. Returns the affected row count."""
+        ...
+
     # --- extraction job (plan 0007) ----------------------------------------
     def claim_extraction(self, document_id: uuid.UUID, *,
                          company_id: uuid.UUID) -> Optional[int]:
-        """Atomically move the company's ``queued`` document to ``processing``
-        and count the attempt. Returns the attempt number, or None if there was
-        nothing to claim."""
+        """Atomically move the company's ``queued`` (not discarded) document to
+        ``processing`` and count the attempt. Returns the attempt number, or
+        None if there was nothing to claim."""
         ...
 
     def settle_extraction(self, document_id: uuid.UUID, *, attempt: int,
@@ -95,7 +110,8 @@ class DocumentRepo(Protocol):
     def lock_stale_extractions(self, company_id: uuid.UUID, *,
                                idle_for: timedelta) -> List[Document]:
         """The company's ``queued`` / ``processing`` documents untouched for
-        ``idle_for``, row-locked; rows another transaction holds are skipped."""
+        ``idle_for`` (discarded ones excepted), row-locked; rows another
+        transaction holds are skipped."""
         ...
 
     def reset_extraction(self, document_id: uuid.UUID, *, status: str,

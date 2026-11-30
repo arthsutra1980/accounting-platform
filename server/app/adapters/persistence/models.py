@@ -283,6 +283,10 @@ class Document(TimestampMixin, Base):
     # app.domain.document_status
     status: Mapped[str] = mapped_column(String(32), nullable=False,
                                        server_default=text("'uploaded'"))
+    # Soft delete (ADR-0022): set = hidden from the inbox and from both
+    # duplicate lookups. The row and the stored original are kept.
+    discarded_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
     # Times an extraction job has claimed this document (its retry budget).
     extraction_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0"))

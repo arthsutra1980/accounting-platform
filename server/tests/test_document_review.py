@@ -228,6 +228,8 @@ def test_status_machine_is_explicit_and_never_goes_backwards():
         for target in allowed - {ds.FAILED, ds.REJECTED_DUPLICATE}:
             if (current, target) == (ds.PROCESSING, ds.QUEUED):
                 continue                        # the retry / reclaim hand-back
+            if current in ds.REQUEUEABLE and target == ds.QUEUED:
+                continue                        # a user's re-queue
             assert order.index(target) >= order.index(current)
     assert ds.TRANSITIONS[ds.BRIDGED] == {ds.BRIDGED}
     assert set(ds.ALL) == set(order) | {ds.FAILED, ds.REJECTED_DUPLICATE}

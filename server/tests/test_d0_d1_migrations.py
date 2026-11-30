@@ -18,6 +18,7 @@ _D13 = "b7d41c9a2e58"
 _D30 = "c3a1f5d80b27"
 _ASYNC = "e5d2a9c14f73"
 _DEDUPE = "a8c4e1f6b250"
+_DISCARD = "b3f7a9d21c84"
 
 
 def _tenant_ids():
@@ -66,7 +67,8 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_DEDUPE]
+    assert scripts.get_heads() == [_DISCARD]
+    assert scripts.get_revision(_DISCARD).down_revision == _DEDUPE
     assert scripts.get_revision(_DEDUPE).down_revision == _ASYNC
     assert scripts.get_revision(_ASYNC).down_revision == _D30
     assert scripts.get_revision(_D30).down_revision == _D13

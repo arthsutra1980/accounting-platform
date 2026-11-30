@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Collection, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, null, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -118,7 +118,8 @@ def _document(d: m.Document) -> dto.Document:
                         byte_size=d.byte_size, content_type=d.content_type,
                         extraction_attempts=d.extraction_attempts,
                         party_gstin=d.party_gstin,
-                        invoice_number=d.invoice_number)
+                        invoice_number=d.invoice_number,
+                        discarded_at=d.discarded_at)
 
 
 def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:
@@ -493,6 +494,7 @@ class SqlDocumentRepo:
             .where(m.Document.company_id == company_id,
                    m.Document.content_sha256 == content_sha256,
                    m.Document.kind == kind,
+                   m.Document.discarded_at.is_(None),
                    m.Document.status != document_status.FAILED)
             .order_by(m.Document.created_at, m.Document.id)
             .limit(1))
@@ -512,6 +514,7 @@ class SqlDocumentRepo:
                    m.Document.invoice_number == invoice_number,
                    m.Document.id != exclude_id,
                    m.Document.kind == "invoice",
+                   m.Document.discarded_at.is_(None),
                    m.Document.status.not_in((document_status.QUEUED,
                                              document_status.PROCESSING,
                                              document_status.FAILED,
@@ -521,7 +524,9 @@ class SqlDocumentRepo:
         return _document(d) if d else None
 
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.Document]:
-        stmt = (select(m.Document).where(m.Document.company_id == company_id)
+        stmt = (select(m.Document)
+                .where(m.Document.company_id == company_id,
+                       m.Document.discarded_at.is_(None))
                 .order_by(m.Document.created_at.desc()))
         return [_document(d) for d in self._s.scalars(stmt)]
 
@@ -571,13 +576,34 @@ class SqlDocumentRepo:
                 .values(status=status))
         return self._s.execute(stmt).rowcount
 
+    def discard(self, document_id: uuid.UUID, *,
+                refused_from: Collection[str]) -> int:
+        stmt = (update(m.Document)
+                .where(m.Document.id == document_id,
+                       m.Document.discarded_at.is_(None),
+                       m.Document.status.not_in(sorted(refused_from)))
+                .values(discarded_at=func.now()))
+        return self._s.execute(stmt).rowcount
+
+    def requeue(self, document_id: uuid.UUID, *,
+                allowed_from: Collection[str]) -> int:
+        stmt = (update(m.Document)
+                .where(m.Document.id == document_id,
+                       m.Document.discarded_at.is_(None),
+                       m.Document.status.in_(sorted(allowed_from)))
+                .values(status=document_status.QUEUED, extraction_attempts=0,
+                        extraction_json=null(), party_gstin=None,
+                        invoice_number=None))
+        return self._s.execute(stmt).rowcount
+
     def claim_extraction(self, document_id: uuid.UUID, *,
                          company_id: uuid.UUID) -> Optional[int]:
         return self._s.execute(
             update(m.Document)
             .where(m.Document.id == document_id,
                    m.Document.company_id == company_id,
-                   m.Document.status == document_status.QUEUED)
+                   m.Document.status == document_status.QUEUED,
+                   m.Document.discarded_at.is_(None))
             .values(status=document_status.PROCESSING,
                     extraction_attempts=m.Document.extraction_attempts + 1)
             .returning(m.Document.extraction_attempts)).scalar_one_or_none()
@@ -606,6 +632,7 @@ class SqlDocumentRepo:
                 .where(m.Document.company_id == company_id,
                        m.Document.status.in_((document_status.QUEUED,
                                               document_status.PROCESSING)),
+                       m.Document.discarded_at.is_(None),
                        m.Document.updated_at <= func.now() - idle_for)
                 .order_by(m.Document.created_at, m.Document.id)
                 .with_for_update(skip_locked=True, key_share=True))

@@ -252,3 +252,4 @@ class Document:
     extraction_attempts: int = 0
     party_gstin: Optional[str] = None
     invoice_number: Optional[str] = None
+    discarded_at: Optional[datetime] = None
