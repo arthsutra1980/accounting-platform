@@ -7,7 +7,7 @@ set -u
 
 python -m app.worker &
 WORKER=$!
-uvicorn app.main:app --host :: --port "${PORT:-8000}" &
+uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" &
 API=$!
 
 trap 'kill -TERM "$WORKER" "$API" 2>/dev/null; wait; exit 0' TERM INT
