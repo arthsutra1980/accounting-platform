@@ -22,15 +22,12 @@ export const useInboxDocuments = (companyId: string | null) =>
   useQuery(inboxQueryOptions(companyId));
 
 /**
- * Keyed under ["documents"], so whatever invalidates the list refreshes it too.
- * Polling refetches only the list, so the row's version is part of the key: a
- * polled status or voucher change fetches the detail again.
+ * The selected document's detail (rows never fetch it). Keyed under
+ * ["documents"], so whatever invalidates the list refreshes it too. Polling
+ * refetches only the list, so the row's version is part of the key: a polled
+ * status, voucher or stale change fetches the detail again.
  */
-export function useDocumentDetail(
-  companyId: string | null,
-  doc: DocumentRow,
-  enabled = true
-) {
+export function useDocumentDetail(companyId: string | null, doc: DocumentRow) {
   return useQuery({
     queryKey: [
       "documents",
@@ -40,7 +37,7 @@ export function useDocumentDetail(
       documentVersion(doc),
     ],
     queryFn: () => api.getDocument(doc.id),
-    enabled: !!companyId && enabled,
+    enabled: !!companyId,
     // keep the last view while a new version loads, but never another document's
     placeholderData: (previous) =>
       previous?.id === doc.id ? previous : undefined,
@@ -66,7 +63,10 @@ export function useDiscardDocument(companyId: string | null) {
   });
 }
 
-/** Queue a failed / rejected document to be read again; polling takes over. */
+/**
+ * Queue a failed / rejected / stuck document to be read again; polling takes
+ * over (the row shows Queued).
+ */
 export function useRequeueDocument() {
   const qc = useQueryClient();
   return useMutation({

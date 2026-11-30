@@ -8,6 +8,7 @@ import {
   friendlyBridgeRefusal,
   GSTR2A_NOTE,
   planActions,
+  STUCK_HINT,
 } from "@/lib/inbox-actions";
 import { documentDetail } from "@/test/fixtures/inbox";
 
@@ -30,7 +31,27 @@ describe("planActions", () => {
       approveBlocked: null,
       discard,
       requeue,
+      requeueHint: null,
     });
+  });
+
+  it.each<DocumentStatus>(["queued", "processing"])(
+    "re-queues a stuck %s document, with a hint",
+    (status) => {
+      expect(planActions(documentDetail({ status, stale: true }), ALL)).toMatchObject({
+        requeue: "primary",
+        requeueHint: STUCK_HINT,
+      });
+      expect(
+        planActions(documentDetail({ status, stale: true }), { bridge: true, write: false })
+      ).toMatchObject({ requeue: null, requeueHint: null });
+    }
+  );
+
+  it("ignores stale outside queued/processing", () => {
+    expect(
+      planActions(documentDetail({ status: "extracted", stale: true }), ALL)
+    ).toMatchObject({ requeue: null, requeueHint: null });
   });
 
   it("never approves a GSTR-2A, and explains", () => {
@@ -42,7 +63,13 @@ describe("planActions", () => {
   it("offers nothing on a discarded document", () => {
     expect(
       planActions(documentDetail({ status: "failed", discarded_at: "2026-11-30" }), ALL)
-    ).toEqual({ approve: false, approveBlocked: null, discard: false, requeue: null });
+    ).toEqual({
+      approve: false,
+      approveBlocked: null,
+      discard: false,
+      requeue: null,
+      requeueHint: null,
+    });
   });
 
   it("needs an invoice to approve", () => {
@@ -86,6 +113,19 @@ describe("actionFailure", () => {
   it("reads a coded object 409 detail", () => {
     const err = new ApiError("x", 409, { code: "stale", message: "a discarded document cannot be re-queued" });
     expect(actionFailure(err, "requeue")).toBe("A discarded document can't be re-queued.");
+  });
+
+  it("turns a still_processing 409 into a wait, in whole minutes rounded up", () => {
+    const busy = (retry_after_seconds: unknown) =>
+      new ApiError("x", 409, {
+        code: "still_processing",
+        message: "This document is still being read.",
+        retry_after_seconds,
+      });
+    expect(actionFailure(busy(61), "requeue")).toContain("Try again in 2 min");
+    expect(actionFailure(busy(1), "requeue")).toContain("Try again in 1 min");
+    expect(actionFailure(busy(1800), "requeue")).toContain("Try again in 30 min");
+    expect(actionFailure(busy(undefined), "requeue")).toContain("Try again later");
   });
 
   it("explains a missing original and a 404", () => {

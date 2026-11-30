@@ -212,6 +212,8 @@ export interface DocumentDetail {
   /** the stored reading; a failed document's holds only the error */
   extraction: { invoices?: Invoice[] } | null;
   discarded_at: string | null;
+  /** queued/processing and untouched for over 30 min: it may be re-queued */
+  stale: boolean;
   /** empty for a failed document */
   invoices: DocumentInvoice[];
   stock_masters: "deferred";

@@ -20,15 +20,24 @@ export interface ActionPlan {
   /** why an otherwise readable document is never posted (GSTR-2A…) */
   approveBlocked: string | null;
   discard: boolean;
-  /** failed → primary; rejected duplicate → secondary (Fix & re-check leads) */
+  /**
+   * failed, or queued/processing stuck past 30 min → primary; rejected
+   * duplicate → secondary (Fix & re-check leads)
+   */
   requeue: "primary" | "secondary" | null;
+  /** why re-queue is offered on a document that is still "being read" */
+  requeueHint: string | null;
 }
+
+export const STUCK_HINT = "Stuck for over 30 min";
 
 export const GSTR2A_NOTE =
   "GSTR-2A files are reconciliation input: they are matched against your purchases and never posted.";
 
 /** Statuses the bridge accepts (document_status.sources_of(BRIDGED)). */
 const BRIDGEABLE = new Set(["extracted", "reviewed", "partially_bridged"]);
+/** A job in these may be re-queued once the server flags it stale. */
+const IN_EXTRACTION = new Set(["queued", "processing"]);
 /** The server refuses to discard these: their vouchers need the evidence. */
 const UNDISCARDABLE = new Set(["partially_bridged", "bridged"]);
 
@@ -37,6 +46,7 @@ export function planActions(
   rights: ActionRights
 ): ActionPlan {
   const live = detail.discarded_at === null;
+  const stuck = IN_EXTRACTION.has(detail.status) && detail.stale === true;
   const isInvoice = detail.kind === "invoice";
   const approveBlocked =
     detail.kind === "gstr2a"
@@ -56,11 +66,12 @@ export function planActions(
     requeue:
       !live || !rights.write
         ? null
-        : detail.status === "failed"
+        : detail.status === "failed" || stuck
           ? "primary"
           : detail.status === "rejected_duplicate"
             ? "secondary"
             : null,
+    requeueHint: live && rights.write && stuck ? STUCK_HINT : null,
   };
 }
 
@@ -97,6 +108,16 @@ export function actionFailure(
     return "This document no longer exists. The inbox has been refreshed.";
   if (err.status === 409) {
     const d = err.detail;
+    const coded = d && typeof d === "object" ? (d as Record<string, unknown>) : null;
+    if (coded?.code === "still_processing") {
+      const secs = Number(coded.retry_after_seconds);
+      const mins = Number.isFinite(secs) && secs > 0 ? Math.ceil(secs / 60) : null;
+      return `This document is still being read. ${
+        mins === null
+          ? "Try again later"
+          : `Try again in ${mins} min`
+      } if it doesn't finish.`;
+    }
     const text =
       typeof d === "string"
         ? d

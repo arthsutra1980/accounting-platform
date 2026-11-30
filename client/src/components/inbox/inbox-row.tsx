@@ -2,16 +2,13 @@ import { Loader2 } from "lucide-react";
 
 import { DocumentPill } from "@/components/inbox/status-pill";
 import type { DocumentRow } from "@/lib/api/auth-types";
-import type { DocumentDetail } from "@/lib/api/types";
 import {
   confidencePercent,
   isInFlight,
   LOW_CONFIDENCE,
-  needsMastersCheck,
   rowIndicators,
   statusMeta,
 } from "@/lib/inbox";
-import { useDocumentDetail } from "@/lib/inbox-queries";
 import { cn, formatInr } from "@/lib/utils";
 
 /** The file chip. The list carries no direction, so there is no IN/OUT. */
@@ -21,40 +18,15 @@ function chipText(d: DocumentRow): string {
 }
 
 /**
- * A list row. The list payload has no new-party flag, so a row still to be
- * booked reads its detail — the same cached query the detail panel uses,
- * refetched only when the row's version changes.
+ * A list row. Everything it shows — the new-party flag included — comes from
+ * the list payload: no per-row detail request.
  */
 export function InboxRow({
-  companyId,
-  doc,
-  selected,
-  onSelect,
-}: {
-  companyId: string;
-  doc: DocumentRow;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const { data } = useDocumentDetail(companyId, doc, needsMastersCheck(doc));
-  return (
-    <InboxRowView
-      doc={doc}
-      detail={needsMastersCheck(doc) ? data : undefined}
-      selected={selected}
-      onSelect={onSelect}
-    />
-  );
-}
-
-export function InboxRowView({
   doc: d,
-  detail,
   selected,
   onSelect,
 }: {
   doc: DocumentRow;
-  detail?: Pick<DocumentDetail, "invoices">;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -65,7 +37,7 @@ export function InboxRowView({
     d.total !== null ? formatInr(d.total) : null,
     d.invoice_count > 1 ? `${d.invoice_count} invoices` : null,
   ].filter(Boolean);
-  const { party, newItem } = rowIndicators(detail);
+  const { party, newItem } = rowIndicators(d);
   const confidence = confidencePercent(d.confidence);
   const low = confidence !== null && confidence < LOW_CONFIDENCE;
 

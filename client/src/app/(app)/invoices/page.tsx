@@ -120,7 +120,6 @@ function Inbox({
       {docs.map((d) => (
         <InboxRow
           key={d.id}
-          companyId={companyId}
           doc={d}
           selected={d.id === selected?.id}
           onSelect={() => onSelect(d.id, selected?.id)}

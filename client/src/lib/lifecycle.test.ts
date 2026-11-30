@@ -171,4 +171,9 @@ describe("linked vouchers", () => {
     ].map(documentVersion);
     expect(new Set(versions).size).toBe(3);
   });
+
+  it("documentVersion changes when a stuck job turns stale", () => {
+    const doc = { status: "processing", vouchers: [] };
+    expect(documentVersion({ ...doc, stale: true })).not.toBe(documentVersion(doc));
+  });
 });

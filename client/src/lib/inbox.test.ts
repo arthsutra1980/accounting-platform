@@ -25,6 +25,8 @@ const doc = (status: DocumentStatus, id: string = status): DocumentRow => ({
   party_name: null,
   invoice_number: null,
   total: null,
+  party_is_new: null,
+  stale: false,
 });
 
 describe("status → pane", () => {

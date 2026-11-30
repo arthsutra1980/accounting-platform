@@ -208,23 +208,17 @@ export const needsMastersCheck = (d: Pick<DocumentRow, "status" | "kind">) =>
   d.kind === "invoice" && (d.status === "extracted" || d.status === "reviewed");
 
 /**
- * The row's new-party / new-item hints, from the document's detail (the list
- * payload carries neither). `party` is null when unknown (non-invoice kinds,
- * no party read). Every read item counts as new: there are no stock masters
- * yet, and nothing is created for them (stock is deferred) — informational.
+ * The row's new-party / new-item hints, from the list row alone (no detail
+ * fetch). `party` follows the list's `party_is_new` (null → nothing), shown
+ * only while the file can still be booked. Every read invoice counts as
+ * bringing new items: there are no stock masters yet, and nothing is created
+ * for them (stock is deferred) — informational.
  */
 export function rowIndicators(
-  detail:
-    | { invoices: { party_is_new: boolean | null; items: { description?: string | null }[] }[] }
-    | undefined
+  d: Pick<DocumentRow, "status" | "kind" | "party_is_new" | "invoice_count">
 ): { party: "new" | "known" | null; newItem: boolean } {
-  const invoices = detail?.invoices ?? [];
-  const flags = invoices.map((i) => i.party_is_new);
-  const party = flags.some((f) => f === true)
-    ? "new"
-    : flags.length > 0 && flags.every((f) => f === false)
-      ? "known"
-      : null;
-  const newItem = invoices.some((i) => i.items.some((it) => !!it.description?.trim()));
-  return { party, newItem };
+  if (!needsMastersCheck(d)) return { party: null, newItem: false };
+  const party =
+    d.party_is_new === true ? "new" : d.party_is_new === false ? "known" : null;
+  return { party, newItem: d.invoice_count > 0 };
 }

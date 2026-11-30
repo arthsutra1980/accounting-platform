@@ -36,6 +36,8 @@ const row = (
     party_name: null,
     invoice_number: null,
     total: null,
+    party_is_new: null,
+    stale: false,
     ...over,
   }) as DocumentRow;
 
@@ -106,21 +108,26 @@ describe("confidencePercent", () => {
 });
 
 describe("row indicators", () => {
-  const inv = (party_is_new: boolean | null, description = "Steel rod") => ({
-    party_is_new,
-    items: [{ description }],
-  });
+  const read = (party_is_new: boolean | null, over: Partial<DocumentRow> = {}) =>
+    row("extracted", [], { party_is_new, ...over });
 
-  it("flags a new party when any invoice's party is new", () => {
-    expect(rowIndicators({ invoices: [inv(false), inv(true)] }).party).toBe("new");
-    expect(rowIndicators({ invoices: [inv(false)] }).party).toBe("known");
-    expect(rowIndicators({ invoices: [inv(null)] }).party).toBeNull();
-    expect(rowIndicators(undefined)).toEqual({ party: null, newItem: false });
+  it("follows the list's party_is_new; null shows nothing", () => {
+    expect(rowIndicators(read(true)).party).toBe("new");
+    expect(rowIndicators(read(false)).party).toBe("known");
+    expect(rowIndicators(read(null)).party).toBeNull();
   });
 
   it("marks read items as new (informational: stock is deferred)", () => {
-    expect(rowIndicators({ invoices: [inv(false)] }).newItem).toBe(true);
-    expect(rowIndicators({ invoices: [inv(false, " ")] }).newItem).toBe(false);
+    expect(rowIndicators(read(false)).newItem).toBe(true);
+    expect(rowIndicators(read(false, { invoice_count: 0 })).newItem).toBe(false);
+  });
+
+  it("shows nothing once booked or for other kinds", () => {
+    expect(rowIndicators(row("bridged", [], { party_is_new: true }))).toEqual({
+      party: null,
+      newItem: false,
+    });
+    expect(rowIndicators(read(true, { kind: "gstr2a" })).party).toBeNull();
   });
 
   it("checks masters only for read, unbooked invoices", () => {

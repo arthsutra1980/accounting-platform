@@ -95,6 +95,23 @@ describe("DetailView", () => {
     expect(buttons(el)).toEqual(["↻ Re-queue", "Discard"]);
   });
 
+  it.each(["queued", "processing"] as const)(
+    "offers Re-queue on a %s document only once it is stuck",
+    (status) => {
+      const fresh = documentDetail({ status, invoices: [] });
+      const freshEl = dom(fresh, undefined, actionsFor(fresh));
+      expect(buttons(freshEl)).toEqual(["Discard"]);
+      expect(freshEl.querySelector("[data-hint]")).toBeNull();
+
+      const stuck = documentDetail({ status, invoices: [], stale: true });
+      const el = dom(stuck, undefined, actionsFor(stuck));
+      expect(buttons(el)).toEqual(["↻ Re-queue", "Discard"]);
+      expect(el.querySelector('[data-hint="stuck"]')!.textContent).toBe(
+        "Stuck for over 30 min"
+      );
+    }
+  );
+
   it("never offers Approve & post on a GSTR-2A, and says why", () => {
     const detail = documentDetail({ kind: "gstr2a" });
     const el = dom(detail, undefined, actionsFor(detail));

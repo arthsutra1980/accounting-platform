@@ -49,6 +49,7 @@ export const documentDetail = (
   vouchers: [],
   extraction: { invoices: [] },
   discarded_at: null,
+  stale: false,
   invoices: [documentInvoice()],
   stock_masters: "deferred",
   duplicate: null,

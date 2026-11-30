@@ -225,13 +225,22 @@ export function DetailView({
                 ✓ Approve &amp; post
               </button>
             )}
+            {plan?.requeueHint && (
+              <span className="text-[12px] text-muted" data-hint="stuck">
+                {plan.requeueHint}
+              </span>
+            )}
             {plan?.requeue === "primary" && (
               <button
                 type="button"
                 onClick={actions!.onRequeue}
                 disabled={busy}
                 className={PRIMARY}
-                title="Read the stored file again"
+                title={
+                  plan.requeueHint
+                    ? `${plan.requeueHint}: read the stored file again`
+                    : "Read the stored file again"
+                }
               >
                 ↻ Re-queue
               </button>

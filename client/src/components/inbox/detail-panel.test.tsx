@@ -177,6 +177,34 @@ describe("DetailPanel actions", () => {
     expect(toast.success).toHaveBeenCalledWith("Queued to be read again");
   });
 
+  it("re-queues a stuck document once, then explains a still_processing 409", async () => {
+    let reject!: (e: unknown) => void;
+    vi.mocked(api.requeueDocument).mockReturnValue(
+      new Promise((_, r) => {
+        reject = r;
+      })
+    );
+    await mount(documentDetail({ status: "processing", invoices: [], stale: true }));
+    await act(async () => button("↻ Re-queue")!.click());
+    // disabled while in flight: a second click sends nothing
+    expect(button("↻ Re-queue")!.disabled).toBe(true);
+    await act(async () => button("↻ Re-queue")!.click());
+    expect(api.requeueDocument).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      reject(
+        new api.ApiError("x", 409, {
+          code: "still_processing",
+          message: "This document is still being read.",
+          retry_after_seconds: 61,
+        })
+      )
+    );
+    await flush();
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain(
+      "Try again in 2 min"
+    );
+  });
+
   it("approves in two steps: drafts for every invoice, then each is posted", async () => {
     const twoInvoices = documentDetail({
       extraction: { invoices: [storedInvoice(), storedInvoice()] },

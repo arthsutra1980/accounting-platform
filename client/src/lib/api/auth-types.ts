@@ -152,6 +152,13 @@ export interface DocumentRow {
   party_name: string | null;
   invoice_number: string | null;
   total: number | null;
+  /**
+   * true if approving would create a party ledger for any invoice in the file;
+   * null when unknown (not an invoice, or nothing read yet) — show nothing
+   */
+  party_is_new: boolean | null;
+  /** queued/processing and untouched for over 30 min: it may be re-queued */
+  stale: boolean;
 }
 
 /** Human labels for roles (UI). */

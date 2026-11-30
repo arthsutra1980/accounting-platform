@@ -221,9 +221,11 @@ export function deriveLifecycle(detail: DocumentDetail): Stage[] {
 export const documentVersion = (doc: {
   status: string;
   vouchers: DocumentVoucher[];
+  /** a stuck job becomes re-queue-able without changing status */
+  stale?: boolean;
 }) =>
   [
-    doc.status,
+    doc.stale ? `${doc.status}:stale` : doc.status,
     ...doc.vouchers.map(
       (v) => `${v.id}:${v.status}:${v.reversal_voucher_id ?? ""}`
     ),
