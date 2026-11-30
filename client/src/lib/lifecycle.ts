@@ -76,7 +76,10 @@ function mastersStep(detail: DocumentDetail): Step {
   const created = detail.invoices.filter((i) => i.party_is_new);
   if (created.length > 0) {
     const names = [...new Set(created.map((i) => i.party_name))].join(", ");
-    return ["hold", `New party: ${names}. Its ledger is created on posting.`];
+    return [
+      "hold",
+      `New party: ${names}. Its ledger is created when the draft is made.`,
+    ];
   }
   if (detail.invoices.some((i) => !i.party_name))
     return ["hold", "No party name was read."];

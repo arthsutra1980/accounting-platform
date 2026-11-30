@@ -121,6 +121,9 @@ describe("validate and masters", () => {
     });
     expect(stage(d, "masters").state).toBe("hold");
     expect(stage(d, "masters").note).toContain("Acme Traders");
+    // the bridge makes the party ledger with the draft, not at posting
+    expect(stage(d, "masters").note).toContain("created when the draft is made");
+    expect(stage(d, "masters").note).not.toContain("on posting");
   });
 
   it("holds when no party name was read", () => {

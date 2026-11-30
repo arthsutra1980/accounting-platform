@@ -68,7 +68,7 @@ describe("DetailView", () => {
     expect(el.textContent).toContain("5-Nov-2026");
     expect(el.textContent).toContain("₹1,180.00");
     expect(el.textContent).toContain(
-      "Ledger Acme Traders will be created on posting."
+      "Ledger Acme Traders will be created when the draft is made."
     );
     expect(el.textContent).toContain("stock is deferred");
     expect(el.textContent?.toLowerCase()).not.toContain("confidence");

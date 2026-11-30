@@ -4,17 +4,17 @@ import { DocumentPill } from "@/components/inbox/status-pill";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import {
   confidencePercent,
+  inboxPane,
   isInFlight,
   LOW_CONFIDENCE,
   rowIndicators,
-  statusMeta,
 } from "@/lib/inbox";
 import { cn, formatInr } from "@/lib/utils";
 
 /** The file chip. The list carries no direction, so there is no IN/OUT. */
 function chipText(d: DocumentRow): string {
   if (d.kind === "gstr2a") return "2A";
-  return statusMeta(d.status).pane === "pending" ? "NEW" : "DOC";
+  return inboxPane(d) === "pending" ? "NEW" : "DOC";
 }
 
 /**
@@ -82,7 +82,7 @@ export function InboxRow({
                     <b
                       className="font-semibold text-brand"
                       data-indicator="new-party"
-                      title="Its ledger is created when you approve & post"
+                      title="Its ledger is created when the draft is made"
                     >
                       new party
                     </b>

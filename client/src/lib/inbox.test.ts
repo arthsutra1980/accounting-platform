@@ -2,8 +2,14 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as auth from "@/lib/api/auth";
-import type { DocumentRow, DocumentStatus } from "@/lib/api/auth-types";
+import type {
+  DocumentRow,
+  DocumentStatus,
+  DocumentVoucher,
+} from "@/lib/api/auth-types";
 import {
+  inboxBadgeCount,
+  inboxPane,
   inboxPollInterval,
   POLL_AFTER_ERROR_MS,
   POLL_MS,
@@ -29,7 +35,21 @@ const doc = (status: DocumentStatus, id: string = status): DocumentRow => ({
   stale: false,
 });
 
-describe("status → pane", () => {
+const v = (status: string): DocumentVoucher => ({
+  id: `v-${status}`,
+  status,
+  number: null,
+  source_item_key: 0,
+  voucher_type_id: "t",
+  reversal_voucher_id: null,
+});
+const booked = (
+  status: "bridged" | "partially_bridged",
+  vouchers: DocumentVoucher[],
+  id: string = status
+): DocumentRow => ({ ...doc(status, id), vouchers });
+
+describe("pane (UX.2: one rule for the panes and the badge)", () => {
   it.each<DocumentStatus>([
     "uploaded",
     "queued",
@@ -37,47 +57,75 @@ describe("status → pane", () => {
     "extracted",
     "reviewed",
     "failed",
-    "rejected_duplicate",
   ])("%s is pending", (status) => {
-    expect(statusMeta(status).pane).toBe("pending");
+    expect(inboxPane(doc(status))).toBe("pending");
   });
 
-  it.each<DocumentStatus>(["bridged", "partially_bridged"])(
-    "%s is processed",
-    (status) => {
-      expect(statusMeta(status).pane).toBe("processed");
-    }
-  );
+  it("keeps a document with an unposted draft voucher pending", () => {
+    expect(inboxPane(booked("bridged", [v("draft")]))).toBe("pending");
+    expect(inboxPane(booked("bridged", [v("posted"), v("draft")]))).toBe(
+      "pending"
+    );
+  });
+
+  it("keeps a Needs review document pending", () => {
+    // invoices left unbooked
+    expect(inboxPane(booked("partially_bridged", [v("posted")]))).toBe(
+      "pending"
+    );
+    // its voucher cancelled
+    expect(inboxPane(booked("bridged", [v("cancelled")]))).toBe("pending");
+  });
+
+  it("files Posted and Rejected · Duplicate under processed", () => {
+    expect(inboxPane(booked("bridged", [v("posted")]))).toBe("processed");
+    expect(inboxPane(doc("rejected_duplicate"))).toBe("processed");
+  });
 
   it("keeps an unknown status in view under pending", () => {
-    expect(statusMeta("on_hold")).toMatchObject({
-      pane: "pending",
-      label: "on hold",
-    });
-    expect(statusMeta("constructor").pane).toBe("pending");
+    expect(statusMeta("on_hold").label).toBe("on hold");
+    expect(inboxPane(doc("on_hold" as DocumentStatus))).toBe("pending");
+    expect(inboxPane(doc("constructor" as DocumentStatus))).toBe("pending");
   });
 
   it("splits a list, keeping the server's order", () => {
     const { pending, processed } = splitByPane([
-      doc("bridged"),
+      booked("bridged", [v("posted")], "posted"),
       doc("queued"),
-      doc("partially_bridged"),
+      booked("bridged", [v("draft")], "draft"),
+      doc("rejected_duplicate"),
       doc("failed"),
+      booked("partially_bridged", [v("posted")], "needs-review"),
     ]);
-    expect(pending.map((d) => d.id)).toEqual(["queued", "failed"]);
-    expect(processed.map((d) => d.id)).toEqual([
-      "bridged",
-      "partially_bridged",
+    expect(pending.map((d) => d.id)).toEqual([
+      "queued",
+      "draft",
+      "failed",
+      "needs-review",
     ]);
+    expect(processed.map((d) => d.id)).toEqual(["posted", "rejected_duplicate"]);
+  });
+
+  it("badge = the Pending pane's count", () => {
+    const docs = [
+      booked("bridged", [v("posted")], "posted"),
+      booked("bridged", [v("draft")], "draft"),
+      booked("partially_bridged", [v("posted")], "needs-review"),
+      doc("rejected_duplicate"),
+      doc("extracted"),
+      doc("processing"),
+    ];
+    expect(inboxBadgeCount(docs)).toBe(splitByPane(docs).pending.length);
+    expect(inboxBadgeCount(docs)).toBe(4);
   });
 });
 
 describe("selection", () => {
-  const docs = [doc("bridged"), doc("extracted")];
+  const docs = [booked("bridged", [v("posted")]), doc("extracted")];
 
   it("defaults to the first pending row, then the first processed one", () => {
     expect(selectedDocument(docs, null)?.id).toBe("extracted");
-    expect(selectedDocument([doc("bridged")], null)?.id).toBe("bridged");
+    expect(selectedDocument([docs[0]], null)?.id).toBe("bridged");
     expect(selectedDocument([], null)).toBeNull();
   });
 

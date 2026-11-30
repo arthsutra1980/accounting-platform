@@ -75,7 +75,7 @@ function partyLine(inv: DocumentInvoice): React.ReactNode {
   if (inv.party_is_new)
     return (
       <>
-        Ledger <b>{inv.party_name}</b> will be created on posting.
+        Ledger <b>{inv.party_name}</b> will be created when the draft is made.
         {inv.party_gstin_known &&
           " Its GSTIN is already on a party with another name, so check before approving."}
       </>

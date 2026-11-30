@@ -31,7 +31,9 @@ async function raiseFor(
 ): Promise<never> {
   const detail = await readDetail(res);
   const text = typeof detail === "string" ? detail : undefined;
-  // developers see the real status + detail; users never do
+  // developers see the real status + detail; users never do. A refusal the
+  // caller handles isn't logged: console.error would raise the Next dev
+  // overlay's "Issue" badge for what is a normal answer.
   if (!expected.includes(res.status))
     console.error(`[api] ${method} ${path} → ${res.status}`, detail ?? "");
   throw new ApiError(friendlyMessage(res.status, text), res.status, detail);
@@ -39,7 +41,8 @@ async function raiseFor(
 
 /**
  * Fetch JSON, mapping any failure to a sanitized ApiError. `expected` statuses
- * still throw, but aren't logged: the caller handles them as a normal answer.
+ * still throw, but aren't logged: the caller handles them as a normal answer
+ * (e.g. a mapped refusal shown in the UI).
  */
 export async function apiFetch<T>(
   path: string,
@@ -60,12 +63,16 @@ export async function apiFetch<T>(
 }
 
 /** POST a JSON body. */
-export function apiPost<T>(path: string, body: unknown): Promise<T> {
-  return apiFetch<T>(path, {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify(body),
-  });
+export function apiPost<T>(
+  path: string,
+  body: unknown,
+  expected?: number[]
+): Promise<T> {
+  return apiFetch<T>(
+    path,
+    { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) },
+    expected
+  );
 }
 
 /** Download a file (export endpoints). Returns the blob + server filename. */

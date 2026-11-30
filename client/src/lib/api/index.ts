@@ -67,23 +67,45 @@ const id_ = encodeURIComponent;
 
 export const getDocument = (id: string) =>
   apiFetch<DocumentDetail>(`/api/v1/documents/${id_(id)}`);
+/**
+ * Refusals the inbox maps to its own message (`saveFailure`, `actionFailure`,
+ * `bridgeWithReview`, `postWithReason`): a normal answer, so not logged as
+ * errors.
+ */
+const SAVE_REFUSALS = [409, 422]; // duplicate / not reviewable · identity_required
+const ACTION_REFUSALS = [404, 409]; // gone · still_processing / wrong status
+const BRIDGE_REFUSALS = [409, 413, 422];
+
 /** One entry per stored invoice, in stored order. */
 export const putExtraction = (id: string, invoices: ReviewedInvoice[]) =>
-  apiFetch<DocumentDetail>(`/api/v1/documents/${id_(id)}/extraction`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ invoices }),
-  });
+  apiFetch<DocumentDetail>(
+    `/api/v1/documents/${id_(id)}/extraction`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invoices }),
+    },
+    SAVE_REFUSALS
+  );
 /** Soft discard (204): the row and the stored file are kept for audit. */
 export const discardDocument = (id: string) =>
-  apiFetch<void>(`/api/v1/documents/${id_(id)}`, { method: "DELETE" });
+  apiFetch<void>(
+    `/api/v1/documents/${id_(id)}`,
+    { method: "DELETE" },
+    ACTION_REFUSALS
+  );
 /** Read a failed / rejected document again (202, back to `queued`). */
 export const requeueDocument = (id: string) =>
-  apiPost<UploadedDocument>(`/api/v1/documents/${id_(id)}/requeue`, {});
+  apiPost<UploadedDocument>(
+    `/api/v1/documents/${id_(id)}/requeue`,
+    {},
+    ACTION_REFUSALS
+  );
 export const bridgeDocument = (id: string) =>
   apiPost<{ items: BridgeItem[] }>(
     `/api/v1/documents/${id_(id)}/bridge`,
-    {}
+    {},
+    BRIDGE_REFUSALS
   ).then((r) => r.items);
 
 // ——— vouchers ———————————————————————————————————————————————————————
@@ -96,8 +118,9 @@ export const listVouchers = (status?: VoucherStatus) =>
   ).then((r) => r.vouchers);
 export const getVoucher = (id: string) =>
   apiFetch<OneVoucher>(`/api/v1/vouchers/${id_(id)}`).then(unwrapVoucher);
+/** 409/422 (locked period, unbalanced…) are explained by `postWithReason`. */
 export const postVoucher = (id: string) =>
-  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/post`, {}).then(
+  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/post`, {}, [409, 422]).then(
     unwrapVoucher
   );
 export const cancelVoucher = (id: string, input: CancelVoucherInput) =>

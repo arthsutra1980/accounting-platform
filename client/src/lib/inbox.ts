@@ -9,7 +9,6 @@ export type InboxPane = "pending" | "processed";
 type Tone = "neutral" | "info" | "warn" | "good" | "bad";
 
 interface StatusMeta {
-  pane: InboxPane;
   label: string;
   tone: Tone;
   /** the extraction job still owns it, so it will change on its own */
@@ -18,39 +17,50 @@ interface StatusMeta {
 
 export const STATUS_META: Record<DocumentStatus, StatusMeta> = {
   // the column default on older rows; no job is working on it
-  uploaded: { pane: "pending", label: "Uploaded", tone: "neutral" },
-  queued: { pane: "pending", label: "Queued", tone: "info", inFlight: true },
-  processing: {
-    pane: "pending",
-    label: "Processing",
-    tone: "info",
-    inFlight: true,
-  },
-  extracted: { pane: "pending", label: "Extracted", tone: "warn" },
-  reviewed: { pane: "pending", label: "Reviewed", tone: "warn" },
-  failed: { pane: "pending", label: "Failed", tone: "bad" },
-  rejected_duplicate: { pane: "pending", label: "Duplicate", tone: "bad" },
-  partially_bridged: {
-    pane: "processed",
-    label: "Partly bridged",
-    tone: "warn",
-  },
-  bridged: { pane: "processed", label: "Bridged", tone: "good" },
+  uploaded: { label: "Uploaded", tone: "neutral" },
+  queued: { label: "Queued", tone: "info", inFlight: true },
+  processing: { label: "Processing", tone: "info", inFlight: true },
+  extracted: { label: "Extracted", tone: "warn" },
+  reviewed: { label: "Reviewed", tone: "warn" },
+  failed: { label: "Failed", tone: "bad" },
+  rejected_duplicate: { label: "Duplicate", tone: "bad" },
+  partially_bridged: { label: "Partly bridged", tone: "warn" },
+  bridged: { label: "Bridged", tone: "good" },
 };
 
-/** A status this build doesn't know stays in view under Pending. */
+/** A status this build doesn't know is named as it is. */
 export function statusMeta(status: string): StatusMeta {
   return Object.hasOwn(STATUS_META, status)
     ? STATUS_META[status as DocumentStatus]
-    : { pane: "pending", label: status.replace(/_/g, " "), tone: "neutral" };
+    : { label: status.replace(/_/g, " "), tone: "neutral" };
 }
+
+/**
+ * The one rule for "still needs someone" (plan 0008 UX.2), shared by the
+ * Pending pane and the nav badge so they can't disagree: everything is
+ * pending except a Posted document and a Rejected · Duplicate one. A bridged
+ * document with a draft voucher (Draft) or a cancelled/reversed/missing one
+ * (Needs review) stays pending.
+ */
+export function isPendingDocument(doc: {
+  status: string;
+  vouchers: DocumentRow["vouchers"];
+}): boolean {
+  const { key } = documentPill(doc);
+  return key !== "posted" && key !== "duplicate";
+}
+
+export const inboxPane = (doc: {
+  status: string;
+  vouchers: DocumentRow["vouchers"];
+}): InboxPane => (isPendingDocument(doc) ? "pending" : "processed");
 
 export function splitByPane(docs: DocumentRow[]) {
   const panes: Record<InboxPane, DocumentRow[]> = {
     pending: [],
     processed: [],
   };
-  for (const d of docs) panes[statusMeta(d.status).pane].push(d);
+  for (const d of docs) panes[inboxPane(d)].push(d);
   return panes;
 }
 
@@ -189,18 +199,12 @@ export function confidencePercent(confidence: number | null): number | null {
 }
 
 /**
- * The Document inbox nav badge: every listed document that still needs
- * someone, or is still being read — pending (uploaded / extracted / reviewed /
- * failed), processing (queued / processing) and draft (bridged with a draft
- * voucher, or needing review). Only Posted and Rejected · Duplicate are left
- * out (as in the mockup). Counts documents, not vouchers.
+ * The Document inbox nav badge: the size of the Pending pane — every listed
+ * document that still needs someone or is still being read (see
+ * `isPendingDocument`). Counts documents, not vouchers.
  */
 export function inboxBadgeCount(docs: DocumentRow[] | undefined): number {
-  if (!docs) return 0;
-  return docs.filter((d) => {
-    const { key } = documentPill(d);
-    return key !== "posted" && key !== "duplicate";
-  }).length;
+  return docs ? docs.filter(isPendingDocument).length : 0;
 }
 
 /** Rows whose masters note matters: read, not yet booked, an invoice. */
