@@ -1,6 +1,6 @@
 # ADR-0022: Object storage: `BlobStorage` port, Cloudflare R2 now, swappable
 
-- **Status:** Accepted — partly implemented (port + local disk)
+- **Status:** Accepted — implemented (local disk + R2 adapter; no route serves originals)
 - **Phase:** phase-1
 - **Date:** 2026-11-28
 - **Supersedes:** —
@@ -64,12 +64,16 @@ re-extraction.
 ## Implementation notes
 - **Built (plan 0005, D0):** the `BlobStorage` port, `LocalDiskBlobStorage` (development /
   single-node), the key scheme, the three `documents` columns, and byte retention on upload.
-- **Deferred:** `R2BlobStorage` and `presigned_get_url` (not on the port yet). No route serves
-  originals.
+- **R2 adapter built (plan 0007, 2026-11-30):** `R2BlobStorage` (`adapters/storage/r2.py`, boto3
+  against R2's S3-compatible API, `r2:` references, never overwrites through a conditional put) and
+  `presigned_get_url` on the port. Local disk answers it with `BlobNotSupported`. Tested against an
+  in-memory fake only; **not yet run against real R2**. No route serves originals or hands out URLs.
+  Switching backends does not move files: R2 refuses `local:` references.
 - `get`, `exists` and `delete` also take the caller's organization and company, and the adapter
   refuses a ref outside that tenant's prefix.
-- `STORAGE_BACKEND` defaults to `local`, the only adapter built; any other value fails when storage
-  is first used.
+- `STORAGE_BACKEND` is `local` (the default, unlike Decision 2's "default now" for R2) or `r2`. Any
+  other value, or missing `R2_*` settings, fails when storage is first used. See the
+  [runbook](../ops/async-ocr-ingestion.md).
 - **Tested (plan 0005, D4):** over the API, the stored bytes match the recorded SHA-256; no route
   reads them or accepts or returns a ref; a forged ref pointing at another company is refused.
 
@@ -79,4 +83,6 @@ See the [accounting engine overview](../accounting-engine.md).
 - [ADR-0003](0003-ports-and-adapters.md) — ports and adapters at real seams
 - [ADR-0018](0018-auth-integration.md) — company-scoped `documents`
 - [ADR-0020](0020-ledger-model.md) — vouchers reference their source document
-- ADR-0024 (OCR as a service), which will fetch originals from storage; not yet transcribed here
+- [ADR-0023](0023-redis-queue.md) — the queue whose jobs read originals
+- [ADR-0024](0024-ocr-service.md) — OCR as a service; the worker reads the original from storage and
+  sends it the bytes

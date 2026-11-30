@@ -1235,7 +1235,7 @@
     },
     "/api/v1/extract": {
       "post": {
-        "description": "Read each uploaded PDF / PNG / JPEG into classified invoices, scoped to\nthe active company, and keep one document (reading + original) per file.\n\nA file the company already holds (same bytes) is not read or saved again:\nits entry is the existing document, with ``duplicate: true``. A document\nwhose extraction ``failed`` does not count, so that file can be retried.\n\n**Response changed (D1.0.2):** was a flat ``Invoice[]``; now\n``{documents: [{id, filename, status, invoices, duplicate}]}``.",
+        "description": "Accept PDF / PNG / JPEG invoices for the active company: keep one\ndocument (original) per file and queue it to be read. Nothing is read during\nthe request; poll ``GET /documents`` until each is ``extracted`` or\n``failed``.\n\nA file the company already holds (same bytes) is not saved or queued again:\nits entry is the existing document, with ``duplicate: true``. A document\nwhose extraction ``failed`` does not count, so that file can be retried.\n\n**Response changed (plan 0007):** was 200 with the read invoices; now 202\nwith ``status: \"queued\"`` and empty ``invoices`` for each new document.",
         "operationId": "extract_api_v1_extract_post",
         "requestBody": {
           "content": {
@@ -1248,7 +1248,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1286,7 +1286,7 @@
     },
     "/api/v1/import/gstr2a": {
       "post": {
-        "description": "Read GSTR-2A Excel downloads into money-only purchase rows. They are\nreconciliation input (``/reconcile``) and are never bridged into vouchers.\n\n**Response changed (D1.0.2):** was a flat ``Invoice[]``; now\n``{documents: [{id, filename, status, invoices, duplicate}]}``\n(``duplicate`` is always false here).",
+        "description": "Accept GSTR-2A Excel downloads and queue them to be read into money-only\npurchase rows. They are reconciliation input (``/reconcile``) and are never\nbridged into vouchers.\n\n**Response changed (plan 0007):** now 202 with ``status: \"queued\"`` and\nempty ``invoices``; poll ``GET /documents`` (``duplicate`` is always false\nhere).",
         "operationId": "import_gstr2a_api_v1_import_gstr2a_post",
         "requestBody": {
           "content": {
@@ -1299,7 +1299,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {

@@ -11,6 +11,7 @@ permission asks it to.
 | Ledger model | [ADR-0020](decisions/0020-ledger-model.md) |
 | Money and rounding | [ADR-0021](decisions/0021-decimal-rounding.md) |
 | Source-document storage | [ADR-0022](decisions/0022-object-storage.md) |
+| Background jobs and the OCR service | [ADR-0023](decisions/0023-redis-queue.md), [ADR-0024](decisions/0024-ocr-service.md), [runbook](ops/async-ocr-ingestion.md) |
 | Numbering, idempotency, corrections, periods, FY close | [ADR-0025](decisions/0025-engine-semantics.md) |
 | Tenancy and roles | [ADR-0013](decisions/0013-postgres-system-of-record.md), [ADR-0016](decisions/0016-tenancy-rbac.md) |
 | API snapshots | [documents and bridge](api/openapi-documents.json), [financial years](api/openapi-financial-years.json) |
@@ -21,7 +22,7 @@ Each step is its own call. Nothing is booked until someone posts. All paths are 
 
 | Step | Call | Permission | What it changes |
 |---|---|---|---|
-| 1. Upload and extract | `POST /extract` | `documents:write` | A document per file, with its original and reading. The response carries the document id |
+| 1. Upload | `POST /extract` | `documents:write` | A `queued` document per file, with its original. `202` with the document ids; the reading is [added in the background](#documents-asynchronous-ingestion) |
 | 2. Review | `PUT /documents/{id}/extraction` | `documents:write` | The saved reading. This is what gets bridged |
 | 3. Bridge | `POST /documents/{id}/bridge` | `vouchers:write`, `documents:read` | A draft voucher per bookable invoice |
 | 4. Check the drafts | `GET /vouchers?status=draft`, `PUT /vouchers/{id}` | `vouchers:read`, `vouchers:write` | Drafts only |
@@ -124,20 +125,84 @@ Originals are audit evidence, so they sit behind the `BlobStorage` port
   refuses a ref outside the caller's organization and company. **No route serves originals**, and no
   route accepts or returns a ref.
 
-The local-disk adapter (`STORAGE_BACKEND=local`, files under `STORAGE_DIR`) is for development or a
-single node. Originals are lost if `STORAGE_DIR` is not on a durable volume, and it is not shared
-between instances.
+`storage_backend` selects the adapter:
+
+- `local` (default), files under `storage_dir`: for development or a single node. Originals are lost
+  if that directory is not on a durable volume, and it is not shared between instances.
+- `r2`: a private Cloudflare R2 bucket. See the [runbook](ops/async-ocr-ingestion.md#cloudflare-r2).
+
+## Documents: asynchronous ingestion
+
+No file is read during the upload request (plan 0007). The diagram shows the production profile.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant S as Storage (R2)
+    participant Q as Queue (RQ)
+    participant W as Worker
+    participant O as OCR service
+    C->>A: POST /extract (files)
+    A->>S: store each original
+    A->>A: create document (queued), commit
+    A->>Q: enqueue one job per document
+    A-->>C: 202 + document ids
+    Q->>W: job
+    W->>W: claim: queued → processing
+    W->>S: get the original
+    W->>O: POST /extract (bytes, filename, company GSTIN)
+    O-->>W: reading, not classified
+    W->>W: classify() under the document's company
+    W->>W: save: extracted (or retry, or failed)
+    C->>A: poll GET /documents
+```
+
+1. **Upload.** The API checks the files, stores the originals and creates `queued` documents. If
+   storing fails, the answer is `503`: no document and no job. Jobs are enqueued only **after the
+   commit**. If enqueuing then fails, it is only logged, and the stale-document sweep recovers it.
+2. **Claim.** The worker moves the document `queued → processing` with a conditional update, so a
+   redelivered job does nothing. It finds the document under the job's organization and company
+   (row-level security), and the bytes through that row, not through the job's `storage_ref`.
+3. **Read.** The extractor returns what is printed. Under `ocr_mode: http` this is the OCR service.
+   No database transaction is open while the file is read.
+4. **Classify** runs on the server, under the document's company (**P4**): its GSTIN tells supplier
+   from buyer, and its state code decides the intra- or inter-state split. A GSTR-2A import is parsed
+   by the server itself and never goes to the OCR service.
+5. **Save.** The reading is stored only if this attempt still holds the claim.
+
+Nothing is bridged or posted automatically. Retries, dead-letter and recovery of lost jobs are in the
+[runbook](ops/async-ocr-ingestion.md#retries-failures-and-recovery).
+
+### Configuration toggles
+
+| `config.yaml` key | Default | Production | Selects |
+|---|---|---|---|
+| `storage_backend` | `local` | `r2` | Where originals are kept |
+| `ocr_mode` | `in_process` | `http` | Reading in this process, or by the OCR service |
+| `ocr_service_url` | empty | the service's base URL | Used by `ocr_mode: http` |
+| `queue` | `inline` | `redis` | Jobs run in the API process, or in `python -m app.worker` |
+
+Secrets (`R2_*`, `OCR_SERVICE_SECRET`, `QUEUE_REDIS_URL`) go in `.env` or the environment. With the
+defaults, the same handler runs in one process with no Redis, R2 or OCR service, which is how the
+tests cover it.
+
+`DUPLICATE_INVOICE` and `STOCK_UNIT_CONFLICT` warnings compare the invoices within **one file**,
+because each file is its own job.
 
 ## Documents: upload and review
 
 `POST /api/v1/extract` (PDF, PNG, JPEG) and `/api/v1/import/gstr2a` (XLSX) check each file by its
-bytes and keep the original (see [storage](#documents-storage)). Both return one entry per file:
+bytes and keep the original (see [storage](#documents-storage)). Both answer `202` with one entry per
+file. A new document is `queued` with no invoices; poll `GET /documents`, then read
+`GET /documents/{id}`:
 
 ```json
-{"documents": [{"id": "…", "filename": "…", "status": "extracted", "invoices": [], "duplicate": false}]}
+{"documents": [{"id": "…", "filename": "…", "status": "queued", "invoices": [], "duplicate": false}]}
 ```
 
-This replaced a flat invoice array, which is a **breaking change** for clients. Snapshot:
+Both changes (a flat invoice array replaced by this shape, then `200` with readings replaced by
+`202`) are **breaking** for clients. Snapshot:
 [openapi-documents.json](api/openapi-documents.json).
 
 **GSTR-2A is never booked.** `/import/gstr2a` rows are reconciliation input, matched against the
@@ -145,7 +210,7 @@ purchase register by `/reconcile`; booking them would count those purchases twic
 `422` for a document of any kind but `invoice`, or one whose reading holds a `gstr2a` row.
 
 **Duplicate uploads.** When a company sends `/extract` a file it already holds (same SHA-256,
-whatever the name), nothing is read or saved. That file's entry is the existing document, with its
+whatever the name), nothing is saved or queued. That file's entry is the existing document, with its
 current status and reading and `duplicate: true`. This also applies to a repeat within one request.
 A `failed` document does not count, so the file can be retried. Companies are matched separately, so
 one never learns what another has uploaded. A per-file lock held until commit stops two simultaneous
@@ -168,14 +233,16 @@ value; `items`, when sent, replaces all of that invoice's lines.
 
 | Status | Meaning | Can move to |
 |---|---|---|
-| `uploaded` | No reading yet. Cannot be reviewed or bridged | `extracted`, `failed` |
+| `uploaded` | No reading yet (the column default and older rows). Cannot be reviewed or bridged | `queued`, `extracted`, `failed` |
+| `queued` | Waiting for the extraction job. Cannot be reviewed or bridged | `processing` |
+| `processing` | A job is reading it. Cannot be reviewed or bridged | `extracted`, `failed`, `queued` (retry or stale) |
 | `extracted` | Read, not yet reviewed. It can be bridged as it is: the API does not require a review | `reviewed`, `partially_bridged`, `bridged` |
 | `reviewed` | A reviewed reading is saved | `reviewed`, `partially_bridged`, `bridged` |
 | `partially_bridged` | Bridged, with at least one invoice not booked | `partially_bridged`, `bridged` |
 | `bridged` | Every invoice had a voucher when it was bridged | `bridged` |
 | `failed` | The file could not be read. Upload it again | none |
 
-It never moves backwards: saving a review of a bridged or partly bridged document keeps its status.
+Apart from a retry handing `processing` back to `queued`, it never moves backwards: saving a review of a bridged or partly bridged document keeps its status.
 `GET /api/v1/documents/{id}` returns the status, the reading and the vouchers made from it.
 
 `services/fy_resolver.py` picks the financial year for a date: exactly one open year, otherwise
@@ -222,7 +289,7 @@ manual voucher.
 | Response | When |
 |---|---|
 | `404` | No such document in the active company |
-| `409` | The status does not allow bridging (`uploaded`) |
+| `409` | The status does not allow bridging (`uploaded`, `queued`, `processing`) |
 | `413` | More than 500 invoices |
 | `422` | GSTR-2A, not an invoice document, or `failed`; or no invoice is bridgeable (`detail` is then `{message, items}`, or a message with an empty `items` for an empty reading) |
 
@@ -267,9 +334,9 @@ does check ownership.
 | Layer | Location (`server/app/`) |
 |---|---|
 | Domain (pure, no ORM) | `domain/{money,coa,numbering,periods,trial_balance,bridge}.py` |
-| Services | `services/{masters_seed,extraction_bridge,document_storage,document_review,fy_resolver,vouchers,posting,corrections,periods,fy_close,trial_balance,audit}.py` |
+| Services | `services/{extraction_job,masters_seed,extraction_bridge,document_storage,document_review,fy_resolver,vouchers,posting,corrections,periods,fy_close,trial_balance,audit}.py` |
 | Ports | `ports/` |
-| Adapters | `adapters/persistence/{models,repositories}.py`, `adapters/storage/local_disk.py` |
+| Adapters | `adapters/persistence/{models,repositories}.py`, `adapters/storage/{local_disk,r2}.py`, `adapters/task_queue/`, `adapters/extraction/` |
 | Composition root | `deps.py` |
 | HTTP API ([ADR-0019](decisions/0019-api-versioning.md)) | `api/{accounting,documents}.py` under `/api/v1` |
 
@@ -294,6 +361,6 @@ migrations down and up, so never point it at a real database.
 ## Not in this module
 
 Full masters, sales and purchase workflows, inventory and item lines, cost centres, bill-wise
-allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, a cloud
-object-storage adapter and presigned downloads, an `Idempotency-Key` header, manual reference numbers,
+allocation and ageing, GST returns, bank reconciliation, P&L and balance-sheet reports, a route that
+serves originals, an `Idempotency-Key` header, manual reference numbers,
 a 16-character invoice-number check, a per-company Round Off setting, and any frontend.
