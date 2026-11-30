@@ -1,6 +1,5 @@
 import { CheckCircle2, TriangleAlert } from "lucide-react";
 
-import type { Voucher } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
 const PILL =
@@ -12,7 +11,11 @@ const STATUS: Record<string, string> = {
   cancelled: "bg-danger-bg text-danger-fg",
 };
 
-export function VoucherStatusPill({ voucher }: { voucher: Voucher }) {
+export function VoucherStatusPill({
+  voucher,
+}: {
+  voucher: { status: string; reversal_voucher_id: string | null };
+}) {
   const reversed = voucher.status === "posted" && voucher.reversal_voucher_id;
   return (
     <span

@@ -6,6 +6,7 @@ import * as api from "@/lib/api";
 import * as auth from "@/lib/api/auth";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import { inboxPollInterval } from "@/lib/inbox";
+import { documentVersion } from "@/lib/lifecycle";
 
 export const inboxQueryOptions = (companyId: string | null) => ({
   queryKey: ["documents", companyId] as const,
@@ -19,15 +20,24 @@ export const inboxQueryOptions = (companyId: string | null) => ({
 export const useInboxDocuments = (companyId: string | null) =>
   useQuery(inboxQueryOptions(companyId));
 
-/** Keyed under ["documents"], so whatever refreshes the list refreshes it. */
-export function useDocumentDetail(
-  companyId: string | null,
-  documentId: string,
-  enabled: boolean
-) {
+/**
+ * Keyed under ["documents"], so whatever invalidates the list refreshes it too.
+ * Polling refetches only the list, so the row's version is part of the key: a
+ * polled status or voucher change fetches the detail again.
+ */
+export function useDocumentDetail(companyId: string | null, doc: DocumentRow) {
   return useQuery({
-    queryKey: ["documents", companyId, "detail", documentId],
-    queryFn: () => api.getDocument(documentId),
-    enabled: !!companyId && enabled,
+    queryKey: [
+      "documents",
+      companyId,
+      "detail",
+      doc.id,
+      documentVersion(doc),
+    ],
+    queryFn: () => api.getDocument(doc.id),
+    enabled: !!companyId,
+    // keep the last view while a new version loads, but never another document's
+    placeholderData: (previous) =>
+      previous?.id === doc.id ? previous : undefined,
   });
 }

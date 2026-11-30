@@ -61,8 +61,13 @@ export function usePostVoucher() {
     mutationFn: postWithReason,
     onSuccess: (voucher) =>
       toast.success(`Posted ${voucher.number ?? "voucher"}`),
-    // also after a failure: the voucher may have changed under us
-    onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
+    // also after a failure: the voucher may have changed under us. The inbox
+    // shows voucher statuses, so it goes stale too.
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: bookKeys.all }),
+        qc.invalidateQueries({ queryKey: ["documents"] }),
+      ]),
   });
 }
 
