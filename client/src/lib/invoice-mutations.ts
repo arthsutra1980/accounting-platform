@@ -5,36 +5,29 @@ import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import type { ExportKind, Invoice, ReconSummary } from "@/lib/api";
-import { reviewStatus } from "@/components/ui/status-pill";
 import { useBatch } from "@/lib/store/batch";
 
-/** Upload files → extract → add the readings to the session batch. */
+/**
+ * Upload files. /extract only queues them (202); the inbox polls until each is
+ * read, so nothing is added to the session batch here.
+ */
 export function useExtract() {
-  const addDocuments = useBatch((s) => s.addDocuments);
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (files: File[]) => api.extract(files),
-    onSuccess: ({ documents }, files) => {
-      addDocuments(documents, files);
-      qc.invalidateQueries({ queryKey: ["documents"] });
-      const invoices = documents.flatMap((d) => d.invoices);
+    onSuccess: ({ documents }) => {
       const repeats = documents.filter((d) => d.duplicate).length;
+      const queued = documents.length - repeats;
       if (repeats)
         toast.info(
-          `${repeats} file${repeats === 1 ? " was" : "s were"} already uploaded — showing the saved reading`
+          `${repeats} file${repeats === 1 ? " was" : "s were"} already uploaded`
         );
-      const errors = invoices.filter(
-        (i) => reviewStatus(i.exceptions) === "error"
-      ).length;
-      if (errors) {
-        toast.warning(
-          `${invoices.length} read, ${errors} need${errors === 1 ? "s" : ""} attention`
-        );
-      } else {
+      if (queued)
         toast.success(
-          `${invoices.length} invoice${invoices.length === 1 ? "" : "s"} read`
+          `${queued} file${queued === 1 ? "" : "s"} uploaded — reading now`
         );
-      }
+      // not returned: the mutation shouldn't stay pending for the refetch
+      void qc.invalidateQueries({ queryKey: ["documents"] });
     },
   });
 }

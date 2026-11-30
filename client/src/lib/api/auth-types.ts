@@ -111,20 +111,47 @@ export interface AcceptResult {
   reason?: AcceptReason;
 }
 
+/** The backend's document status machine (domain/document_status.py). */
+export type DocumentStatus =
+  | "uploaded"
+  | "queued"
+  | "processing"
+  | "extracted"
+  | "reviewed"
+  | "partially_bridged"
+  | "bridged"
+  | "failed"
+  | "rejected_duplicate";
+
+/** A voucher made from a document. A reversed one stays `posted`. */
+export interface DocumentVoucher {
+  id: string;
+  status: string;
+  number: string | null;
+  source_item_key: number | null;
+  voucher_type_id: string;
+  reversal_voucher_id: string | null;
+}
+
 /**
- * A persisted, company-scoped document row (GET /api/v1/documents).
- * The list endpoint is lean; party/invoice/total come from the full row
- * (GET /api/v1/documents/{id}) so they're optional here.
+ * One inbox row (GET /api/v1/documents, newest first; discarded documents are
+ * left out). A file with several invoices shows the first one's party and
+ * number, and the sum of all the totals.
  */
 export interface DocumentRow {
   id: string;
   filename: string;
   kind: string;
-  status: string;
-  created_at: string;
-  party_name?: string;
-  invoice_number?: string;
-  total?: number;
+  status: DocumentStatus;
+  created_at: string | null;
+  /** always null today: the reader reports no OCR confidence */
+  confidence: number | null;
+  vouchers: DocumentVoucher[];
+  /** 0 until the file has been read, and for a failed one */
+  invoice_count: number;
+  party_name: string | null;
+  invoice_number: string | null;
+  total: number | null;
 }
 
 /** Human labels for roles (UI). */

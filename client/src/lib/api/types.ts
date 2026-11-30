@@ -2,6 +2,7 @@
  * TypeScript mirror of the backend contract (shared.models + the API schemas).
  * Kept in sync by hand for now; can be generated from the backend OpenAPI later.
  */
+import type { DocumentStatus, DocumentVoucher } from "./auth-types";
 
 export interface LineItem {
   description: string;
@@ -156,18 +157,70 @@ export interface UploadedDocument {
   duplicate: boolean;
 }
 
-/** Response of /extract and /import/gstr2a, one entry per file in order. */
+/**
+ * Response of /extract and /import/gstr2a (UploadResultOut), one entry per file
+ * in order. Both are async: 202, and a newly stored file comes back `queued`
+ * with no invoices. Poll GET /documents for the reading.
+ */
 export interface UploadResult {
   documents: UploadedDocument[];
 }
 
+/** One invoice of a document's reading, as the inbox shows it. */
+export interface DocumentInvoice
+  extends Pick<
+    Invoice,
+    | "direction"
+    | "party_name"
+    | "party_gstin"
+    | "invoice_number"
+    | "invoice_date"
+    | "taxable_total"
+    | "invoice_total"
+  > {
+  invoice_index: number;
+  cgst: number | null;
+  sgst: number | null;
+  igst: number | null;
+  cess: number | null;
+  round_off: number | null;
+  items: Pick<
+    LineItem,
+    | "description"
+    | "hsn_sac"
+    | "quantity"
+    | "unit"
+    | "rate"
+    | "taxable_value"
+    | "gst_rate"
+  >[];
+  /** null for non-invoice kinds, and without a GSTIN */
+  party_gstin_known: boolean | null;
+  /** whether bridging would create the party; null for non-invoice kinds */
+  party_is_new: boolean | null;
+}
+
+/** GET /documents/{id}; PUT …/extraction returns the same shape. */
 export interface DocumentDetail {
   id: string;
   filename: string;
   kind: string;
-  status: string;
-  extraction: { invoices?: Invoice[] } | null;
+  status: DocumentStatus;
   created_at: string | null;
+  confidence: number | null;
+  vouchers: DocumentVoucher[];
+  /** the stored reading; a failed document's holds only the error */
+  extraction: { invoices?: Invoice[] } | null;
+  discarded_at: string | null;
+  /** empty for a failed document */
+  invoices: DocumentInvoice[];
+  stock_masters: "deferred";
+  /** set only for `rejected_duplicate` */
+  duplicate: {
+    reason: string | null;
+    original_document_id: string | null;
+    original_filename: string | null;
+  } | null;
 }
 
 /** The printed facts a reviewer may change; an omitted field is left as stored. */
