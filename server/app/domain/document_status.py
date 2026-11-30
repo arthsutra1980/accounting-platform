@@ -2,11 +2,16 @@
 
     queued → processing → extracted → reviewed → partially_bridged → bridged
                         ↘ failed
+                        ↘ rejected_duplicate
 
 ``queued`` / ``processing`` belong to the extraction job (plan 0007): an upload
 starts ``queued``, a job claims it as ``processing``, and a failed attempt with
 retries left (or a stale claim) hands it back to ``queued``. ``uploaded`` is the
 column default and the state of older rows.
+
+``rejected_duplicate`` is the extraction job's verdict that the company already
+holds this invoice (same supplier GSTIN + invoice number, plan 0008). It is
+terminal: such a document cannot be reviewed or bridged.
 
 ``TRANSITIONS`` lists every allowed move. Apart from that hand-back nothing
 moves backwards: reviewing or re-bridging a document that is already (partially) bridged keeps its status.
@@ -22,16 +27,18 @@ REVIEWED = "reviewed"
 PARTIALLY_BRIDGED = "partially_bridged"
 BRIDGED = "bridged"
 FAILED = "failed"
+REJECTED_DUPLICATE = "rejected_duplicate"
 
 TRANSITIONS: dict[str, frozenset[str]] = {
     UPLOADED: frozenset({QUEUED, EXTRACTED, FAILED}),
     QUEUED: frozenset({PROCESSING}),
-    PROCESSING: frozenset({EXTRACTED, FAILED, QUEUED}),
+    PROCESSING: frozenset({EXTRACTED, FAILED, QUEUED, REJECTED_DUPLICATE}),
     EXTRACTED: frozenset({REVIEWED, PARTIALLY_BRIDGED, BRIDGED}),
     REVIEWED: frozenset({REVIEWED, PARTIALLY_BRIDGED, BRIDGED}),
     PARTIALLY_BRIDGED: frozenset({PARTIALLY_BRIDGED, BRIDGED}),
     BRIDGED: frozenset({BRIDGED}),
     FAILED: frozenset(),
+    REJECTED_DUPLICATE: frozenset(),
 }
 
 ALL = tuple(TRANSITIONS)

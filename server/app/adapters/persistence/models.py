@@ -244,12 +244,17 @@ class Document(TimestampMixin, Base):
         CheckConstraint("byte_size >= 0", name="byte_size_nonneg"),
         CheckConstraint(
             "status IN ('uploaded', 'queued', 'processing', 'extracted', "
-            "'reviewed', 'partially_bridged', 'bridged', 'failed')",
+            "'reviewed', 'partially_bridged', 'bridged', 'failed', "
+            "'rejected_duplicate')",
             name="status_valid"),
         # duplicate-upload lookup (D1.3.1). Not unique: failed uploads may
         # repeat, and rows from before D1.3 may already hold the same bytes.
         Index("ix_documents_company_content_sha256", "company_id",
               "content_sha256"),
+        # same-invoice lookup (plan 0008). Not unique: rejected duplicates
+        # carry the same identity as the document they repeat.
+        Index("ix_documents_company_invoice_identity", "company_id",
+              "party_gstin", "invoice_number"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -270,6 +275,11 @@ class Document(TimestampMixin, Base):
     kind: Mapped[str] = mapped_column(String(32), nullable=False,
                                      server_default=text("'invoice'"))
     extraction_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    # Which invoice this is, for duplicate detection: written by the extraction
+    # job in normalised form (app.domain.reconcile.invoice_key), so not for
+    # display. NULL unless the reading holds exactly one invoice with both.
+    party_gstin: Mapped[Optional[str]] = mapped_column(String(64))
+    invoice_number: Mapped[Optional[str]] = mapped_column(String(64))
     # app.domain.document_status
     status: Mapped[str] = mapped_column(String(32), nullable=False,
                                        server_default=text("'uploaded'"))

@@ -9,7 +9,7 @@ tenant (and the RLS ``WITH CHECK`` is satisfied).
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Collection, List, Optional, Protocol
+from typing import Collection, List, Optional, Protocol, Tuple
 import uuid
 
 from .dto import Document
@@ -30,6 +30,18 @@ class DocumentRepo(Protocol):
         counting ``failed`` ones. First locks (company, hash) until the
         transaction ends, so two uploads of one file cannot both find nothing.
         Never matches another company's row."""
+        ...
+
+    def find_by_invoice_for_extraction(
+            self, company_id: uuid.UUID, *, party_gstin: str,
+            invoice_number: str,
+            exclude_id: uuid.UUID) -> Optional[Document]:
+        """The company's oldest successfully read ``invoice`` document, other
+        than ``exclude_id``, with this normalised identity; ``queued``,
+        ``processing``, ``failed`` and ``rejected_duplicate`` ones do not
+        count. First locks (company, identity) until the transaction ends, so
+        two jobs reading one invoice cannot both find nothing. Never matches
+        another company's row."""
         ...
 
     def list_for_company(self, company_id: uuid.UUID) -> List[Document]:
@@ -71,10 +83,13 @@ class DocumentRepo(Protocol):
 
     def settle_extraction(self, document_id: uuid.UUID, *, attempt: int,
                           status: str,
-                          extraction_json: Optional[dict] = None) -> bool:
+                          extraction_json: Optional[dict] = None,
+                          identity: Optional[Tuple[str, str]] = None) -> bool:
         """End the claim numbered ``attempt``. False (nothing written) if the
         document is no longer ``processing`` under that claim. A None
-        ``extraction_json`` leaves the stored reading alone."""
+        ``extraction_json`` leaves the stored reading alone; otherwise
+        ``identity`` (party GSTIN, invoice number) is written with it, None
+        clearing both."""
         ...
 
     def lock_stale_extractions(self, company_id: uuid.UUID, *,

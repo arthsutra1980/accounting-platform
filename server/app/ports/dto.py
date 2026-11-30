@@ -250,3 +250,5 @@ class Document:
     byte_size: Optional[int] = None
     content_type: Optional[str] = None
     extraction_attempts: int = 0
+    party_gstin: Optional[str] = None
+    invoice_number: Optional[str] = None

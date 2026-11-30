@@ -225,14 +225,14 @@ def test_status_machine_is_explicit_and_never_goes_backwards():
     order = [ds.UPLOADED, ds.QUEUED, ds.PROCESSING, ds.EXTRACTED, ds.REVIEWED,
              ds.PARTIALLY_BRIDGED, ds.BRIDGED]
     for current, allowed in ds.TRANSITIONS.items():
-        for target in allowed - {ds.FAILED}:
+        for target in allowed - {ds.FAILED, ds.REJECTED_DUPLICATE}:
             if (current, target) == (ds.PROCESSING, ds.QUEUED):
                 continue                        # the retry / reclaim hand-back
             assert order.index(target) >= order.index(current)
     assert ds.TRANSITIONS[ds.BRIDGED] == {ds.BRIDGED}
-    assert set(ds.ALL) == set(order) | {ds.FAILED}
+    assert set(ds.ALL) == set(order) | {ds.FAILED, ds.REJECTED_DUPLICATE}
     assert ds.after_review(ds.EXTRACTED) == ds.REVIEWED
-    for dead in (ds.UPLOADED, ds.FAILED, "nonsense"):
+    for dead in (ds.UPLOADED, ds.FAILED, ds.REJECTED_DUPLICATE, "nonsense"):
         with pytest.raises(ds.InvalidTransition):
             ds.after_review(dead)
 

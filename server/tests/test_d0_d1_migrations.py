@@ -17,6 +17,7 @@ _D10 = "365f1e4834e2"
 _D13 = "b7d41c9a2e58"
 _D30 = "c3a1f5d80b27"
 _ASYNC = "e5d2a9c14f73"
+_DEDUPE = "a8c4e1f6b250"
 
 
 def _tenant_ids():
@@ -65,7 +66,8 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_ASYNC]
+    assert scripts.get_heads() == [_DEDUPE]
+    assert scripts.get_revision(_DEDUPE).down_revision == _ASYNC
     assert scripts.get_revision(_ASYNC).down_revision == _D30
     assert scripts.get_revision(_D30).down_revision == _D13
     assert scripts.get_revision(_D13).down_revision == _D10
@@ -155,4 +157,26 @@ def test_downgrade_maps_the_long_status_and_refuses_to_lose_vouchers(
             ":co, :fy, :vt, '2026-04-10', 'extraction', :doc, 1)"), ids)
     with pytest.raises(IntegrityError, match="uq_vouchers_source_document"):
         command.downgrade(cfg, _D0)
+    engine.dispose()
+
+
+def test_dedupe_downgrade_keeps_a_rejected_duplicate_unbridgeable(
+        throwaway_db_url):
+    from alembic import command
+    cfg = _alembic_cfg(throwaway_db_url)
+    engine = create_engine(throwaway_db_url)
+    ids = _tenant_ids()
+    command.upgrade(cfg, _BEFORE)
+    _seed_pre_d0_rows(engine, ids)
+    command.upgrade(cfg, "head")
+    with engine.begin() as c:
+        _set_tenant(c, ids)
+        c.execute(text("UPDATE documents SET status = 'rejected_duplicate'"))
+    command.downgrade(cfg, _ASYNC)
+    assert _rls_forced(engine, "documents")
+    with engine.begin() as c:
+        _set_tenant(c, ids)
+        assert c.execute(text("SELECT status FROM documents")).scalar() == \
+            "failed"
+    command.upgrade(cfg, "head")
     engine.dispose()

@@ -251,7 +251,7 @@ def test_status_machine_has_the_queue_states():
     assert ds.QUEUED in ds.TRANSITIONS[ds.UPLOADED]
     assert ds.TRANSITIONS[ds.QUEUED] == {ds.PROCESSING}
     assert ds.TRANSITIONS[ds.PROCESSING] == {ds.EXTRACTED, ds.FAILED,
-                                             ds.QUEUED}
+                                             ds.QUEUED, ds.REJECTED_DUPLICATE}
     for unready in (ds.QUEUED, ds.PROCESSING):
         with pytest.raises(ds.InvalidTransition):
             ds.after_review(unready)

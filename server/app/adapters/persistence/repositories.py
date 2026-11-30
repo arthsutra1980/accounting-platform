@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Collection, Dict, List, Optional
+from typing import Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -116,7 +116,9 @@ def _document(d: m.Document) -> dto.Document:
                         created_at=d.created_at,
                         content_sha256=d.content_sha256,
                         byte_size=d.byte_size, content_type=d.content_type,
-                        extraction_attempts=d.extraction_attempts)
+                        extraction_attempts=d.extraction_attempts,
+                        party_gstin=d.party_gstin,
+                        invoice_number=d.invoice_number)
 
 
 def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:
@@ -496,6 +498,28 @@ class SqlDocumentRepo:
             .limit(1))
         return _document(d) if d else None
 
+    def find_by_invoice_for_extraction(
+            self, company_id: uuid.UUID, *, party_gstin: str,
+            invoice_number: str,
+            exclude_id: uuid.UUID) -> Optional[dto.Document]:
+        self._s.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(
+            f"document-invoice:{company_id}:{party_gstin}:{invoice_number}",
+            0))))
+        d = self._s.scalar(
+            select(m.Document)
+            .where(m.Document.company_id == company_id,
+                   m.Document.party_gstin == party_gstin,
+                   m.Document.invoice_number == invoice_number,
+                   m.Document.id != exclude_id,
+                   m.Document.kind == "invoice",
+                   m.Document.status.not_in((document_status.QUEUED,
+                                             document_status.PROCESSING,
+                                             document_status.FAILED,
+                                             document_status.REJECTED_DUPLICATE)))
+            .order_by(m.Document.created_at, m.Document.id)
+            .limit(1))
+        return _document(d) if d else None
+
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.Document]:
         stmt = (select(m.Document).where(m.Document.company_id == company_id)
                 .order_by(m.Document.created_at.desc()))
@@ -560,10 +584,14 @@ class SqlDocumentRepo:
 
     def settle_extraction(self, document_id: uuid.UUID, *, attempt: int,
                           status: str,
-                          extraction_json: Optional[dict] = None) -> bool:
+                          extraction_json: Optional[dict] = None,
+                          identity: Optional[Tuple[str, str]] = None) -> bool:
         values = {"status": status}
         if extraction_json is not None:
             values["extraction_json"] = extraction_json
+            # the identity describes the reading, so they change together
+            values["party_gstin"], values["invoice_number"] = (
+                identity or (None, None))
         stmt = (update(m.Document)
                 .where(m.Document.id == document_id,
                        m.Document.status == document_status.PROCESSING,
