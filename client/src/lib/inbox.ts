@@ -208,17 +208,16 @@ export const needsMastersCheck = (d: Pick<DocumentRow, "status" | "kind">) =>
   d.kind === "invoice" && (d.status === "extracted" || d.status === "reviewed");
 
 /**
- * The row's new-party / new-item hints, from the list row alone (no detail
- * fetch). `party` follows the list's `party_is_new` (null → nothing), shown
- * only while the file can still be booked. Every read invoice counts as
- * bringing new items: there are no stock masters yet, and nothing is created
- * for them (stock is deferred) — informational.
+ * The row's new-party hint, from the list row alone (no detail fetch).
+ * `party` follows the list's `party_is_new` (null → nothing), shown only while
+ * the file can still be booked. A "new item" marker is hidden until stock
+ * masters exist: without them every invoice would show one.
  */
 export function rowIndicators(
-  d: Pick<DocumentRow, "status" | "kind" | "party_is_new" | "invoice_count">
-): { party: "new" | "known" | null; newItem: boolean } {
-  if (!needsMastersCheck(d)) return { party: null, newItem: false };
+  d: Pick<DocumentRow, "status" | "kind" | "party_is_new">
+): { party: "new" | "known" | null } {
+  if (!needsMastersCheck(d)) return { party: null };
   const party =
     d.party_is_new === true ? "new" : d.party_is_new === false ? "known" : null;
-  return { party, newItem: d.invoice_count > 0 };
+  return { party };
 }

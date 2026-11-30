@@ -37,7 +37,8 @@ export function InboxRow({
     d.total !== null ? formatInr(d.total) : null,
     d.invoice_count > 1 ? `${d.invoice_count} invoices` : null,
   ].filter(Boolean);
-  const { party, newItem } = rowIndicators(d);
+  // "new item" marker hidden until stock masters exist
+  const { party } = rowIndicators(d);
   const confidence = confidencePercent(d.confidence);
   const low = confidence !== null && confidence < LOW_CONFIDENCE;
 
@@ -71,7 +72,7 @@ export function InboxRow({
               (title ?? d.filename)
             )}
           </span>
-          {(meta.length > 0 || party || newItem) && (
+          {(meta.length > 0 || party) && (
             <span className="block truncate text-xs text-muted">
               {meta.join(" · ")}
               {party && (
@@ -89,14 +90,6 @@ export function InboxRow({
                     <span data-indicator="known-party">known party</span>
                   )}
                 </>
-              )}
-              {newItem && (
-                <span
-                  data-indicator="new-item"
-                  title="No stock masters yet: stock is deferred, so no stock item is created"
-                >
-                  {meta.length > 0 || party ? " + " : ""}new item
-                </span>
               )}
             </span>
           )}

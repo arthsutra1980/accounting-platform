@@ -73,5 +73,8 @@ describe("InboxRow", () => {
     expect(a.querySelector('[data-indicator="new-party"]')).not.toBeNull();
     expect(b.querySelector('[data-indicator="known-party"]')).not.toBeNull();
     expect(c.querySelector("[data-indicator$=party]")).toBeNull();
+    // hidden until stock masters exist
+    expect(host.querySelector('[data-indicator="new-item"]')).toBeNull();
+    expect(host.textContent).not.toContain("new item");
   });
 });

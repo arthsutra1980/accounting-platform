@@ -117,15 +117,14 @@ describe("row indicators", () => {
     expect(rowIndicators(read(null)).party).toBeNull();
   });
 
-  it("marks read items as new (informational: stock is deferred)", () => {
-    expect(rowIndicators(read(false)).newItem).toBe(true);
-    expect(rowIndicators(read(false, { invoice_count: 0 })).newItem).toBe(false);
+  it("never marks new items (hidden until stock masters exist)", () => {
+    expect(rowIndicators(read(false))).toEqual({ party: "known" });
+    expect(rowIndicators(read(true, { invoice_count: 3 }))).toEqual({ party: "new" });
   });
 
   it("shows nothing once booked or for other kinds", () => {
     expect(rowIndicators(row("bridged", [], { party_is_new: true }))).toEqual({
       party: null,
-      newItem: false,
     });
     expect(rowIndicators(read(true, { kind: "gstr2a" })).party).toBeNull();
   });
