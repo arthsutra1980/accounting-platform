@@ -56,7 +56,7 @@ def test_the_same_invoice_scanned_again_is_rejected(client, engine):
     rows = {r.filename: r for r in _rows(engine, org, a)}
     assert {(r.party_gstin, r.invoice_number) for r in rows.values()} == {
         ("07AAAAA0000A1Z5", "SH126271595")}
-    # neither bridging nor reviewing can bring it back
+    # neither bridging nor reviewing it unchanged can bring it back
     url = f"/api/v1/documents/{second['id']}"
     assert client.post(f"{url}/bridge").status_code == 409
     assert client.put(f"{url}/extraction",

@@ -9,6 +9,7 @@ tenant (and the RLS ``WITH CHECK`` is satisfied).
 from __future__ import annotations
 
 from datetime import timedelta
+from types import EllipsisType
 from typing import Collection, List, Optional, Protocol, Tuple
 import uuid
 
@@ -39,9 +40,11 @@ class DocumentRepo(Protocol):
         """The company's oldest successfully read ``invoice`` document, other
         than ``exclude_id``, with this normalised identity; ``queued``,
         ``processing``, ``failed``, ``rejected_duplicate`` and discarded ones
-        do not count. First locks (company, identity) until the transaction
-        ends, so two jobs reading one invoice cannot both find nothing. Never
-        matches another company's row."""
+        do not count. First takes a transaction-scoped advisory lock on
+        (company, identity), so two writers of one invoice (extraction jobs or
+        reviewed-reading saves, plan 0008 BE4) cannot both find nothing; hold
+        the transaction open until the identity is written. Never matches
+        another company's row."""
         ...
 
     def find_by_invoice(
@@ -72,8 +75,13 @@ class DocumentRepo(Protocol):
         ...
 
     def update_extraction(self, document_id: uuid.UUID, *,
-                          extraction_json: Optional[dict],
-                          status: str) -> Document: ...
+                          extraction_json: Optional[dict], status: str,
+                          identity: Optional[Tuple[str, str]]
+                          | EllipsisType = ...) -> Document:
+        """Write a reading and status. ``identity`` (party GSTIN, invoice
+        number; None clears both) is written with it when given; left out
+        (``...``), the stored identity is kept."""
+        ...
 
     def transition_status(self, document_id: uuid.UUID, *, status: str,
                           allowed_from: Collection[str]) -> int:

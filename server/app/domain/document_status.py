@@ -11,14 +11,16 @@ column default and the state of older rows.
 
 ``rejected_duplicate`` is the extraction job's verdict that the company already
 holds this invoice (same supplier GSTIN + invoice number, plan 0008). It is
-a dead end for review and bridging.
+never bridged. A reviewed-reading save may move it to ``reviewed`` ("Fix &
+re-check", plan 0008 BE4): the save runs the duplicate check again on the
+edited identity and is refused while it still matches.
 
 ``failed`` and ``rejected_duplicate`` documents can be re-queued by a user
 (``REQUEUEABLE``) to be read again.
 
-``TRANSITIONS`` lists every allowed move. Apart from that hand-back and the
-re-queue nothing moves backwards: reviewing or re-bridging a document that is
-already (partially) bridged keeps its status.
+``TRANSITIONS`` lists every allowed move. Apart from that hand-back, the
+re-queue and the duplicate fix nothing moves backwards: reviewing or
+re-bridging a document that is already (partially) bridged keeps its status.
 ``bridged`` / ``partially_bridged`` are set by the bridge (D1.2).
 """
 from __future__ import annotations
@@ -42,7 +44,7 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     PARTIALLY_BRIDGED: frozenset({PARTIALLY_BRIDGED, BRIDGED}),
     BRIDGED: frozenset({BRIDGED}),
     FAILED: frozenset({QUEUED}),
-    REJECTED_DUPLICATE: frozenset({QUEUED}),
+    REJECTED_DUPLICATE: frozenset({QUEUED, REVIEWED}),
 }
 
 ALL = tuple(TRANSITIONS)

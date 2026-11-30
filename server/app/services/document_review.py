@@ -15,8 +15,9 @@ from app.domain import document_status
 from app.domain.config import STATE_CODES
 from app.ports import dto
 from app.ports.document_repo import DocumentRepo
-from app.services.extraction import (extraction_payload, flag_duplicates,
-                                     flag_stock_conflicts, recompute)
+from app.services.extraction import (document_identity, extraction_payload,
+                                     flag_duplicates, flag_stock_conflicts,
+                                     recompute)
 from shared.models import Invoice
 
 # The whole editable surface. Anything else on an Invoice is either provenance
@@ -32,6 +33,18 @@ EDITABLE_FIELDS = frozenset({
 
 class ReviewRejected(ValueError):
     """The submitted reading cannot be applied to this document."""
+
+
+class DuplicateInvoice(ValueError):
+    """The reviewed reading names an invoice the company already holds in
+    another live document (``original``); nothing was saved."""
+
+    def __init__(self, original: dto.Document, identity: tuple[str, str]):
+        super().__init__(
+            f"Invoice '{identity[1]}' from GSTIN {identity[0]} is already in "
+            f"'{original.filename}'.")
+        self.original = original
+        self.identity = identity
 
 
 def _display_date(iso: str) -> str:
@@ -70,8 +83,15 @@ def save_reviewed_extraction(docs: DocumentRepo, document_id: uuid.UUID,
     The count must match: invoices cannot be added, removed or (by omission)
     shifted, because position is what ties an invoice to its draft voucher.
 
-    Raises ``LookupError`` (not visible), ``document_status.InvalidTransition``
-    or ``ReviewRejected``.
+    The identity (party GSTIN, invoice number) is recomputed from the result
+    and written with it. If another live document of the company already has
+    that identity, ``DuplicateInvoice`` is raised and nothing changes; a
+    ``rejected_duplicate`` document that no longer collides becomes
+    ``reviewed``.
+
+    Raises ``LookupError`` (not visible),
+    ``document_status.InvalidTransition``, ``ReviewRejected`` or
+    ``DuplicateInvoice``.
     """
     # Locked so a concurrent bridge cannot have its status written over.
     document = docs.get_for_update(document_id)
@@ -94,6 +114,15 @@ def save_reviewed_extraction(docs: DocumentRepo, document_id: uuid.UUID,
         for old, edit in zip(stored, edits)]
     flag_duplicates(reviewed)
     flag_stock_conflicts(reviewed)
+    identity = document_identity(document.kind, reviewed)
+    if identity is not None:
+        # Locks the identity until this transaction ends (as the extraction
+        # job does), so two documents cannot both pass as one invoice.
+        original = docs.find_by_invoice_for_extraction(
+            document.company_id, party_gstin=identity[0],
+            invoice_number=identity[1], exclude_id=document.id)
+        if original is not None:
+            raise DuplicateInvoice(original, identity)
     return docs.update_extraction(
         document_id, extraction_json=extraction_payload(reviewed),
-        status=status)
+        status=status, identity=identity)

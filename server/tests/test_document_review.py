@@ -230,11 +230,14 @@ def test_status_machine_is_explicit_and_never_goes_backwards():
                 continue                        # the retry / reclaim hand-back
             if current in ds.REQUEUEABLE and target == ds.QUEUED:
                 continue                        # a user's re-queue
+            if (current, target) == (ds.REJECTED_DUPLICATE, ds.REVIEWED):
+                continue                        # "Fix & re-check" (BE4.3)
             assert order.index(target) >= order.index(current)
     assert ds.TRANSITIONS[ds.BRIDGED] == {ds.BRIDGED}
     assert set(ds.ALL) == set(order) | {ds.FAILED, ds.REJECTED_DUPLICATE}
     assert ds.after_review(ds.EXTRACTED) == ds.REVIEWED
-    for dead in (ds.UPLOADED, ds.FAILED, ds.REJECTED_DUPLICATE, "nonsense"):
+    assert ds.after_review(ds.REJECTED_DUPLICATE) == ds.REVIEWED
+    for dead in (ds.UPLOADED, ds.FAILED, "nonsense"):
         with pytest.raises(ds.InvalidTransition):
             ds.after_review(dead)
 

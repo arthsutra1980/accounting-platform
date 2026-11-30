@@ -16,7 +16,8 @@ same invoice file sent to a company again returns the document it already has
 (D1.3).
 
 Plan 0008: a document can be discarded (soft, ADR-0022), and a ``failed`` or
-``rejected_duplicate`` one re-queued to be read again.
+``rejected_duplicate`` one re-queued to be read again; saving a reviewed
+reading re-runs the duplicate check, which also fixes a falsely rejected one.
 """
 from __future__ import annotations
 
@@ -306,7 +307,11 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
 
 @router.put("/documents/{document_id}/extraction", responses={
     404: {"description": "No such document in the active company"},
-    409: {"description": "The document's status does not allow review"},
+    409: {"description": "The document's status does not allow review "
+                         "(``detail`` is a message), or the edited invoice is "
+                         "already in another document: ``detail`` is "
+                         "``{code: \"duplicate\", message, original: {id, "
+                         "filename, status}}`` and nothing was saved"},
     422: {"description": "Wrong invoice count, or not an invoice document"}})
 def save_reviewed_extraction(
         document_id: uuid.UUID, body: ReviewedExtractionIn, company: Company,
@@ -317,7 +322,13 @@ def save_reviewed_extraction(
         party_repo=Depends(get_party_repo)):
     """Save the human-reviewed reading. Send one entry per stored invoice, in
     the stored order; only printed fields are taken, and tax, journal and
-    warnings are recomputed on the server. Existing vouchers are not changed."""
+    warnings are recomputed on the server. Existing vouchers are not changed.
+
+    The duplicate check runs again on the edited supplier GSTIN + invoice
+    number: if another live document already holds that invoice, the save is
+    refused (409, ``code: "duplicate"``). This is also how a
+    ``rejected_duplicate`` document is fixed without reading it again: once
+    its corrected identity is clean it is saved as ``reviewed``."""
     # A null top-level field means "unchanged". Items are replaced as a whole,
     # keeping each line's own nulls.
     edits = [{k: v for k, v in inv.model_dump(exclude_unset=True).items()
@@ -333,6 +344,12 @@ def save_reviewed_extraction(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except document_review.ReviewRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except document_review.DuplicateInvoice as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, {
+            "code": "duplicate", "message": str(exc),
+            "original": {"id": str(exc.original.id),
+                         "filename": exc.original.filename,
+                         "status": exc.original.status}}) from exc
     return _document_detail(d, docs, voucher_repo, party_repo)
 
 

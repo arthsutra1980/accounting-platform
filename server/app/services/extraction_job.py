@@ -22,7 +22,6 @@ from app.domain import document_status, gstr2a
 from app.domain.classify import classify
 from app.domain.config import (CompanyConfig, company_config_from_fields,
                                use_company)
-from app.domain.reconcile import invoice_key
 from app.ports import dto
 from app.ports.blob_storage import BlobStorage
 from app.ports.company_repo import CompanyRepo
@@ -31,8 +30,9 @@ from app.ports.invoice_extractor import InvoiceExtractor
 from app.ports.task_queue import (EXTRACT_DOCUMENT_JOB, MAX_RETRIES,
                                   ExtractDocumentPayload, TaskQueue)
 from app.services import document_storage
-from app.services.extraction import (extraction_payload, flag_duplicates,
-                                     flag_stock_conflicts, process_file)
+from app.services.extraction import (document_identity, extraction_payload,
+                                     flag_duplicates, flag_stock_conflicts,
+                                     process_file)
 from shared.models import Exception_, Invoice
 
 _log = logging.getLogger(__name__)
@@ -41,10 +41,6 @@ MAX_ATTEMPTS = 1 + MAX_RETRIES
 # A job untouched this long is presumed lost (worker crash, dropped enqueue).
 # Longer than the queue's job timeout, so a live job is not taken over.
 STALE_AFTER = timedelta(minutes=30)
-
-# The width of documents.party_gstin / invoice_number. A real one is far
-# shorter, so anything longer is a misread and identifies nothing.
-_IDENTITY_MAX = 64
 
 _FAILED_MESSAGE = ("Could not process this file. Upload it again; if it keeps "
                    "failing, check that it opens and is a readable invoice.")
@@ -118,21 +114,6 @@ def _read(document: dto.Document, data: bytes,
     return invoices
 
 
-def _identity(document: dto.Document,
-              invoices: List[Invoice]) -> Optional[Tuple[str, str]]:
-    """The (GSTIN, invoice number) this document is matched on, or None.
-
-    Only a one-invoice ``invoice`` file has one: rejecting a file that holds
-    several bills would also drop its new ones, and GSTR-2A rows are *meant* to
-    repeat the books."""
-    if document.kind != "invoice" or len(invoices) != 1:
-        return None
-    key = invoice_key(invoices[0].party_gstin, invoices[0].invoice_number)
-    if not all(key) or any(len(part) > _IDENTITY_MAX for part in key):
-        return None
-    return key
-
-
 def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
                    extractor: Callable[[], InvoiceExtractor],
                    blobs: Callable[[], BlobStorage]) -> None:
@@ -164,9 +145,10 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
             _write(repos.docs, status, reading)
 
     def _settle_read(invoices: List[Invoice]) -> None:
-        identity = _identity(document, invoices)
+        identity = document_identity(document.kind, invoices)
         status = document_status.EXTRACTED
-        # One transaction: the lookup's lock must last until the write commits.
+        # One transaction: the lookup's lock on the identity (shared with a
+        # reviewed-reading save) must last until the write commits.
         with work(org_id, company_id) as repos:
             original = None if identity is None else (
                 repos.docs.find_by_invoice_for_extraction(

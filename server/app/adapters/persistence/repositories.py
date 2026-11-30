@@ -14,6 +14,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from types import EllipsisType
 from typing import Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, null, select, update
@@ -567,13 +568,16 @@ class SqlDocumentRepo:
         return _document(d)
 
     def update_extraction(self, document_id: uuid.UUID, *,
-                          extraction_json: Optional[dict],
-                          status: str) -> dto.Document:
+                          extraction_json: Optional[dict], status: str,
+                          identity: Optional[Tuple[str, str]]
+                          | EllipsisType = ...) -> dto.Document:
         d = self._s.get(m.Document, document_id)
         if d is None:
             raise LookupError(f"document {document_id} not found")
         d.extraction_json = extraction_json
         d.status = status
+        if identity is not ...:
+            d.party_gstin, d.invoice_number = identity or (None, None)
         self._s.flush()
         return _document(d)
 
