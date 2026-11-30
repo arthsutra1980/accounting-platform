@@ -3,9 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   FilePlus2,
   Inbox,
   LogOut,
+  Scale,
   Search,
   Sparkles,
   Trash2,
@@ -52,6 +54,18 @@ export function CommandPalette() {
         label: "New document",
         icon: FilePlus2,
         run: () => router.push("/invoices/new"),
+      },
+      {
+        id: "trial-balance",
+        label: "Go to Trial balance",
+        icon: Scale,
+        run: () => router.push("/books/trial-balance"),
+      },
+      {
+        id: "vouchers",
+        label: "Go to Vouchers",
+        icon: BookOpen,
+        run: () => router.push("/books/vouchers"),
       },
     ];
     if (isAdmin) {

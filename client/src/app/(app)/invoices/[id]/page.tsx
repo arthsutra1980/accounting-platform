@@ -5,6 +5,11 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
 
+import {
+  BridgeButton,
+  BridgeOutcomePanel,
+  useBridgeAction,
+} from "@/components/books/bridge-action";
 import { DocumentViewer } from "@/components/invoices/document-viewer";
 import { ExceptionsPanel } from "@/components/invoices/exceptions-panel";
 import { ExportMenu } from "@/components/invoices/export-menu";
@@ -43,6 +48,23 @@ function Field({
       <span className="text-xs font-medium text-muted">{label}</span>
       {children}
     </label>
+  );
+}
+
+function BooksSection({ documentId }: { documentId: string }) {
+  const state = useBridgeAction(documentId);
+  return (
+    <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-[44ch] text-[13px] text-muted">
+          Saves your edits, then creates a <b className="text-fg">draft</b>{" "}
+          voucher for each invoice in this file. Nothing is posted yet, and
+          vouchers already made are not changed.
+        </p>
+        <BridgeButton state={state} />
+      </div>
+      <BridgeOutcomePanel state={state} />
+    </section>
   );
 }
 
@@ -269,6 +291,15 @@ export default function InvoiceDetailPage() {
             <h2 className="text-sm font-medium text-muted">Journal entry</h2>
             <JournalPreview invoice={inv} />
           </section>
+
+          {item.documentId ? (
+            <BooksSection key={item.documentId} documentId={item.documentId} />
+          ) : (
+            <p className="text-[13px] text-muted">
+              This reading isn&apos;t stored as a document, so it can&apos;t be
+              posted to books. Upload the invoice file to book it.
+            </p>
+          )}
         </div>
       </div>
     </div>

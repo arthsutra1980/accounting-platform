@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, Search } from "lucide-react";
 
@@ -7,17 +8,35 @@ import { Kbd } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useUI } from "@/lib/store/ui";
 
-/** group · page breadcrumb for the supported routes. */
-const CRUMBS: Record<string, [string, string]> = {
-  "/invoices": ["Workspace", "Document inbox"],
-  "/invoices/new": ["Workspace", "New entry"],
-  "/users": ["Administration", "Users & access"],
-};
+/** One breadcrumb segment; `href` present ⇒ it's a link (an ancestor). */
+interface Crumb {
+  label: string;
+  href?: string;
+}
 
-function crumbFor(pathname: string): [string, string] {
-  if (CRUMBS[pathname]) return CRUMBS[pathname];
-  if (pathname.startsWith("/invoices/")) return ["Workspace", "Document"];
-  return ["Workspace", ""];
+/**
+ * A navigable trail: a non-link group label, then crumbs where every ancestor
+ * links and the current page is a plain label. Nested document routes append a
+ * leaf under "Document inbox" rather than replacing it.
+ */
+function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
+  const inbox: Crumb = { label: "Document inbox", href: "/invoices" };
+  if (pathname === "/invoices")
+    return { group: "Workspace", crumbs: [{ label: "Document inbox" }] };
+  if (pathname === "/invoices/new")
+    return { group: "Workspace", crumbs: [inbox, { label: "New entry" }] };
+  if (pathname.startsWith("/invoices/"))
+    return { group: "Workspace", crumbs: [inbox, { label: "Document" }] };
+  const vouchers: Crumb = { label: "Vouchers", href: "/books/vouchers" };
+  if (pathname === "/books/trial-balance")
+    return { group: "Books", crumbs: [{ label: "Trial balance" }] };
+  if (pathname === "/books/vouchers")
+    return { group: "Books", crumbs: [{ label: "Vouchers" }] };
+  if (pathname.startsWith("/books/vouchers/"))
+    return { group: "Books", crumbs: [vouchers, { label: "Voucher" }] };
+  if (pathname === "/users")
+    return { group: "Administration", crumbs: [{ label: "Users & access" }] };
+  return { group: "Workspace", crumbs: [] };
 }
 
 /** Top bar: mobile menu, breadcrumb + active-company scope chip, search. */
@@ -26,7 +45,7 @@ export function Topbar() {
   const setSidebarOpen = useUI((s) => s.setSidebarOpen);
   const pathname = usePathname();
   const { activeCompany } = useAuth();
-  const [group, page] = crumbFor(pathname);
+  const { group, crumbs } = trailFor(pathname);
 
   return (
     <header className="sticky top-0 z-20 flex min-h-[54px] shrink-0 flex-wrap items-center gap-3 border-b border-border bg-canvas/80 px-4 backdrop-blur-md sm:px-6">
@@ -39,14 +58,34 @@ export function Topbar() {
         <Menu className="size-5" />
       </button>
 
-      <nav className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted">
+      <nav
+        aria-label="Breadcrumb"
+        className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted"
+      >
         <span>{group}</span>
-        {page && (
-          <>
-            <span className="text-muted-2">/</span>
-            <span className="truncate font-semibold text-fg">{page}</span>
-          </>
-        )}
+        {crumbs.map((c, i) => {
+          const isLast = i === crumbs.length - 1;
+          return (
+            <span key={c.href ?? c.label} className="flex min-w-0 items-center gap-1.5">
+              <span className="text-muted-2">/</span>
+              {c.href && !isLast ? (
+                <Link
+                  href={c.href}
+                  className="truncate text-muted transition-colors hover:text-fg"
+                >
+                  {c.label}
+                </Link>
+              ) : (
+                <span
+                  className="truncate font-semibold text-fg"
+                  aria-current={isLast ? "page" : undefined}
+                >
+                  {c.label}
+                </span>
+              )}
+            </span>
+          );
+        })}
       </nav>
 
       {activeCompany && (

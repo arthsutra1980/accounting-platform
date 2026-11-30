@@ -6,9 +6,8 @@ import { Loader2, UploadCloud } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { useExtract } from "@/lib/invoice-mutations";
+import { ACCEPTED_UPLOADS } from "@/lib/upload";
 import { cn } from "@/lib/utils";
-
-const ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff";
 
 export function UploadDropzone() {
   const router = useRouter();
@@ -31,7 +30,7 @@ export function UploadDropzone() {
       <div className="rounded-xl border border-border bg-surface p-6">
         <div className="mb-5 flex items-center gap-2 text-sm font-medium text-fg">
           <Loader2 className="size-4 animate-spin text-brand" />
-          Reading {count} file{count === 1 ? "" : "s"}…
+          Uploading {count} file{count === 1 ? "" : "s"}…
         </div>
         <div className="space-y-3">
           {Array.from({ length: Math.min(count, 4) || 1 }).map((_, i) => (
@@ -49,8 +48,8 @@ export function UploadDropzone() {
           ))}
         </div>
         <p className="mt-4 text-xs text-muted">
-          Running OCR and reading the page — this can take a few seconds per
-          invoice.
+          Reading happens in the background — you can follow each file in the
+          Document inbox.
         </p>
       </div>
     );
@@ -83,7 +82,7 @@ export function UploadDropzone() {
       <input
         ref={inputRef}
         type="file"
-        accept={ACCEPT}
+        accept={ACCEPTED_UPLOADS}
         multiple
         hidden
         onChange={(e) => handleFiles(e.target.files)}

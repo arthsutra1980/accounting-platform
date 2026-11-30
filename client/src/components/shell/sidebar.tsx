@@ -2,13 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Inbox, LogOut, Users, Zap } from "lucide-react";
+import {
+  BookOpen,
+  Inbox,
+  LogOut,
+  Scale,
+  Users,
+  Zap,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import { CompanySwitcher } from "@/components/shell/company-switcher";
 import { OrgSwitcher } from "@/components/shell/org-switcher";
 import { useAuth } from "@/lib/auth/auth-context";
 import { ROLE_LABELS } from "@/lib/api/auth-types";
+import { inboxBadgeCount } from "@/lib/inbox";
+import { useInboxDocuments } from "@/lib/inbox-queries";
 import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +26,8 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   adminOnly?: boolean;
+  /** shows the Document inbox count badge */
+  inboxBadge?: boolean;
 }
 
 interface NavGroup {
@@ -26,13 +37,28 @@ interface NavGroup {
 
 /**
  * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
- * (Vouchers, Chart of accounts, Stock, Parties, GST, Reconciliation, Reports,
+ * (Chart of accounts, Stock, Parties, GST, Reconciliation, Reports,
  * Audit, Reference) stays HIDDEN until its backend lands — no dead links.
  */
 const NAV_GROUPS: NavGroup[] = [
   {
     label: "Workspace",
-    items: [{ href: "/invoices", label: "Document inbox", icon: Inbox }],
+    items: [
+      {
+        href: "/invoices",
+        label: "Document inbox",
+        icon: Inbox,
+        inboxBadge: true,
+      },
+    ],
+  },
+  {
+    // every role holds vouchers:read + reports:read in the engine
+    label: "Books",
+    items: [
+      { href: "/books/trial-balance", label: "Trial balance", icon: Scale },
+      { href: "/books/vouchers", label: "Vouchers", icon: BookOpen },
+    ],
   },
   {
     label: "Administration",
@@ -44,7 +70,10 @@ const NAV_GROUPS: NavGroup[] = [
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { user, activeOrg, isAdmin, logout } = useAuth();
+  const { user, activeOrg, activeCompany, isAdmin, logout } = useAuth();
+  // the inbox's own query (same key): no extra request or polling of its own
+  const { data: inboxDocs } = useInboxDocuments(activeCompany?.id ?? null);
+  const badge = inboxBadgeCount(inboxDocs);
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
 
@@ -96,11 +125,11 @@ export function Sidebar() {
           </span>
         </div>
 
-        {/* quick voucher — placeholder until the voucher engine ships */}
+        {/* quick voucher — placeholder until manual voucher entry ships */}
         <button
           type="button"
           disabled
-          title="Coming soon — voucher entry ships with the accounting engine"
+          title="Coming soon — manual voucher entry"
           className="mx-1.5 mt-2 flex cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-brand py-2.5 text-[13px] font-semibold text-brand-fg opacity-60 shadow-[var(--shadow-card)]"
         >
           <Zap className="size-4" /> Quick voucher
@@ -122,7 +151,7 @@ export function Sidebar() {
                 <p className="px-2.5 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-muted-2">
                   {group.label}
                 </p>
-                {items.map(({ href, label, icon: Icon }) => {
+                {items.map(({ href, label, icon: Icon, inboxBadge }) => {
                   const active =
                     pathname === href || pathname.startsWith(`${href}/`);
                   return (
@@ -140,6 +169,17 @@ export function Sidebar() {
                     >
                       <Icon className="size-4 opacity-85" />
                       {label}
+                      {inboxBadge && badge > 0 && (
+                        <span
+                          className={cn(
+                            "ml-auto min-w-[18px] rounded-full px-[7px] py-px text-center text-[10.5px] font-semibold text-white",
+                            active ? "bg-brand-hover" : "bg-brand"
+                          )}
+                          aria-label={`${badge} document${badge === 1 ? "" : "s"} need attention`}
+                        >
+                          {badge}
+                        </span>
+                      )}
                     </Link>
                   );
                 })}

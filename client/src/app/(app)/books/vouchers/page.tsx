@@ -1,0 +1,152 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { BookOpen } from "lucide-react";
+
+import { Amount } from "@/components/books/amount";
+import {
+  BooksHeader,
+  Card,
+  EmptyPanel,
+  ErrorPanel,
+  NoCompany,
+  TableSkeleton,
+} from "@/components/books/page-parts";
+import { VoucherStatusPill } from "@/components/books/pills";
+import { buttonClasses } from "@/components/ui/button";
+import type { VoucherStatus } from "@/lib/api";
+import { useAuth } from "@/lib/auth/auth-context";
+import { ledgerMap, partyName, voucherTotals } from "@/lib/books";
+import { useLedgers, useVouchers, useVoucherTypes } from "@/lib/books-queries";
+import { cn, formatDisplayDate } from "@/lib/utils";
+
+const FILTERS: { label: string; value?: VoucherStatus }[] = [
+  { label: "All" },
+  { label: "Draft", value: "draft" },
+  { label: "Posted", value: "posted" },
+  { label: "Cancelled", value: "cancelled" },
+];
+
+export default function VouchersPage() {
+  const router = useRouter();
+  const { activeCompany } = useAuth();
+  const [status, setStatus] = useState<VoucherStatus | undefined>();
+  const vouchers = useVouchers(status);
+  const ledgers = useLedgers();
+  const types = useVoucherTypes();
+
+  const byId = ledgerMap(ledgers.data ?? []);
+  const typeName = new Map(types.data?.map((t) => [t.id, t.name]));
+  const rows = [...(vouchers.data ?? [])].sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      (b.number ?? "").localeCompare(a.number ?? "")
+  );
+
+  let body: React.ReactNode;
+  if (!activeCompany) body = <NoCompany />;
+  else if (vouchers.isError)
+    body = <ErrorPanel what="vouchers" onRetry={() => vouchers.refetch()} />;
+  else if (vouchers.isLoading) body = <TableSkeleton />;
+  else if (rows.length === 0)
+    body = (
+      <EmptyPanel
+        icon={BookOpen}
+        title={status ? `No ${status} vouchers` : "No vouchers yet"}
+        action={
+          <Link href="/invoices" className={buttonClasses("outline", "sm")}>
+            Go to the document inbox
+          </Link>
+        }
+      >
+        Use “Post to books” on a saved document to create a draft voucher.
+      </EmptyPanel>
+    );
+  else
+    body = (
+      <div className="overflow-x-auto">
+        <table className="w-full text-[13.5px]">
+          <thead>
+            <tr className="border-b border-border text-left text-[12px] uppercase tracking-wide text-muted-2">
+              <th className="px-4 py-3 font-semibold">Number</th>
+              <th className="px-4 py-3 font-semibold">Date</th>
+              <th className="px-4 py-3 font-semibold">Type</th>
+              <th className="px-4 py-3 font-semibold">Party / narration</th>
+              <th className="px-4 py-3 font-semibold">Status</th>
+              <th className="px-4 py-3 text-right font-semibold">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((v) => {
+              const party = partyName(v, byId);
+              return (
+                <tr
+                  key={v.id}
+                  onClick={() => router.push(`/books/vouchers/${v.id}`)}
+                  className="cursor-pointer border-b border-line-soft last:border-0 hover:bg-surface-muted"
+                >
+                  <td className="whitespace-nowrap px-4 py-3">
+                    <Link
+                      href={`/books/vouchers/${v.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="font-medium text-fg hover:text-brand"
+                    >
+                      {v.number ?? <span className="text-muted">Draft</span>}
+                    </Link>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-muted">
+                    {formatDisplayDate(v.date) || v.date}
+                  </td>
+                  <td className="px-4 py-3 text-muted">
+                    {typeName.get(v.voucher_type_id) ?? "—"}
+                  </td>
+                  <td className="px-4 py-3">
+                    {party && <div className="text-fg">{party}</div>}
+                    <div className="max-w-[40ch] truncate text-[12px] text-muted">
+                      {v.narration ?? (party ? "" : "—")}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <VoucherStatusPill voucher={v} />
+                  </td>
+                  <td className="px-4 py-3 text-right font-medium">
+                    <Amount value={voucherTotals(v).debit} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+
+  return (
+    <div className="space-y-6">
+      <BooksHeader title="Vouchers">
+        Double-entry vouchers for{" "}
+        <b className="text-fg">{activeCompany?.name ?? "this company"}</b>.
+        Drafts affect nothing until posted.
+      </BooksHeader>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Status">
+        {FILTERS.map((f) => (
+          <button
+            key={f.label}
+            onClick={() => setStatus(f.value)}
+            aria-pressed={status === f.value}
+            className={cn(
+              "rounded-full border px-3 py-1 text-[13px] font-medium transition-colors",
+              status === f.value
+                ? "border-brand bg-brand-subtle text-brand-subtle-fg"
+                : "border-border bg-surface text-muted hover:text-fg"
+            )}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      <Card>{body}</Card>
+    </div>
+  );
+}
