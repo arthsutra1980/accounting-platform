@@ -19,6 +19,7 @@ import type {
   ReviewedInvoice,
   TrialBalance,
   UploadResult,
+  UploadedDocument,
   Voucher,
   VoucherStatus,
   VoucherType,
@@ -73,6 +74,12 @@ export const putExtraction = (id: string, invoices: ReviewedInvoice[]) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ invoices }),
   });
+/** Soft discard (204): the row and the stored file are kept for audit. */
+export const discardDocument = (id: string) =>
+  apiFetch<void>(`/api/v1/documents/${id_(id)}`, { method: "DELETE" });
+/** Read a failed / rejected document again (202, back to `queued`). */
+export const requeueDocument = (id: string) =>
+  apiPost<UploadedDocument>(`/api/v1/documents/${id_(id)}/requeue`, {});
 export const bridgeDocument = (id: string) =>
   apiPost<{ items: BridgeItem[] }>(
     `/api/v1/documents/${id_(id)}/bridge`,

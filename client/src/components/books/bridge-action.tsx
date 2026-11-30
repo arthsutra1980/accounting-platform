@@ -54,7 +54,7 @@ export function BridgeButton({
 }
 
 /** NO_FY messages name the uncovered date; offer to create the year for it. */
-function CreateYear({
+export function CreateYear({
   item,
   onCreated,
 }: {

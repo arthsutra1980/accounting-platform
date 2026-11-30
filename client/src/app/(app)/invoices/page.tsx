@@ -68,6 +68,7 @@ export default function DocumentInboxPage() {
           companyId={companyId}
           selectedId={selectedId}
           onSelect={select}
+          onPin={setSelectedId}
           onDirtyChange={setDirty}
         />
       ) : (
@@ -85,12 +86,15 @@ function Inbox({
   companyId,
   selectedId,
   onSelect,
+  onPin,
   onDirtyChange,
 }: {
   companyId: string;
   selectedId: string | null;
   /** asks before leaving unsaved corrections; `current` is the shown row */
   onSelect: (id: string, current?: string | null) => void;
+  /** set the selection outright (no guard: nothing is being edited) */
+  onPin: (id: string | null) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { data, isLoading, refetch } = useInboxDocuments(companyId);
@@ -116,6 +120,7 @@ function Inbox({
       {docs.map((d) => (
         <InboxRow
           key={d.id}
+          companyId={companyId}
           doc={d}
           selected={d.id === selected?.id}
           onSelect={() => onSelect(d.id, selected?.id)}
@@ -165,6 +170,8 @@ function Inbox({
             doc={selected}
             onDirtyChange={onDirtyChange}
             onOpenDocument={(id) => onSelect(id, selected.id)}
+            onPin={() => onPin(selected.id)}
+            onDiscarded={() => onPin(null)}
           />
         ) : (
           <EmptyHint>Nothing to show yet.</EmptyHint>

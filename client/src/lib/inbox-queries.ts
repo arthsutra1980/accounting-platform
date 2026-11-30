@@ -1,6 +1,7 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import * as auth from "@/lib/api/auth";
@@ -25,7 +26,11 @@ export const useInboxDocuments = (companyId: string | null) =>
  * Polling refetches only the list, so the row's version is part of the key: a
  * polled status or voucher change fetches the detail again.
  */
-export function useDocumentDetail(companyId: string | null, doc: DocumentRow) {
+export function useDocumentDetail(
+  companyId: string | null,
+  doc: DocumentRow,
+  enabled = true
+) {
   return useQuery({
     queryKey: [
       "documents",
@@ -35,9 +40,38 @@ export function useDocumentDetail(companyId: string | null, doc: DocumentRow) {
       documentVersion(doc),
     ],
     queryFn: () => api.getDocument(doc.id),
-    enabled: !!companyId,
+    enabled: !!companyId && enabled,
     // keep the last view while a new version loads, but never another document's
     placeholderData: (previous) =>
       previous?.id === doc.id ? previous : undefined,
+  });
+}
+
+/**
+ * Soft-discard a document. The row leaves the cached list at once (so the
+ * selection can't land back on it), then the list is fetched again — also
+ * after a refusal, since the document may have changed under us.
+ */
+export function useDiscardDocument(companyId: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.discardDocument(id),
+    onSuccess: (_, id) => {
+      qc.setQueryData<DocumentRow[]>(["documents", companyId], (rows) =>
+        rows?.filter((d) => d.id !== id)
+      );
+      toast.success("Document discarded");
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["documents"] }),
+  });
+}
+
+/** Queue a failed / rejected document to be read again; polling takes over. */
+export function useRequeueDocument() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.requeueDocument(id),
+    onSuccess: () => toast.success("Queued to be read again"),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["documents"] }),
   });
 }

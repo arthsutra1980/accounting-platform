@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 
-import { isInFlight, statusMeta } from "@/lib/inbox";
+import type { DocumentRow } from "@/lib/api/auth-types";
+import { documentPill } from "@/lib/inbox";
 import { cn } from "@/lib/utils";
 
 const TONES = {
@@ -11,18 +12,19 @@ const TONES = {
   bad: "bg-danger-bg text-danger-fg",
 };
 
-export function DocumentStatusPill({ status }: { status: string }) {
-  const { label, tone } = statusMeta(status);
+const PILL =
+  "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold";
+
+/** The inbox pill: status plus what its vouchers say (lib/inbox documentPill). */
+export function DocumentPill({
+  doc,
+}: {
+  doc: Pick<DocumentRow, "status" | "vouchers">;
+}) {
+  const { label, tone, inFlight, hint } = documentPill(doc);
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold",
-        TONES[tone]
-      )}
-    >
-      {isInFlight(status) && (
-        <Loader2 className="size-3 animate-spin" aria-hidden />
-      )}
+    <span className={cn(PILL, TONES[tone])} title={hint} data-pill={label}>
+      {inFlight && <Loader2 className="size-3 animate-spin" aria-hidden />}
       {label}
     </span>
   );

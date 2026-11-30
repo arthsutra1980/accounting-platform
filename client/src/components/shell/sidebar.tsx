@@ -16,6 +16,8 @@ import { CompanySwitcher } from "@/components/shell/company-switcher";
 import { OrgSwitcher } from "@/components/shell/org-switcher";
 import { useAuth } from "@/lib/auth/auth-context";
 import { ROLE_LABELS } from "@/lib/api/auth-types";
+import { inboxBadgeCount } from "@/lib/inbox";
+import { useInboxDocuments } from "@/lib/inbox-queries";
 import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +26,8 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   adminOnly?: boolean;
+  /** shows the Document inbox count badge */
+  inboxBadge?: boolean;
 }
 
 interface NavGroup {
@@ -39,7 +43,14 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     label: "Workspace",
-    items: [{ href: "/invoices", label: "Document inbox", icon: Inbox }],
+    items: [
+      {
+        href: "/invoices",
+        label: "Document inbox",
+        icon: Inbox,
+        inboxBadge: true,
+      },
+    ],
   },
   {
     // every role holds vouchers:read + reports:read in the engine
@@ -59,7 +70,10 @@ const NAV_GROUPS: NavGroup[] = [
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { user, activeOrg, isAdmin, logout } = useAuth();
+  const { user, activeOrg, activeCompany, isAdmin, logout } = useAuth();
+  // the inbox's own query (same key): no extra request or polling of its own
+  const { data: inboxDocs } = useInboxDocuments(activeCompany?.id ?? null);
+  const badge = inboxBadgeCount(inboxDocs);
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
 
@@ -137,7 +151,7 @@ export function Sidebar() {
                 <p className="px-2.5 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-muted-2">
                   {group.label}
                 </p>
-                {items.map(({ href, label, icon: Icon }) => {
+                {items.map(({ href, label, icon: Icon, inboxBadge }) => {
                   const active =
                     pathname === href || pathname.startsWith(`${href}/`);
                   return (
@@ -155,6 +169,17 @@ export function Sidebar() {
                     >
                       <Icon className="size-4 opacity-85" />
                       {label}
+                      {inboxBadge && badge > 0 && (
+                        <span
+                          className={cn(
+                            "ml-auto min-w-[18px] rounded-full px-[7px] py-px text-center text-[10.5px] font-semibold text-white",
+                            active ? "bg-brand-hover" : "bg-brand"
+                          )}
+                          aria-label={`${badge} document${badge === 1 ? "" : "s"} need attention`}
+                        >
+                          {badge}
+                        </span>
+                      )}
                     </Link>
                   );
                 })}

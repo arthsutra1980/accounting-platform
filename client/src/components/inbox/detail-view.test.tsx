@@ -1,12 +1,31 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { DetailView } from "./detail-panel";
+import { DetailView, type DetailActions } from "./detail-panel";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import type { DocumentDetail } from "@/lib/api/types";
+import { planActions } from "@/lib/inbox-actions";
 import { documentDetail, documentInvoice } from "@/test/fixtures/inbox";
 
-const dom = (detail: DocumentDetail, onEdit?: () => void) => {
+const ALL_RIGHTS = { bridge: true, write: true };
+
+const actionsFor = (
+  detail: DocumentDetail,
+  busy = false,
+  rights = ALL_RIGHTS
+): DetailActions => ({
+  plan: planActions(detail, rights),
+  busy,
+  onApprove: () => {},
+  onDiscard: () => {},
+  onRequeue: () => {},
+});
+
+const dom = (
+  detail: DocumentDetail,
+  onEdit?: () => void,
+  actions?: DetailActions
+) => {
   const el = document.createElement("div");
   el.innerHTML = renderToStaticMarkup(
     <DetailView
@@ -15,10 +34,14 @@ const dom = (detail: DocumentDetail, onEdit?: () => void) => {
       failed={false}
       onRetry={() => {}}
       onEdit={onEdit}
+      actions={actions}
     />
   );
   return el;
 };
+
+const buttons = (el: HTMLElement) =>
+  [...el.querySelectorAll("button")].map((b) => b.textContent);
 
 describe("DetailView", () => {
   it("shows the fields, without confidence, and defers stock", () => {
@@ -50,22 +73,56 @@ describe("DetailView", () => {
     expect(el.textContent).toContain("stock is deferred");
     expect(el.textContent?.toLowerCase()).not.toContain("confidence");
     expect(el.querySelectorAll("[data-stage]")).toHaveLength(9);
-    // no actions without an editable reading (the FE4 actions come later)
+    // no actions when none are wired
     expect(el.querySelector("button")).toBeNull();
   });
 
-  it("offers Edit OCR as its only action when the reading is editable", () => {
-    const el = dom(documentDetail(), () => {});
-    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual(
-      ["✎ Edit OCR"]
-    );
+  it("offers Approve & post, Edit OCR and Discard on a read invoice", () => {
+    const detail = documentDetail();
+    const el = dom(detail, () => {}, actionsFor(detail));
+    expect(buttons(el)).toEqual(["✓ Approve & post", "✎ Edit OCR", "Discard"]);
   });
 
-  it("offers Fix & re-check on a rejected duplicate", () => {
-    const el = dom(documentDetail({ status: "rejected_duplicate" }), () => {});
-    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual(
-      ["Fix & re-check"]
+  it("offers Fix & re-check first on a rejected duplicate, re-OCR second", () => {
+    const detail = documentDetail({ status: "rejected_duplicate" });
+    const el = dom(detail, () => {}, actionsFor(detail));
+    expect(buttons(el)).toEqual(["Fix & re-check", "Re-run OCR", "Discard"]);
+  });
+
+  it("offers Re-queue as the main action on a failed document", () => {
+    const detail = documentDetail({ status: "failed", invoices: [] });
+    const el = dom(detail, undefined, actionsFor(detail));
+    expect(buttons(el)).toEqual(["↻ Re-queue", "Discard"]);
+  });
+
+  it("never offers Approve & post on a GSTR-2A, and says why", () => {
+    const detail = documentDetail({ kind: "gstr2a" });
+    const el = dom(detail, undefined, actionsFor(detail));
+    expect(buttons(el)).toEqual(["Discard"]);
+    expect(el.textContent).toContain("never posted");
+  });
+
+  it("offers nothing to discard or approve once bridged", () => {
+    const detail = documentDetail({ status: "bridged" });
+    expect(buttons(dom(detail, undefined, actionsFor(detail)))).toEqual([]);
+  });
+
+  it("disables every action while a request is in flight", () => {
+    const detail = documentDetail();
+    const el = dom(detail, () => {}, actionsFor(detail, true));
+    const all = [...el.querySelectorAll("button")];
+    expect(all).toHaveLength(3);
+    expect(all.every((b) => b.disabled)).toBe(true);
+  });
+
+  it("hides actions a role may not take", () => {
+    const detail = documentDetail();
+    const el = dom(
+      detail,
+      undefined,
+      actionsFor(detail, false, { bridge: false, write: false })
     );
+    expect(buttons(el)).toEqual([]);
   });
 
   it("links each voucher with its number and status", () => {

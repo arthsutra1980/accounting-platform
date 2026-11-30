@@ -10,7 +10,11 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { usePostVoucher } from "@/lib/books-queries";
 
 /** Post a draft, behind an inline confirmation (posting can't be edited away). */
-export function PostVoucher({ voucher }: { voucher: Voucher }) {
+export function PostVoucher({
+  voucher,
+}: {
+  voucher: Pick<Voucher, "id" | "status">;
+}) {
   const { activeCompany, activeOrg } = useAuth();
   const post = usePostVoucher();
   const [confirming, setConfirming] = useState(false);

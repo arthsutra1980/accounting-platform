@@ -1,8 +1,17 @@
 import { Loader2 } from "lucide-react";
 
-import { DocumentStatusPill } from "@/components/inbox/status-pill";
+import { DocumentPill } from "@/components/inbox/status-pill";
 import type { DocumentRow } from "@/lib/api/auth-types";
-import { isInFlight, statusMeta } from "@/lib/inbox";
+import type { DocumentDetail } from "@/lib/api/types";
+import {
+  confidencePercent,
+  isInFlight,
+  LOW_CONFIDENCE,
+  needsMastersCheck,
+  rowIndicators,
+  statusMeta,
+} from "@/lib/inbox";
+import { useDocumentDetail } from "@/lib/inbox-queries";
 import { cn, formatInr } from "@/lib/utils";
 
 /** The file chip. The list carries no direction, so there is no IN/OUT. */
@@ -11,12 +20,41 @@ function chipText(d: DocumentRow): string {
   return statusMeta(d.status).pane === "pending" ? "NEW" : "DOC";
 }
 
+/**
+ * A list row. The list payload has no new-party flag, so a row still to be
+ * booked reads its detail — the same cached query the detail panel uses,
+ * refetched only when the row's version changes.
+ */
 export function InboxRow({
+  companyId,
+  doc,
+  selected,
+  onSelect,
+}: {
+  companyId: string;
+  doc: DocumentRow;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { data } = useDocumentDetail(companyId, doc, needsMastersCheck(doc));
+  return (
+    <InboxRowView
+      doc={doc}
+      detail={needsMastersCheck(doc) ? data : undefined}
+      selected={selected}
+      onSelect={onSelect}
+    />
+  );
+}
+
+export function InboxRowView({
   doc: d,
+  detail,
   selected,
   onSelect,
 }: {
   doc: DocumentRow;
+  detail?: Pick<DocumentDetail, "invoices">;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -27,6 +65,9 @@ export function InboxRow({
     d.total !== null ? formatInr(d.total) : null,
     d.invoice_count > 1 ? `${d.invoice_count} invoices` : null,
   ].filter(Boolean);
+  const { party, newItem } = rowIndicators(detail);
+  const confidence = confidencePercent(d.confidence);
+  const low = confidence !== null && confidence < LOW_CONFIDENCE;
 
   return (
     <li>
@@ -58,13 +99,56 @@ export function InboxRow({
               (title ?? d.filename)
             )}
           </span>
-          {meta.length > 0 && (
+          {(meta.length > 0 || party || newItem) && (
             <span className="block truncate text-xs text-muted">
               {meta.join(" · ")}
+              {party && (
+                <>
+                  {meta.length > 0 && " · "}
+                  {party === "new" ? (
+                    <b
+                      className="font-semibold text-brand"
+                      data-indicator="new-party"
+                      title="Its ledger is created when you approve & post"
+                    >
+                      new party
+                    </b>
+                  ) : (
+                    <span data-indicator="known-party">known party</span>
+                  )}
+                </>
+              )}
+              {newItem && (
+                <span
+                  data-indicator="new-item"
+                  title="No stock masters yet: stock is deferred, so no stock item is created"
+                >
+                  {meta.length > 0 || party ? " + " : ""}new item
+                </span>
+              )}
             </span>
           )}
         </span>
-        <DocumentStatusPill status={d.status} />
+        <span className="flex items-center gap-1.5">
+          {confidence !== null && (
+            <span
+              data-indicator="confidence"
+              title={
+                low
+                  ? "Low OCR confidence: check the fields carefully"
+                  : "OCR confidence"
+              }
+              className={cn(
+                "rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold",
+                low ? "bg-warning-bg text-warning-fg" : "bg-surface-muted text-muted"
+              )}
+            >
+              {low && "⚠ "}
+              {confidence}%
+            </span>
+          )}
+          <DocumentPill doc={d} />
+        </span>
       </button>
     </li>
   );

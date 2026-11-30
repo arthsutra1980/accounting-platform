@@ -5,9 +5,14 @@
  */
 import type { Role } from "@/lib/api/auth-types";
 
-export type EngineAction = "vouchers:write" | "vouchers:post" | "periods:manage";
+export type EngineAction =
+  | "documents:write"
+  | "vouchers:write"
+  | "vouchers:post"
+  | "periods:manage";
 
-const MAKER: EngineAction[] = ["vouchers:write"];
+// every role but the auditor may change documents (discard, re-queue, edit)
+const MAKER: EngineAction[] = ["documents:write", "vouchers:write"];
 const CHECKER: EngineAction[] = [...MAKER, "vouchers:post", "periods:manage"];
 
 const ALLOWED: Record<Role, EngineAction[]> = {
