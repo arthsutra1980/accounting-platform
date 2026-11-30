@@ -6,7 +6,7 @@ import type { DocumentRow } from "@/lib/api/auth-types";
 import type { DocumentDetail } from "@/lib/api/types";
 import { documentDetail, documentInvoice } from "@/test/fixtures/inbox";
 
-const dom = (detail: DocumentDetail) => {
+const dom = (detail: DocumentDetail, onEdit?: () => void) => {
   const el = document.createElement("div");
   el.innerHTML = renderToStaticMarkup(
     <DetailView
@@ -14,6 +14,7 @@ const dom = (detail: DocumentDetail) => {
       detail={detail}
       failed={false}
       onRetry={() => {}}
+      onEdit={onEdit}
     />
   );
   return el;
@@ -49,8 +50,15 @@ describe("DetailView", () => {
     expect(el.textContent).toContain("stock is deferred");
     expect(el.textContent?.toLowerCase()).not.toContain("confidence");
     expect(el.querySelectorAll("[data-stage]")).toHaveLength(9);
-    // display only until FE4
+    // no actions without an editable reading (the FE4 actions come later)
     expect(el.querySelector("button")).toBeNull();
+  });
+
+  it("offers Edit OCR as its only action when the reading is editable", () => {
+    const el = dom(documentDetail(), () => {});
+    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual(
+      ["✎ Edit OCR"]
+    );
   });
 
   it("links each voucher with its number and status", () => {
