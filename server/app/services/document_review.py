@@ -47,6 +47,16 @@ class DuplicateInvoice(ValueError):
         self.identity = identity
 
 
+class IdentityRequired(ValueError):
+    """A ``rejected_duplicate`` document can only be re-checked once its
+    reviewed reading has a supplier GSTIN and invoice number; nothing was
+    saved and it stays rejected."""
+
+    def __init__(self):
+        super().__init__("Enter the supplier GSTIN and invoice number to "
+                         "re-check this document.")
+
+
 def _display_date(iso: str) -> str:
     try:
         return date.fromisoformat(iso).strftime("%d-%b-%Y")
@@ -87,11 +97,14 @@ def save_reviewed_extraction(docs: DocumentRepo, document_id: uuid.UUID,
     and written with it. If another live document of the company already has
     that identity, ``DuplicateInvoice`` is raised and nothing changes; a
     ``rejected_duplicate`` document that no longer collides becomes
-    ``reviewed``.
+    ``reviewed``. A ``rejected_duplicate`` document whose result has no
+    identity (blank or incomplete GSTIN / invoice number) is refused with
+    ``IdentityRequired`` rather than escaping the check; other statuses may
+    save without an identity.
 
     Raises ``LookupError`` (not visible),
-    ``document_status.InvalidTransition``, ``ReviewRejected`` or
-    ``DuplicateInvoice``.
+    ``document_status.InvalidTransition``, ``ReviewRejected``,
+    ``IdentityRequired`` or ``DuplicateInvoice``.
     """
     # Locked so a concurrent bridge cannot have its status written over.
     document = docs.get_for_update(document_id)
@@ -115,6 +128,10 @@ def save_reviewed_extraction(docs: DocumentRepo, document_id: uuid.UUID,
     flag_duplicates(reviewed)
     flag_stock_conflicts(reviewed)
     identity = document_identity(document.kind, reviewed)
+    if (identity is None
+            and document.status == document_status.REJECTED_DUPLICATE):
+        # Before any lock or write: a blank key would otherwise count as clean.
+        raise IdentityRequired()
     if identity is not None:
         # Locks the identity until this transaction ends (as the extraction
         # job does), so two documents cannot both pass as one invoice.

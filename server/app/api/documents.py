@@ -312,7 +312,12 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
                          "already in another document: ``detail`` is "
                          "``{code: \"duplicate\", message, original: {id, "
                          "filename, status}}`` and nothing was saved"},
-    422: {"description": "Wrong invoice count, or not an invoice document"}})
+    422: {"description": "Wrong invoice count, or not an invoice document "
+                         "(``detail`` is a message); or a "
+                         "``rejected_duplicate`` document was saved without a "
+                         "supplier GSTIN and invoice number: ``detail`` is "
+                         "``{code: \"identity_required\", message}`` and "
+                         "nothing was saved"}})
 def save_reviewed_extraction(
         document_id: uuid.UUID, body: ReviewedExtractionIn, company: Company,
         session: WriteCtx,
@@ -328,7 +333,9 @@ def save_reviewed_extraction(
     number: if another live document already holds that invoice, the save is
     refused (409, ``code: "duplicate"``). This is also how a
     ``rejected_duplicate`` document is fixed without reading it again: once
-    its corrected identity is clean it is saved as ``reviewed``."""
+    its corrected identity is clean it is saved as ``reviewed``. Its GSTIN
+    and invoice number must then both be filled in, or the save is refused
+    (422, ``code: "identity_required"``) and it stays rejected."""
     # A null top-level field means "unchanged". Items are replaced as a whole,
     # keeping each line's own nulls.
     edits = [{k: v for k, v in inv.model_dump(exclude_unset=True).items()
@@ -344,6 +351,9 @@ def save_reviewed_extraction(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except document_review.ReviewRejected as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except document_review.IdentityRequired as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {
+            "code": "identity_required", "message": str(exc)}) from exc
     except document_review.DuplicateInvoice as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, {
             "code": "duplicate", "message": str(exc),

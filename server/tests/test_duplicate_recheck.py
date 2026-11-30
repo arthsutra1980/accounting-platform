@@ -104,6 +104,45 @@ def test_fix_and_recheck_moves_a_false_duplicate_to_review(client, engine):
     assert "misread.pdf" in again["invoices"][0]["exceptions"][-1]["message"]
 
 
+def test_blanking_the_identity_cannot_escape_a_duplicate(client, engine):
+    """BE4.6: a rejected document needs both GSTIN and invoice no. to be
+    re-checked; a NULL identity would otherwise count as clean."""
+    org, a, _b, reader = _setup(client)
+    _send(client, "first.pdf")
+    rejected = _send(client, "misread.pdf")
+    assert rejected["status"] == ds.REJECTED_DUPLICATE
+    url = f"/api/v1/documents/{rejected['id']}"
+    before = client.get(url).json()
+
+    for blank in ({"party_gstin": ""}, {"invoice_number": ""},
+                  {"party_gstin": "", "invoice_number": ""}):
+        r = _put(client, rejected["id"], **blank)
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == {
+            "code": "identity_required",
+            "message": "Enter the supplier GSTIN and invoice number to "
+                       "re-check this document."}
+        assert client.get(url).json() == before        # nothing written
+        assert _identity(engine, org, a, rejected["id"]) == (GSTIN, "INV1")
+
+    # a filled, clean fix still moves it to Review
+    r = _put(client, rejected["id"], invoice_number="INV-2")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == ds.REVIEWED
+
+
+def test_blanking_the_identity_is_still_allowed_on_other_statuses(
+        client, engine):
+    org, a, _b, reader = _setup(client)
+    doc = _send(client, "first.pdf")
+    assert doc["status"] == ds.EXTRACTED
+
+    r = _put(client, doc["id"], invoice_number="")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == ds.REVIEWED
+    assert _identity(engine, org, a, doc["id"]) == (None, None)
+
+
 def test_status_machine_allows_the_duplicate_fix():
     assert ds.REVIEWED in ds.TRANSITIONS[ds.REJECTED_DUPLICATE]
     assert ds.after_review(ds.REJECTED_DUPLICATE) == ds.REVIEWED
