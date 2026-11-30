@@ -142,6 +142,10 @@ per-company fairness. The command runs RQ's scheduler, which the delayed retries
 or `SIGINT` the worker finishes its current job and exits. If the platform kills it sooner, the sweep
 recovers the document. A job may run for up to 20 minutes.
 
+On macOS (local development) the worker runs jobs in-process instead of forking, because forked
+children crash on their first DNS lookup. A job that crashes the process then takes the worker down
+with it, so restart the worker. Production on Linux forks one work-horse per job as normal.
+
 ### Sweep
 
 ```bash

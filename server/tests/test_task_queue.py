@@ -41,10 +41,15 @@ class _Worker:
         self.started.append((self, kwargs))
 
 
+class _SimpleWorker(_Worker):
+    pass
+
+
 @pytest.fixture(autouse=True)
 def fake_rq(monkeypatch):
     module = types.ModuleType("rq")
     module.Queue, module.Retry, module.Worker = _Queue, _Retry, _Worker
+    module.SimpleWorker = _SimpleWorker
     monkeypatch.setitem(sys.modules, "rq", module)
     _Worker.started = []
 
@@ -134,3 +139,11 @@ def test_worker_main_consumes_the_extraction_queue_with_scheduler(configure):
     assert [q.name for q in started.queues] == ["extraction"]
     assert started.connection is deps.get_queue_redis()
     assert kwargs == {"with_scheduler": True}
+
+
+def test_worker_class_runs_jobs_in_process_on_macos():
+    assert worker._worker_class("darwin") is _SimpleWorker
+
+
+def test_worker_class_forks_on_linux():
+    assert worker._worker_class("linux") is _Worker
