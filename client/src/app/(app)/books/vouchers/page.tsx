@@ -18,6 +18,7 @@ import { VoucherStatusPill } from "@/components/books/pills";
 import { buttonClasses } from "@/components/ui/button";
 import type { VoucherStatus } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
+import { useCan } from "@/lib/auth/use-can";
 import { ledgerMap, partyName, voucherTotals } from "@/lib/books";
 import { useLedgers, useVouchers, useVoucherTypes } from "@/lib/books-queries";
 import { cn, formatDisplayDate } from "@/lib/utils";
@@ -32,6 +33,7 @@ const FILTERS: { label: string; value?: VoucherStatus }[] = [
 export default function VouchersPage() {
   const router = useRouter();
   const { activeCompany } = useAuth();
+  const canWrite = useCan("vouchers:write");
   const [status, setStatus] = useState<VoucherStatus | undefined>();
   const vouchers = useVouchers(status);
   const ledgers = useLedgers();
@@ -56,12 +58,23 @@ export default function VouchersPage() {
         icon={BookOpen}
         title={status ? `No ${status} vouchers` : "No vouchers yet"}
         action={
-          <Link href="/invoices" className={buttonClasses("outline", "sm")}>
-            Go to the document inbox
-          </Link>
+          <div className="flex flex-wrap justify-center gap-2">
+            {canWrite && (
+              <Link
+                href="/books/new-entry"
+                className={buttonClasses("primary", "sm")}
+              >
+                ＋ New entry
+              </Link>
+            )}
+            <Link href="/invoices" className={buttonClasses("outline", "sm")}>
+              Go to the document inbox
+            </Link>
+          </div>
         }
       >
-        Use “Post to books” on a saved document to create a draft voucher.
+        Record one with New entry, or use “Post to books” on a saved document
+        to create a draft voucher.
       </EmptyPanel>
     );
   else
