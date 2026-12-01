@@ -3,19 +3,34 @@
 .git/
 .gitignore
 
-# caches / bytecode
-__pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
+# NOTE: a bare pattern here matches only at the context ROOT (unlike .gitignore).
+# Anything that can sit inside server/ or services/ocr/ needs a **/ prefix,
+# because the Dockerfiles copy those folders whole.
 
-# local data + secrets (SQLite is a mounted volume, never baked in)
-data/
-*.db
-*.db-wal
-*.db-shm
-.env
-.env.*
+# caches / bytecode / local tooling
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/.venv/
+**/node_modules/
+**/.DS_Store
+
+# secrets: never baked into an image; the platform injects them as env vars
+**/.env
+**/.env.*
+**/*-key.json
+**/*.key.json
+**/service-account*.json
+# per-environment operational config (gitignored); deploys use env vars
+**/config.yaml
+
+# local data (durable state is in PostgreSQL, ADR-0013)
+**/data/
+**/*.db
+**/*.db-wal
+**/*.db-shm
 
 # not part of the server image
 client/
