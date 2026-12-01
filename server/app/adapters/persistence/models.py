@@ -396,11 +396,16 @@ class AccountGroup(TimestampMixin, Base):
 class Party(TimestampMixin, Base):
     """A customer/supplier **identity** (ADR-0025 addendum). Separate from its
     accounting ledger: the balance lives on the ledger (``ledgers.party_id`` →
-    this row), the identity lives here. Party names are unique within a company."""
+    this row), the identity lives here. Party names are unique within a company
+    case-insensitively, and a GSTIN (stored normalised) names at most one party
+    per company (plan 0011 BE2)."""
 
     __tablename__ = "parties"
     __table_args__ = (
-        UniqueConstraint("company_id", "name", name="uq_parties_company_name"),
+        Index("uq_parties_company_lower_name", "company_id", text("lower(name)"),
+              unique=True),
+        Index("uq_parties_company_gstin", "company_id", "gstin", unique=True,
+              postgresql_where=text("gstin IS NOT NULL AND gstin <> ''")),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -426,11 +431,13 @@ class Ledger(TimestampMixin, Base):
     ledgers. ``party_id`` (nullable, UNIQUE) links a per-party AR/AP sub-ledger
     to its ``parties`` identity row — a party has at most one control ledger.
     ``code`` is set (and unique) only for system ledgers (stable resolution key);
-    user ledgers leave it NULL. Ledger names are unique within a company."""
+    user ledgers leave it NULL. Ledger names are unique within a company,
+    case-insensitively (plan 0011 BE2)."""
 
     __tablename__ = "ledgers"
     __table_args__ = (
-        UniqueConstraint("company_id", "name", name="uq_ledgers_company_name"),
+        Index("uq_ledgers_company_lower_name", "company_id", text("lower(name)"),
+              unique=True),
         # Stable system code is unique per company when present (partial).
         Index("uq_ledgers_company_code", "company_id", "code", unique=True,
               postgresql_where=text("code IS NOT NULL")),

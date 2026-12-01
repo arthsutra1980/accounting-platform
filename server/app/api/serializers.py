@@ -1,7 +1,11 @@
 """DTO → JSON-dict serializers shared by the API routers."""
 from __future__ import annotations
 
+import re
+
 from app.domain import document_status
+from app.domain import party_fields as pf
+from app.domain.validate import validate_gstin
 from app.ports import dto
 
 
@@ -194,17 +198,39 @@ def party_names_to_check(d: dto.Document) -> set[str]:
             if isinstance(i.get("party_name"), str) and i["party_name"]}
 
 
-def _party_is_new(name, kind: str, known_names: set[str]) -> bool | None:
-    """Will bridging this invoice create a party? The bridge matches by exact
-    name (and uses a generic ledger when there is none). None: the document
-    kind never creates masters (GSTR-2A rows)."""
+def _valid_gstin(value) -> str:
+    """The invoice's GSTIN normalised, or '' unless it is valid."""
+    g = pf.normalise_gstin(str(value or ""))
+    return g if g and validate_gstin(g)[0] else ""
+
+
+def party_gstins_to_check(d: dto.Document) -> set[str]:
+    """The (valid, normalised) party GSTINs ``document_summary_dict`` needs
+    looked up — the bridge matches by GSTIN first (plan 0011)."""
+    if d.kind != "invoice":
+        return set()
+    return {g for g in (_valid_gstin(i.get("party_gstin"))
+                        for i in _shown_invoices(d)) if g}
+
+
+def _party_is_new(name, kind: str, known_names: set[str],
+                  gstin: str = "", known_gstins: frozenset = frozenset()
+                  ) -> bool | None:
+    """Will bridging this invoice create a party? The bridge matches a valid
+    GSTIN first, then the name case-insensitively (and uses a generic ledger
+    when there is none); ``known_names`` hold the names that match (the list
+    view checks names only). None: the document kind never creates masters
+    (GSTR-2A rows)."""
     if kind != "invoice":
         return None
+    if gstin and gstin in known_gstins:
+        return False
     return bool(name) and name not in known_names
 
 
 def document_summary_dict(d: dto.Document, vouchers: list[dto.Voucher], *,
                           known_party_names: set[str],
+                          known_party_gstins: frozenset = frozenset(),
                           stale: bool = False) -> dict:
     """One inbox row. A file with several invoices (see ``invoice_count``) shows
     the first one's party and number, and the sum of all the totals.
@@ -217,7 +243,9 @@ def document_summary_dict(d: dto.Document, vouchers: list[dto.Voucher], *,
     first = invoices[0] if invoices else {}
     totals = [i["invoice_total"] for i in invoices
               if isinstance(i.get("invoice_total"), (int, float))]
-    flags = [_party_is_new(i.get("party_name"), d.kind, known_party_names)
+    flags = [_party_is_new(i.get("party_name"), d.kind, known_party_names,
+                           _valid_gstin(i.get("party_gstin")),
+                           known_party_gstins)
              for i in invoices]
     return {**_document_base(d, vouchers, stale),
             "invoice_count": len(invoices),
@@ -236,11 +264,56 @@ _TAX_FIELDS = ("cgst", "sgst", "igst", "cess", "round_off")
 
 
 def _gstin_key(value) -> str:
-    return str(value or "").strip().upper()
+    return pf.normalise_gstin(str(value or ""))
+
+
+_SPACES = re.compile(r"\s+")
+
+
+def _name_key(value) -> str:
+    """Case- and space-insensitive name comparison key (M11)."""
+    return _SPACES.sub("", str(value or "")).casefold()
+
+
+def _bridge_would_match(name, gstin: str, parties: list[dto.Party]) -> bool:
+    """Mirrors the bridge's party lookup: a valid GSTIN, else the name
+    (case-insensitive)."""
+    if gstin and validate_gstin(gstin)[0] and any(
+            _gstin_key(p.gstin) == gstin for p in parties):
+        return True
+    folded = str(name or "").casefold()
+    return any(p.name.casefold() == folded for p in parties)
+
+
+def _matched_party(index: int, invoice: dict, vouchers: list[dto.Voucher],
+                   ledgers: dict, parties: dict) -> dict | None:
+    """M11: the party on this invoice's live bridged voucher, and whether its
+    name / GSTIN differ from what the invoice prints."""
+    live = next((v for v in vouchers if v.source_item_key == index
+                 and v.status != "cancelled"), None)
+    if live is None:
+        return None
+    party = None
+    for ln in live.lines:
+        led = ledgers.get(ln.ledger_id)
+        if led is not None and led.party_id in parties:
+            party = parties[led.party_id]
+            break
+    if party is None:
+        return None
+    printed_gstin = _gstin_key(invoice.get("party_gstin"))
+    party_gstin = _gstin_key(party.gstin)
+    return {"party_id": str(party.id), "name": party.name,
+            "gstin": party.gstin or None,
+            "name_differs": (_name_key(invoice.get("party_name"))
+                             != _name_key(party.name)),
+            "gstin_differs": bool(printed_gstin and party_gstin
+                                  and printed_gstin != party_gstin)}
 
 
 def _invoice_fields_dict(index: int, invoice: dict, kind: str,
-                         parties: list[dto.Party]) -> dict:
+                         parties: list[dto.Party],
+                         matched_party: dict | None = None) -> dict:
     tax = invoice.get("tax")
     tax = tax if isinstance(tax, dict) else {}
     items = invoice.get("items")
@@ -258,15 +331,20 @@ def _invoice_fields_dict(index: int, invoice: dict, kind: str,
         "party_gstin_known": (
             any(_gstin_key(p.gstin) == gstin for p in parties)
             if booked and gstin else None),
-        # Can differ from ``party_gstin_known``: the bridge matches by name.
-        "party_is_new": _party_is_new(name, kind, {p.name for p in parties}),
+        # Mirrors the bridge: a valid GSTIN first, then the name.
+        "party_is_new": (None if not booked else
+                         bool(name) and not _bridge_would_match(
+                             name, gstin, parties)),
+        # plan 0011 M11: the party the live bridged voucher uses
+        "matched_party": matched_party,
     }
 
 
 def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
                          parties: list[dto.Party],
                          original: dto.Document | None, *,
-                         stale: bool = False) -> dict:
+                         stale: bool = False,
+                         ledgers: list[dto.Ledger] | None = None) -> dict:
     """``original`` is the document a ``rejected_duplicate`` one repeats, if it
     is still in the inbox."""
     duplicate = None
@@ -281,12 +359,16 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
                 None if original is None else str(original.id),
             "original_filename":
                 None if original is None else original.filename}
+    ledger_map = {x.id: x for x in ledgers or []}
+    party_map = {p.id: p for p in parties}
     return {
         **_document_base(d, vouchers, stale),
         "extraction": d.extraction_json,
         "discarded_at": _timestamp(d.discarded_at),
-        "invoices": [_invoice_fields_dict(n, i, d.kind, parties)
-                     for n, i in enumerate(_shown_invoices(d))],
+        "invoices": [_invoice_fields_dict(
+            n, i, d.kind, parties,
+            _matched_party(n, i, vouchers, ledger_map, party_map))
+            for n, i in enumerate(_shown_invoices(d))],
         # no stock masters yet: item lines are shown from the reading only
         "stock_masters": "deferred",
         "duplicate": duplicate,

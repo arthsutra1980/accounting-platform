@@ -7,13 +7,11 @@ so the route maps them: ``CompanyInputError`` → 422, ``CompanyConflict`` → 4
 """
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import date
 from typing import Any, Dict, Iterable, Optional
 
-from app.domain.config import STATE_CODES
-from app.domain.validate import PAN_RE, validate_gstin
+from app.domain import party_fields as pf
 from app.ports import dto
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.company_repo import CompanyRepo, DuplicateGSTIN
@@ -23,9 +21,8 @@ ACTION_COMPANY_UPDATE = "company.update"
 
 EDITABLE_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
                    "address", "pincode")
-REGISTRATION_TYPES = ("Regular", "Composition", "Unregistered")
+REGISTRATION_TYPES = pf.REGISTRATION_TYPES
 MAX_NAME_LEN = 200
-_PIN_RE = re.compile(r"^[0-9]{6}$")
 
 
 class CompanyInputError(ValueError):
@@ -73,35 +70,23 @@ def _clean(body: Dict[str, Any]) -> Dict[str, str]:
         if not isinstance(value, str):
             raise CompanyInputError(f"{key} must be a string")
         out[key] = value.strip()
-    if "name" in out:
-        if not out["name"]:
-            raise CompanyInputError("name must not be blank")
-        if len(out["name"]) > MAX_NAME_LEN:
-            raise CompanyInputError(
-                f"name must be at most {MAX_NAME_LEN} characters")
-    if "gstin" in out:
-        g = out["gstin"].upper().replace(" ", "")
-        if g:
-            ok, reason = validate_gstin(g)
-            if not ok:
-                raise CompanyInputError(f"gstin: {reason}")
-        out["gstin"] = g
-    if "state_code" in out and out["state_code"]:
-        sc = out["state_code"]
-        if len(sc) != 2 or not sc.isdigit() or sc not in STATE_CODES:
-            raise CompanyInputError(
-                f"state_code {sc!r} is not a valid 2-digit GST state code")
-    if "pan" in out:
-        out["pan"] = out["pan"].upper()
-        if out["pan"] and not PAN_RE.match(out["pan"]):
-            raise CompanyInputError(
-                f"pan {out['pan']!r} is not a valid PAN (AAAAA0000A)")
-    if ("registration_type" in out
-            and out["registration_type"] not in REGISTRATION_TYPES):
-        raise CompanyInputError(
-            f"registration_type must be one of {', '.join(REGISTRATION_TYPES)}")
-    if "pincode" in out and out["pincode"] and not _PIN_RE.match(out["pincode"]):
-        raise CompanyInputError("pincode must be 6 digits")
+    try:
+        if "name" in out:
+            out["name"] = pf.clean_name(out["name"], max_len=MAX_NAME_LEN)
+        if "gstin" in out:
+            out["gstin"] = pf.normalise_gstin(out["gstin"])
+            if out["gstin"]:
+                pf.check_gstin(out["gstin"])
+        if "state_code" in out and out["state_code"]:
+            pf.check_state_code(out["state_code"])
+        if "pan" in out:
+            out["pan"] = pf.clean_pan(out["pan"])
+        if "registration_type" in out:
+            pf.check_registration_type(out["registration_type"])
+        if "pincode" in out:
+            out["pincode"] = pf.clean_pincode(out["pincode"])
+    except pf.FieldError as exc:
+        raise CompanyInputError(str(exc)) from exc
     return out
 
 
@@ -116,11 +101,10 @@ def update_company(company: dto.Company, body: Dict[str, Any], *,
     # explicit state_code that disagrees is a contradiction (422).
     gstin = changes.get("gstin", company.gstin or "")
     if gstin:
-        derived = gstin[:2]
+        derived = pf.gstin_state(gstin)
         if "state_code" in changes and changes["state_code"] not in ("", derived):
-            raise CompanyInputError(
-                f"state_code {changes['state_code']!r} conflicts with the "
-                f"GSTIN, which is registered in state {derived}")
+            raise CompanyInputError(str(pf.gstin_state_conflict(
+                changes["state_code"], gstin)))
         if "gstin" in changes or "state_code" in changes:
             changes["state_code"] = derived
 

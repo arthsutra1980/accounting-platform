@@ -54,7 +54,7 @@ from app.settings import Settings
 from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
                       UploadedDocumentOut, UploadResultOut)
 from .serializers import (document_detail_dict, document_summary_dict,
-                          party_names_to_check)
+                          party_gstins_to_check, party_names_to_check)
 from .security import (active_company_cfg, get_current_session,
                        require_permission, tenant_context)
 
@@ -292,14 +292,18 @@ def list_documents(session: WriteCtx,
         linked[v.source_document_id].append(v)
     known = party_repo.existing_names(
         company_id, set().union(*map(party_names_to_check, rows)))
+    known_gstins = party_repo.existing_gstins(
+        company_id, set().union(*map(party_gstins_to_check, rows)))
     stale = _stale_ids(docs, rows)
     return {"documents": [
         document_summary_dict(d, linked[d.id], known_party_names=known,
+                              known_party_gstins=known_gstins,
                               stale=d.id in stale)
         for d in rows]}
 
 
-def _document_detail(d: dto.Document, docs, voucher_repo, party_repo) -> dict:
+def _document_detail(d: dto.Document, docs, voucher_repo, party_repo,
+                     ledger_repo) -> dict:
     linked = voucher_repo.list_for_source_document(
         company_id=d.company_id, source_document_id=d.id)
     original = None
@@ -310,7 +314,8 @@ def _document_detail(d: dto.Document, docs, voucher_repo, party_repo) -> dict:
             invoice_number=d.invoice_number, exclude_id=d.id)
     return document_detail_dict(
         d, linked, party_repo.list_for_company(d.company_id), original,
-        stale=d.id in _stale_ids(docs, [d]))
+        stale=d.id in _stale_ids(docs, [d]),
+        ledgers=ledger_repo.list_for_company(d.company_id) if linked else [])
 
 
 @router.get("/documents/{document_id}")
@@ -318,7 +323,8 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
                  _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
                  docs=Depends(get_document_repo),
                  voucher_repo=Depends(get_voucher_repo),
-                 party_repo=Depends(get_party_repo)):
+                 party_repo=Depends(get_party_repo),
+                 ledger_repo=Depends(get_ledger_repo)):
     """One document: its reading (``extraction`` as stored, ``invoices`` as the
     inbox shows it), status, the vouchers made from it, whether bridging would
     create each party, why a duplicate was rejected, and whether it is stuck
@@ -326,7 +332,7 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
     d = docs.get(document_id)
     if d is None:          # RLS hides other tenants' rows → they read as 404
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    return _document_detail(d, docs, voucher_repo, party_repo)
+    return _document_detail(d, docs, voucher_repo, party_repo, ledger_repo)
 
 
 @router.put("/documents/{document_id}/extraction", responses={
@@ -348,7 +354,8 @@ def save_reviewed_extraction(
         _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
         docs=Depends(get_document_repo),
         voucher_repo=Depends(get_voucher_repo),
-        party_repo=Depends(get_party_repo)):
+        party_repo=Depends(get_party_repo),
+        ledger_repo=Depends(get_ledger_repo)):
     """Save the human-reviewed reading. Send one entry per stored invoice, in
     the stored order; only printed fields are taken, and tax, journal and
     warnings are recomputed on the server. Existing vouchers are not changed.
@@ -384,7 +391,7 @@ def save_reviewed_extraction(
             "original": {"id": str(exc.original.id),
                          "filename": exc.original.filename,
                          "status": exc.original.status}}) from exc
-    return _document_detail(d, docs, voucher_repo, party_repo)
+    return _document_detail(d, docs, voucher_repo, party_repo, ledger_repo)
 
 
 # ---- discard / re-queue (plan 0008, BE2) -----------------------------------

@@ -149,3 +149,95 @@ def ledger_view(*, entry_repo: LedgerEntryRepo, ledger_repo: LedgerRepo,
         ledger_id=ledger_id, code=led.code, name=led.name, nature=nature,
         entries=entries, total_debit=total_debit, total_credit=total_credit,
         net=quantize_money(total_debit - total_credit))
+
+
+# ---------------------------------------------------------------------------
+# Ledger statement (plan 0011 M7) — the ledger view with an opening row, a
+# running balance and particulars, all computed here (P4).
+# ---------------------------------------------------------------------------
+STATEMENT_ROW_CAP = 5000
+TOO_MANY_ROWS = "Too many entries for one page; choose a shorter date range"
+
+
+class StatementInputError(ValueError):
+    """Bad date range / too many rows (→ 422)."""
+
+
+def _particulars(line, siblings, ledger_id: uuid.UUID) -> str:
+    """Distinct names (line order) of the voucher's ledgers on the side
+    opposite to ``line`` — this statement's own ledger left out; 1 → name,
+    2 → "A, B", more → "A, B +N more", none → the voucher type name."""
+    want_credit = line.debit > ZERO
+    names: List[str] = []
+    for s in siblings:
+        amount = s.credit if want_credit else s.debit
+        if amount > ZERO and s.ledger_id != ledger_id \
+                and s.ledger_name not in names:
+            names.append(s.ledger_name)
+    if not names:
+        return line.voucher_type_name
+    if len(names) <= 2:
+        return ", ".join(names)
+    return f"{names[0]}, {names[1]} +{len(names) - 2} more"
+
+
+def ledger_statement(*, entry_repo: LedgerEntryRepo, ledger_id: uuid.UUID,
+                     fy: dto.FinancialYear, date_from: Optional[date] = None,
+                     date_to: Optional[date] = None) -> dict:
+    """M7 body (without the ``ledger`` block): opening, rows with running
+    net, totals, closing — every figure a signed 2-dp string, Dr positive."""
+    start = date_from or fy.start_date
+    end = date_to or fy.end_date
+    if not (fy.start_date <= start <= fy.end_date
+            and fy.start_date <= end <= fy.end_date):
+        raise StatementInputError(
+            f"from and to must lie within {fy.label} "
+            f"({fy.start_date.isoformat()} to {fy.end_date.isoformat()})")
+    if start > end:
+        raise StatementInputError("from must not be after to")
+
+    def net(rows) -> Decimal:
+        return sum((b.debit_total - b.credit_total for b in rows), ZERO)
+
+    opening = net(entry_repo.balances(fy.id, opening=True,
+                                      ledger_ids=[ledger_id]))
+    if start > fy.start_date:
+        opening += net(entry_repo.balances(fy.id, opening=False, before=start,
+                                           ledger_ids=[ledger_id]))
+    opening = quantize_money(opening)
+
+    lines = entry_repo.statement_lines(ledger_id, fy.id, date_from=start,
+                                       date_to=end,
+                                       limit=STATEMENT_ROW_CAP + 1)
+    if len(lines) > STATEMENT_ROW_CAP:
+        raise StatementInputError(TOO_MANY_ROWS)
+    by_voucher: Dict[uuid.UUID, list] = {}
+    for e in entry_repo.named_entries({ln.voucher_id for ln in lines}):
+        by_voucher.setdefault(e.voucher_id, []).append(e)
+
+    def fmt(value: Decimal) -> str:
+        q = quantize_money(value)
+        return str(q if q != ZERO else ZERO)
+
+    running, total_dr, total_cr = opening, ZERO, ZERO
+    rows: List[dict] = []
+    for ln in lines:
+        running += ln.debit - ln.credit
+        total_dr += ln.debit
+        total_cr += ln.credit
+        rows.append({
+            "date": ln.entry_date.isoformat(),
+            "voucher_id": str(ln.voucher_id),
+            "voucher_number": ln.voucher_number,
+            "voucher_type": ln.voucher_type_name,
+            "voucher_status": ln.voucher_status,
+            "particulars": _particulars(ln, by_voucher.get(ln.voucher_id, []),
+                                        ledger_id),
+            "narration": ln.voucher_narration or ln.narration,
+            "debit": fmt(ln.debit), "credit": fmt(ln.credit),
+            "running_net": fmt(running)})
+    return {"fy_id": str(fy.id), "fy_label": fy.label,
+            "from": start.isoformat(), "to": end.isoformat(),
+            "opening_net": fmt(opening), "rows": rows,
+            "total_debit": fmt(total_dr), "total_credit": fmt(total_cr),
+            "closing_net": fmt(opening + total_dr - total_cr)}

@@ -22,20 +22,20 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.domain import coa
-from app.domain.config import STATE_CODES
+from app.domain import party_fields as pf
 from app.domain.ledger_kind import group_lineage
-from app.domain.validate import validate_gstin
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerRepo
-from app.ports.party_repo import DuplicatePartyName, PartyRepo
+from app.ports.party_repo import (DuplicatePartyGstin, DuplicatePartyName,
+                                  PartyRepo)
 
 ENTITY_LEDGER = "ledger"
 ACTION_LEDGER_CREATE = "ledger.create"
 
 CREATABLE_KINDS = ("bank", "expense", "customer", "supplier")
-MAX_NAME_LEN = 120
+MAX_NAME_LEN = pf.NAME_MAX_LEN
 
 
 class LedgerInputError(ValueError):
@@ -44,6 +44,14 @@ class LedgerInputError(ValueError):
 
 class LedgerNameTaken(ValueError):
     """A ledger with this name (case-insensitive, trimmed) exists (→ 409)."""
+
+
+class PartyGstinTaken(LedgerNameTaken):
+    """Another party of the company already has this GSTIN (→ 409)."""
+
+
+def gstin_taken_message(gstin: str, holder: str) -> str:
+    return f"GSTIN {gstin} is already used by '{holder}'"
 
 
 class GroupNotFound(LookupError):
@@ -57,36 +65,48 @@ class NewLedger:
     account_group_id: Optional[str] = None
     gstin: Optional[str] = None
     state_code: Optional[str] = None
+    # Masters party create (plan 0011 M5); C3 never sends these.
+    pan: Optional[str] = None
+    address: Optional[str] = None
+    pincode: Optional[str] = None
+    registration_type: Optional[str] = None
+
+
+def _party_extras(body: NewLedger, gstin: Optional[str]) -> dict:
+    """PAN / address / PIN / registration type for a new party (blanks →
+    None; registration defaults from the GSTIN)."""
+    try:
+        return {"pan": pf.clean_pan(body.pan) or None,
+                "address": (body.address or "").strip() or None,
+                "pincode": pf.clean_pincode(body.pincode) or None,
+                "registration_type": pf.party_registration(
+                    gstin or "", body.registration_type)}
+    except pf.FieldError as exc:
+        raise LedgerInputError(str(exc)) from exc
 
 
 def _clean_name(name: Optional[str]) -> str:
-    cleaned = (name or "").strip()
-    if not cleaned:
-        raise LedgerInputError("name must not be blank")
-    if len(cleaned) > MAX_NAME_LEN:
-        raise LedgerInputError(
-            f"name must be at most {MAX_NAME_LEN} characters")
-    return cleaned
+    try:
+        return pf.clean_name(name, max_len=MAX_NAME_LEN)
+    except pf.FieldError as exc:
+        raise LedgerInputError(str(exc)) from exc
 
 
 def _party_identity(gstin: Optional[str],
                     state_code: Optional[str]) -> tuple[Optional[str], str]:
     """(normalised gstin or None, state_code) for a customer/supplier."""
-    raw = (gstin or "").strip()
-    if raw:
-        g = raw.upper().replace(" ", "")
-        ok, reason = validate_gstin(g)
-        if not ok:
-            raise LedgerInputError(f"gstin: {reason}")
-        return g, g[:2]
-    sc = (state_code or "").strip()
-    if not sc:
-        raise LedgerInputError(
-            "state_code is required for a party without a gstin")
-    if len(sc) != 2 or not sc.isdigit() or sc not in STATE_CODES:
-        raise LedgerInputError(
-            f"state_code {sc!r} is not a valid 2-digit GST state code")
-    return None, sc
+    try:
+        g = pf.normalise_gstin(gstin)
+        if g:
+            pf.check_gstin(g)
+            return g, pf.gstin_state(g)
+        sc = (state_code or "").strip()
+        if not sc:
+            raise LedgerInputError(
+                "state_code is required for a party without a gstin")
+        return None, pf.check_state_code(sc)
+    except pf.FieldError as exc:
+        raise LedgerInputError(str(exc)) from exc
 
 
 def _require_group(groups: AccountGroupRepo, company_id: uuid.UUID,
@@ -125,8 +145,11 @@ def _expense_group(groups: AccountGroupRepo, company_id: uuid.UUID,
 def create_ledger(body: NewLedger, *, org_id: uuid.UUID,
                   company_id: uuid.UUID, actor_user_id: Optional[uuid.UUID],
                   groups: AccountGroupRepo, ledgers: LedgerRepo,
-                  parties: PartyRepo, audit_repo: AuditLogRepo) -> dto.Ledger:
-    """Create one ledger per contract C3 and audit it. Returns the ledger."""
+                  parties: PartyRepo, audit_repo: AuditLogRepo,
+                  audit: bool = True) -> dto.Ledger:
+    """Create one ledger per contract C3 and audit it (``ledger.create``;
+    ``audit=False`` when the caller writes its own row — M5). Returns the
+    ledger."""
     kind = (body.kind or "").strip()
     if kind not in CREATABLE_KINDS:
         raise LedgerInputError(
@@ -151,14 +174,19 @@ def create_ledger(body: NewLedger, *, org_id: uuid.UUID,
             raise LookupError(
                 f"control ledger {control_code} is not seeded for this company")
         group = groups.get(control.account_group_id)
+        extras = _party_extras(body, gstin)
+        holder = parties.find_by_gstin(company_id, gstin) if gstin else None
+        if holder is not None:
+            raise PartyGstinTaken(gstin_taken_message(gstin, holder.name))
         try:
             party = parties.create(
                 org_id=org_id, company_id=company_id, name=name,
-                party_type=kind, gstin=gstin, state_code=state_code,
-                registration_type="Regular" if gstin else "Unregistered")
+                party_type=kind, gstin=gstin, state_code=state_code, **extras)
         except DuplicatePartyName as exc:
             raise LedgerNameTaken(
                 f"a party named {name!r} already exists") from exc
+        except DuplicatePartyGstin as exc:
+            raise PartyGstinTaken(str(exc)) from exc
 
     try:
         led = ledgers.create(
@@ -168,6 +196,8 @@ def create_ledger(body: NewLedger, *, org_id: uuid.UUID,
     except DuplicateLedgerName as exc:
         raise LedgerNameTaken(f"a ledger named {name!r} already exists") from exc
 
+    if not audit:
+        return led
     audit_repo.record(
         org_id=org_id, company_id=company_id, actor_user_id=actor_user_id,
         entity_type=ENTITY_LEDGER, entity_id=led.id,

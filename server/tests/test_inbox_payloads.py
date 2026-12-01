@@ -72,14 +72,14 @@ def test_fields_new_party_flag_and_linked_vouchers(client):
     [linked] = _rows(client)[doc]["vouchers"]
     assert linked["status"] == "posted" and linked["number"]
 
-    # the bridge matches by name: a known GSTIN under another spelling is
-    # still a party it would create
+    # the bridge matches a valid GSTIN first (plan 0011): a known GSTIN
+    # under another spelling is NOT a new party
     reading = _reading("Seller One Ltd", number="INV-2")
     client.app.dependency_overrides[deps.get_extractor] = (
         lambda: _extractor([reading]))
     other = _send(client, "other.pdf")["id"]        # different bytes
     [fields] = _detail(client, other)["invoices"]
-    assert (fields["party_is_new"], fields["party_gstin_known"]) == (True, True)
+    assert (fields["party_is_new"], fields["party_gstin_known"]) == (False, True)
 
     # the reviewed reading is what is shown
     r = client.put(f"{DOCS}/{other}/extraction",

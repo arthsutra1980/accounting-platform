@@ -42,7 +42,8 @@ from dataclasses import dataclass
 from datetime import date as date_t
 from typing import Callable, ContextManager, List, Optional
 
-from app.domain import bridge, coa, document_status, periods
+from app.domain import bridge, coa, document_status, party_fields, periods
+from app.domain.validate import validate_gstin
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.document_repo import DocumentRepo
@@ -168,13 +169,16 @@ class _Resolver:
             return self._by_code(self._dir["control_code"], self._party_name)
 
         party = self._find_or_create_party()
+        # The party's own control ledger, found by party_id (a renamed party
+        # keeps its ledger; plan 0011 BE7).
+        own = self._ledgers.find_by_party(party.id)
+        if own is not None:
+            return own
         existing = self._ledgers.find_by_name(self._company_id, party.name)
         if existing is not None:
-            if existing.party_id != party.id:
-                raise bridge.UnresolvedLedgerName(
-                    f"ledger {party.name!r} already exists but is not this "
-                    f"party's control ledger; resolve the name clash manually")
-            return existing
+            raise bridge.UnresolvedLedgerName(
+                f"ledger {party.name!r} already exists but is not this "
+                f"party's control ledger; resolve the name clash manually")
         # New party sub-ledger under the same group as the system control ledger
         # (Current Liabilities for AP, Current Assets for AR), carrying party_id.
         control = self._by_code(self._dir["control_code"], party.name)
@@ -184,14 +188,29 @@ class _Resolver:
             party_id=party.id, is_system=False)
 
     def _find_or_create_party(self) -> dto.Party:
+        """GSTIN first (a valid one, normalised), then the name
+        (case-insensitive), else a new party (plan 0011 BE7). A match is reused
+        whatever its ``party_type`` — one party may be both customer and
+        supplier (Tally convention)."""
         inv = self._inv
+        gstin = party_fields.normalise_gstin(inv.party_gstin)
+        valid = bool(gstin) and validate_gstin(gstin)[0]
+        if valid:
+            existing = self._parties.find_by_gstin(self._company_id, gstin)
+            if existing is not None:
+                return existing
         existing = self._parties.find_by_name(self._company_id, inv.party_name)
         if existing is not None:
             return existing
+        # An unvalidated GSTIN another party already holds is not stored
+        # (the GSTIN is unique per company).
+        if gstin and self._parties.find_by_gstin(self._company_id,
+                                                 gstin) is not None:
+            gstin = ""
         return self._parties.create(
             org_id=self._org_id, company_id=self._company_id,
             name=inv.party_name, party_type=self._dir["party_type"],
-            gstin=inv.party_gstin or None, state_code=inv.party_state_code or "",
+            gstin=gstin or None, state_code=inv.party_state_code or "",
             address=inv.party_address or None, pincode=inv.party_pincode or None,
             registration_type=inv.party_registration_type or "Regular")
 

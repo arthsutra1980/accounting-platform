@@ -23,15 +23,24 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.domain import document_status
 from app.domain.clients import fill_state_code
+from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
-from app.ports.ledger_entry_repo import LedgerBalance, LedgerEntryInput
-from app.ports.ledger_repo import DuplicateLedgerName
-from app.ports.party_repo import DuplicatePartyName
+from app.ports.ledger_entry_repo import (LedgerBalance, LedgerEntryInput,
+                                         NamedEntry, StatementLine)
+from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
+from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 
 from . import models as m
+
+
+def _violated(exc: IntegrityError) -> str:
+    """The name of the constraint/index an IntegrityError violated ('' if the
+    driver does not say)."""
+    diag = getattr(getattr(exc, "orig", None), "diag", None)
+    return getattr(diag, "constraint_name", None) or ""
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +863,15 @@ class SqlAccountGroupRepo:
         return _account_group(g)
 
 
+def _party_clash(exc: IntegrityError, *, name: str,
+                 gstin: Optional[str]) -> ValueError:
+    if _violated(exc) == "uq_parties_company_gstin":
+        return DuplicatePartyGstin(
+            f"A party with GSTIN {gstin} already exists in this company.")
+    return DuplicatePartyName(
+        f"A party named {name!r} already exists in this company.")
+
+
 class SqlPartyRepo:
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -864,8 +882,18 @@ class SqlPartyRepo:
 
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[dto.Party]:
+        # case-insensitive; served by uq_parties_company_lower_name
         p = self._s.scalar(select(m.Party).where(
-            m.Party.company_id == company_id, m.Party.name == name))
+            m.Party.company_id == company_id,
+            func.lower(m.Party.name) == func.lower(name)))
+        return _party(p) if p else None
+
+    def find_by_gstin(self, company_id: uuid.UUID,
+                      gstin: str) -> Optional[dto.Party]:
+        if not gstin:
+            return None
+        p = self._s.scalar(select(m.Party).where(
+            m.Party.company_id == company_id, m.Party.gstin == gstin))
         return _party(p) if p else None
 
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.Party]:
@@ -877,9 +905,19 @@ class SqlPartyRepo:
                        names: Collection[str]) -> set[str]:
         if not names:
             return set()
-        return set(self._s.scalars(select(m.Party.name).where(
+        # case-insensitive, like the bridge's name match (plan 0011)
+        found = {n.lower() for n in self._s.scalars(select(m.Party.name).where(
             m.Party.company_id == company_id,
-            m.Party.name.in_(sorted(set(names))))))
+            func.lower(m.Party.name).in_(sorted({n.lower() for n in names}))))}
+        return {n for n in names if n.lower() in found}
+
+    def existing_gstins(self, company_id: uuid.UUID,
+                        gstins: Collection[str]) -> set[str]:
+        if not gstins:
+            return set()
+        return set(self._s.scalars(select(m.Party.gstin).where(
+            m.Party.company_id == company_id,
+            m.Party.gstin.in_(sorted(set(gstins))))))
 
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
                party_type: str = "both", gstin: Optional[str] = None,
@@ -895,10 +933,43 @@ class SqlPartyRepo:
                 self._s.add(p)
                 self._s.flush()
         except IntegrityError as exc:
-            raise DuplicatePartyName(
-                f"A party named {name!r} already exists in this company.") from exc
+            raise _party_clash(exc, name=name, gstin=gstin) from exc
         self._s.refresh(p)
         return _party(p)
+
+
+    _PARTY_COLUMNS = ("name", "gstin", "state_code", "pan", "address",
+                      "pincode", "registration_type")
+
+    def update(self, party_id: uuid.UUID, changes: dict) -> dto.Party:
+        p = self._s.get(m.Party, party_id)
+        if p is None:
+            raise LookupError(f"party {party_id} not found")
+        for key, value in changes.items():
+            if key not in self._PARTY_COLUMNS:
+                raise ValueError(f"party column {key!r} is not editable")
+            setattr(p, key, value)
+        try:
+            with self._s.begin_nested():
+                self._s.flush()
+        except IntegrityError as exc:
+            self._s.refresh(p)
+            raise _party_clash(exc, name=changes.get("name", p.name),
+                               gstin=changes.get("gstin")) from exc
+        self._s.refresh(p)
+        return _party(p)
+
+    def lock(self, party_id: uuid.UUID) -> None:
+        self._s.execute(select(m.Party.id).where(m.Party.id == party_id)
+                        .with_for_update())
+
+    def delete(self, party_id: uuid.UUID) -> bool:
+        p = self._s.get(m.Party, party_id)
+        if p is None:
+            return False
+        self._s.delete(p)
+        self._s.flush()
+        return True
 
 
 class SqlLedgerRepo:
@@ -917,9 +988,61 @@ class SqlLedgerRepo:
 
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[dto.Ledger]:
+        # case-insensitive; served by uq_ledgers_company_lower_name
         x = self._s.scalar(select(m.Ledger).where(
-            m.Ledger.company_id == company_id, m.Ledger.name == name))
+            m.Ledger.company_id == company_id,
+            func.lower(m.Ledger.name) == func.lower(name)))
         return _ledger(x) if x else None
+
+    def find_by_party(self, party_id: uuid.UUID) -> Optional[dto.Ledger]:
+        x = self._s.scalar(select(m.Ledger).where(m.Ledger.party_id == party_id))
+        return _ledger(x) if x else None
+
+    def update(self, ledger_id: uuid.UUID, *, name: Optional[str] = None,
+               account_group_id: Optional[uuid.UUID] = None) -> dto.Ledger:
+        x = self._s.get(m.Ledger, ledger_id)
+        if x is None:
+            raise LookupError(f"ledger {ledger_id} not found")
+        if name is not None:
+            x.name = name
+        if account_group_id is not None:
+            x.account_group_id = account_group_id
+        try:
+            with self._s.begin_nested():
+                self._s.flush()
+        except IntegrityError as exc:
+            self._s.refresh(x)
+            raise DuplicateLedgerName(
+                f"A ledger named {name!r} already exists in this company.") from exc
+        self._s.refresh(x)
+        return _ledger(x)
+
+    def delete(self, ledger_id: uuid.UUID) -> bool:
+        x = self._s.get(m.Ledger, ledger_id)
+        if x is None:
+            return False
+        try:
+            with self._s.begin_nested():
+                self._s.delete(x)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise LedgerInUse(f"ledger {ledger_id} is referenced") from exc
+        return True
+
+    def usage(self, company_id: uuid.UUID, *,
+              ledger_ids: Optional[Collection[uuid.UUID]] = None
+              ) -> Dict[uuid.UUID, LedgerUsage]:
+        has_entries = (select(m.LedgerEntry.id)
+                       .where(m.LedgerEntry.ledger_id == m.Ledger.id)
+                       .exists())
+        has_lines = (select(m.VoucherLine.id)
+                     .where(m.VoucherLine.ledger_id == m.Ledger.id).exists())
+        stmt = (select(m.Ledger.id, has_entries, has_lines)
+                .where(m.Ledger.company_id == company_id))
+        if ledger_ids is not None:
+            stmt = stmt.where(m.Ledger.id.in_(list(ledger_ids)))
+        return {lid: LedgerUsage(has_entries=bool(e), has_lines=bool(ln))
+                for lid, e, ln in self._s.execute(stmt)}
 
     def find_by_code(self, company_id: uuid.UUID,
                      code: str) -> Optional[dto.Ledger]:
@@ -1303,6 +1426,69 @@ class SqlLedgerEntryRepo:
         return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
                               credit_total=Decimal(c))
                 for lid, d, c in self._s.execute(stmt)]
+
+    def balances(self, fy_id: uuid.UUID, *, opening: Optional[bool] = None,
+                 before: Optional[date] = None,
+                 ledger_ids: Optional[Collection[uuid.UUID]] = None
+                 ) -> List[LedgerBalance]:
+        # One aggregate (plan 0011 BE4). Opening vs movement is split by the
+        # voucher TYPE: every entry of an OPENING_BALANCE-type voucher (a
+        # cancelled/regenerated opening and its contra net to zero).
+        le = m.LedgerEntry
+        stmt = (select(le.ledger_id, func.coalesce(func.sum(le.debit), 0),
+                       func.coalesce(func.sum(le.credit), 0))
+                .where(le.fy_id == fy_id))
+        if opening is not None:
+            stmt = (stmt.join(m.Voucher, m.Voucher.id == le.voucher_id)
+                    .join(m.VoucherType,
+                          m.VoucherType.id == m.Voucher.voucher_type_id))
+            is_opening = m.VoucherType.code == CODE_OPENING_BALANCE
+            stmt = stmt.where(is_opening if opening else ~is_opening)
+        if before is not None:
+            stmt = stmt.where(le.entry_date < before)
+        if ledger_ids is not None:
+            stmt = stmt.where(le.ledger_id.in_(list(ledger_ids)))
+        stmt = stmt.group_by(le.ledger_id)
+        return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
+                              credit_total=Decimal(c))
+                for lid, d, c in self._s.execute(stmt)]
+
+
+    def statement_lines(self, ledger_id: uuid.UUID, fy_id: uuid.UUID, *,
+                        date_from: date, date_to: date,
+                        limit: int) -> List[StatementLine]:
+        le, v, vt = m.LedgerEntry, m.Voucher, m.VoucherType
+        stmt = (select(le.entry_date, le.voucher_id, le.line_no, le.debit,
+                       le.credit, le.narration, v.number, v.status,
+                       v.narration, vt.name, v.posted_at)
+                .join(v, v.id == le.voucher_id)
+                .join(vt, vt.id == v.voucher_type_id)
+                .where(le.ledger_id == ledger_id, le.fy_id == fy_id,
+                       le.entry_date >= date_from, le.entry_date <= date_to,
+                       vt.code != CODE_OPENING_BALANCE)
+                .order_by(le.entry_date, v.posted_at, le.voucher_id,
+                          le.line_no)
+                .limit(limit))
+        return [StatementLine(
+            entry_date=r[0], voucher_id=r[1], line_no=r[2], debit=r[3],
+            credit=r[4], narration=r[5], voucher_number=r[6],
+            voucher_status=r[7], voucher_narration=r[8],
+            voucher_type_name=r[9], posted_at=r[10])
+            for r in self._s.execute(stmt)]
+
+    def named_entries(self, voucher_ids: Collection[uuid.UUID]
+                      ) -> List[NamedEntry]:
+        if not voucher_ids:
+            return []
+        le = m.LedgerEntry
+        stmt = (select(le.voucher_id, le.line_no, le.ledger_id, m.Ledger.name,
+                       le.debit, le.credit)
+                .join(m.Ledger, m.Ledger.id == le.ledger_id)
+                .where(le.voucher_id.in_(list(voucher_ids)))
+                .order_by(le.voucher_id, le.line_no))
+        return [NamedEntry(voucher_id=a, line_no=b, ledger_id=c, ledger_name=d,
+                           debit=e, credit=f)
+                for a, b, c, d, e, f in self._s.execute(stmt)]
 
 
 # ---------------------------------------------------------------------------
