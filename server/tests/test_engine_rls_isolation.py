@@ -596,11 +596,16 @@ def test_every_engine_route_refuses_another_companys_ids(client):
             ("POST", f"financial-years/{fy_b}/close",
              {"new_fy_id": fy_a}, 404),
             ("POST", f"financial-years/{fy_a}/lock",
-             {"confirm_label": "2026-27", **reason_long}, 404),
+             {"confirm_label": "FY 2026-27", **reason_long}, 404),
             ("POST", f"financial-years/{fy_a}/regenerate-opening",
              {"new_fy_id": fy_b, **reason_long}, 404),
             ("POST", f"financial-years/{fy_b}/regenerate-opening",
-             {"new_fy_id": fy_a, **reason_long}, 404)):
+             {"new_fy_id": fy_a, **reason_long}, 404),
+            # plan 0010 K6 / K7 / K8
+            ("GET", f"financial-years/{fy_a}/periods", None, 404),
+            ("GET", f"financial-years/{fy_a}/opening-balances", None, 404),
+            ("PUT", f"financial-years/{fy_a}/opening-balances",
+             {"lines": []}, 404)):
         got = client.request(method, f"/api/v1/{path}", json=payload)
         assert got.status_code == expected, (method, path, got.text)
 
@@ -630,7 +635,7 @@ _PROBES = {
     "discard": ("DELETE", "documents/{b_doc}", None),
     "requeue": ("POST", "documents/{b_doc}/requeue", None),
     "fy-lock": ("POST", "financial-years/{b_prior}/lock",
-                {"confirm_label": "2026-27", "reason": _WHY}),
+                {"confirm_label": "FY 2026-27", "reason": _WHY}),
     "regenerate": ("POST", "financial-years/{b_prior}/regenerate-opening",
                    {"new_fy_id": "{b_new}", "reason": _WHY}),
     "regenerate-foreign-prior": (
@@ -743,7 +748,11 @@ def test_every_id_addressed_document_and_year_route_is_covered(client):
     covered = {(method, generic(path)) for method, path, _ in _PROBES.values()}
     covered |= {("POST", "financial-years/{fy_id}/close"),
                 ("POST", "financial-years/{fy_id}/periods/{month}/lock"),
-                ("POST", "financial-years/{fy_id}/periods/{month}/unlock")}
+                ("POST", "financial-years/{fy_id}/periods/{month}/unlock"),
+                # plan 0010 — probed in the company-switch test above
+                ("GET", "financial-years/{fy_id}/periods"),
+                ("GET", "financial-years/{fy_id}/opening-balances"),
+                ("PUT", "financial-years/{fy_id}/opening-balances")}
     assert found == covered
 
 

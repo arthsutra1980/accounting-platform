@@ -909,6 +909,12 @@ class SqlLedgerRepo:
         x = self._s.get(m.Ledger, ledger_id)
         return _ledger(x) if x else None
 
+    def lock(self, ledger_id: uuid.UUID) -> None:
+        """Row-lock the ledger until the transaction ends (serialises the cash
+        balance check of concurrent posts against one ledger, plan 0010 K10)."""
+        self._s.execute(select(m.Ledger.id).where(m.Ledger.id == ledger_id)
+                        .with_for_update())
+
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[dto.Ledger]:
         x = self._s.scalar(select(m.Ledger).where(
@@ -1041,6 +1047,15 @@ class SqlVoucherRepo:
             stmt = stmt.where(m.Voucher.status == status)
         stmt = stmt.order_by(m.Voucher.created_at)
         return [_voucher(v) for v in self._s.scalars(stmt)]
+
+    def has_posted(self, company_id: uuid.UUID) -> bool:
+        """True once any voucher of the company has been posted (a cancelled
+        voucher was posted too — it keeps its number)."""
+        stmt = (select(m.Voucher.id)
+                .where(m.Voucher.company_id == company_id,
+                       m.Voucher.status.in_(("posted", "cancelled")))
+                .limit(1))
+        return self._s.scalar(stmt) is not None
 
     def create_draft(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                      fy_id: uuid.UUID, voucher_type_id: uuid.UUID,

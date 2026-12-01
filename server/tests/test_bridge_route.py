@@ -508,11 +508,13 @@ def _service_setup(session, org_id, company_id, invoices):
         groups=repo.SqlAccountGroupRepo(session),
         ledgers=repo.SqlLedgerRepo(session),
         voucher_types=repo.SqlVoucherTypeRepo(session))
-    periods.create_financial_year(
-        fy_repo=repo.SqlFinancialYearRepo(session),
-        period_repo=repo.SqlFinancialPeriodRepo(session), org_id=org_id,
-        company_id=company_id, start_date=dt.date(2026, 4, 1),
-        end_date=dt.date(2027, 3, 31), label="2026-27")
+    # A company made through the API already has FY 2026-27 (plan 0010 K3).
+    if not repo.SqlFinancialYearRepo(session).list_for_company(company_id):
+        periods.create_financial_year(
+            fy_repo=repo.SqlFinancialYearRepo(session),
+            period_repo=repo.SqlFinancialPeriodRepo(session), org_id=org_id,
+            company_id=company_id, start_date=dt.date(2026, 4, 1),
+            end_date=dt.date(2027, 3, 31), label="2026-27")
     with use_company(_company()):
         reading = extraction_payload([classify(i) for i in invoices])
     return repo.SqlDocumentRepo(session).create(

@@ -143,22 +143,29 @@ def _opening_lines(prior_fy: dto.FinancialYear, ports: corrections.PostingPorts,
     return lines
 
 
+def live_openings(all_vouchers: List[dto.Voucher],
+                  opening_vtype_id: uuid.UUID) -> Dict[uuid.UUID, dto.Voucher]:
+    """``{fy_id: live opening_balance voucher}`` over a company's vouchers. A
+    cancellation contra of an opening is ALSO an opening_balance voucher; it is
+    excluded (its id is the cancelled voucher's ``cancelled_by_voucher_id``)."""
+    contra_ids = {v.cancelled_by_voucher_id for v in all_vouchers
+                  if v.cancelled_by_voucher_id is not None}
+    out: Dict[uuid.UUID, dto.Voucher] = {}
+    for v in all_vouchers:
+        if (v.voucher_type_id == opening_vtype_id and v.status == "posted"
+                and v.id not in contra_ids and v.fy_id not in out):
+            out[v.fy_id] = v
+    return out
+
+
 def _find_opening_voucher(ports: corrections.PostingPorts,
                           new_fy: dto.FinancialYear,
                           opening_vtype_id: uuid.UUID) -> Optional[dto.Voucher]:
     """The live (``posted``) opening_balance voucher already in ``new_fy``, if
-    any — what regeneration must supersede. A prior regeneration leaves a
-    *cancellation contra* that is ALSO an opening_balance voucher; it is excluded
-    here (its id is referenced by the cancelled voucher's
-    ``cancelled_by_voucher_id``), so only the current live opening is returned."""
-    all_v = ports.voucher_repo.list_for_company(new_fy.company_id)
-    contra_ids = {v.cancelled_by_voucher_id for v in all_v
-                  if v.cancelled_by_voucher_id is not None}
-    for v in all_v:
-        if (v.fy_id == new_fy.id and v.voucher_type_id == opening_vtype_id
-                and v.status == "posted" and v.id not in contra_ids):
-            return v
-    return None
+    any — what regeneration must supersede (see ``live_openings``)."""
+    return live_openings(
+        ports.voucher_repo.list_for_company(new_fy.company_id),
+        opening_vtype_id).get(new_fy.id)
 
 
 def _opening_voucher_type_id(ports: corrections.PostingPorts,

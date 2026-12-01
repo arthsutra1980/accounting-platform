@@ -41,6 +41,12 @@ def _org_company(client, gstin=GSTIN_A):
 
 
 def _create_fy(client):
+    """The active company's FY 2026-27. Since plan 0010 K3 a company is created
+    with its first FY (the test clock pins it to 2026-27), so return that one;
+    POST only for a company that has none."""
+    for f in client.get("/api/v1/financial-years").json()["financial_years"]:
+        if f["start_date"] == "2026-04-01":
+            return f["id"]
     r = client.post("/api/v1/financial-years",
                     json={"start_date": "2026-04-01", "end_date": "2027-03-31",
                           "label": "2026-27"})
@@ -142,7 +148,12 @@ def test_post_into_locked_month_is_refused(client):
     # lock April (month 1) then posting into it is refused (409)
     assert client.post(f"/api/v1/financial-years/{fy_id}/periods/1/lock",
                        json={"reason": "month-end"}).status_code == 200
-    assert client.post(f"/api/v1/vouchers/{vid}/post").status_code == 409
+    refused = client.post(f"/api/v1/vouchers/{vid}/post")
+    assert refused.status_code == 409
+    # plain wording, shown to the user as is (D-008)
+    assert refused.json()["detail"] == (
+        "April 2026 (FY 2026-27) is locked. Ask an admin to unlock it in "
+        "Settings → Financial years, then post again.")
 
     # unlock → posting allowed again
     assert client.post(f"/api/v1/financial-years/{fy_id}/periods/1/unlock",
@@ -238,9 +249,10 @@ def test_list_financial_years_is_company_scoped(client):
     assert r.status_code == 200, r.text
     fys = r.json()["financial_years"]
     assert [f["id"] for f in fys] == [fy_a]
-    assert fys[0]["label"] == "2026-27"
+    assert fys[0]["label"] == "FY 2026-27"      # created with the company (K3)
 
     # a second company (active becomes B) sees its own years, never A's
     client.post(f"/api/v1/orgs/{org_id}/companies",
                 json={"name": "Co B", "gstin": GSTIN_B})
-    assert client.get("/api/v1/financial-years").json()["financial_years"] == []
+    fys_b = client.get("/api/v1/financial-years").json()["financial_years"]
+    assert len(fys_b) == 1 and fys_b[0]["id"] != fy_a

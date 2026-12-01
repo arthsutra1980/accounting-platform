@@ -23,6 +23,10 @@ class DuplicateLedgerName(ValueError):
 class LedgerRepo(Protocol):
     def get(self, ledger_id: uuid.UUID) -> Optional[Ledger]: ...
 
+    def lock(self, ledger_id: uuid.UUID) -> None:
+        """Row-lock the ledger for the rest of the transaction."""
+        ...
+
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[Ledger]: ...
 

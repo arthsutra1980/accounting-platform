@@ -73,6 +73,10 @@ class VoucherRepo(Protocol):
     def list_for_company(self, company_id: uuid.UUID,
                          status: Optional[str] = None) -> List[Voucher]: ...
 
+    def has_posted(self, company_id: uuid.UUID) -> bool:
+        """Whether any voucher of the company is (or was) posted."""
+        ...
+
     def create_draft(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                      fy_id: uuid.UUID, voucher_type_id: uuid.UUID,
                      date: date, lines: List[DraftLineInput],

@@ -41,6 +41,11 @@ NATURES = (NATURE_ASSET, NATURE_LIABILITY, NATURE_INCOME, NATURE_EXPENSE,
 # Parent-group names referenced by ledgers (kept as constants to avoid typos).
 GRP_CAPITAL = "Capital Account"
 GRP_CURRENT_ASSETS = "Current Assets"
+# Cash / bank sub-groups of Current Assets (plan 0009 BE1): receipts and
+# payments need a cash-or-bank side. Ledger ``kind`` (cash / bank) is decided
+# from these group names (``app.domain.ledger_kind``), so do not rename them.
+GRP_CASH_IN_HAND = "Cash-in-Hand"
+GRP_BANK_ACCOUNTS = "Bank Accounts"
 GRP_CURRENT_LIABILITIES = "Current Liabilities"
 GRP_DUTIES_AND_TAXES = "Duties & Taxes"
 GRP_FIXED_ASSETS = "Fixed Assets"
@@ -70,6 +75,8 @@ DEFAULT_GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(GRP_FIXED_ASSETS, NATURE_ASSET),
     GroupSpec(GRP_INVESTMENTS, NATURE_ASSET),
     GroupSpec(GRP_CURRENT_ASSETS, NATURE_ASSET),
+    GroupSpec(GRP_CASH_IN_HAND, NATURE_ASSET, GRP_CURRENT_ASSETS),
+    GroupSpec(GRP_BANK_ACCOUNTS, NATURE_ASSET, GRP_CURRENT_ASSETS),
     # Balance-sheet — liabilities
     GroupSpec(GRP_LOANS_LIABILITY, NATURE_LIABILITY),
     GroupSpec(GRP_CURRENT_LIABILITIES, NATURE_LIABILITY),
@@ -107,6 +114,15 @@ CODE_SUNDRY_CREDITORS = "SUNDRY_CREDITORS"
 # (ADR-0025 #6). Net income/expense for a closed FY is transferred here and the
 # P&L ledgers reset to 0 in the new FY. Resolved by this stable code at close.
 CODE_RETAINED_EARNINGS = "RETAINED_EARNINGS"
+# The default cash ledger (plan 0009 BE1), under Cash-in-Hand.
+CODE_CASH = "CASH"
+# Opening Balance Difference (plan 0010 K12, ADR-0028), equity under Capital
+# Account: carries any Dr/Cr gap in a company's opening balances so a partial
+# opening can be saved without fabricating capital (Tally convention).
+CODE_OPENING_DIFF = "OPENING_DIFF"
+# The owner's Capital ledger (plan 0010 BE10), equity under Capital Account, so
+# opening balances can credit capital without creating ledgers by hand.
+CODE_CAPITAL = "CAPITAL"
 
 # The system ledgers seeded into every company. Tax heads + Round Off mirror the
 # names in ``config`` so the Tally exporters and the engine never disagree.
@@ -121,6 +137,9 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec(CODE_SUNDRY_DEBTORS, "Sundry Debtors", GRP_CURRENT_ASSETS),
     LedgerSpec(CODE_SUNDRY_CREDITORS, "Sundry Creditors", GRP_CURRENT_LIABILITIES),
     LedgerSpec(CODE_RETAINED_EARNINGS, "Retained Earnings", GRP_CAPITAL),
+    LedgerSpec(CODE_CASH, "Cash", GRP_CASH_IN_HAND),
+    LedgerSpec(CODE_OPENING_DIFF, "Opening Balance Difference", GRP_CAPITAL),
+    LedgerSpec(CODE_CAPITAL, "Capital", GRP_CAPITAL),
 )
 
 

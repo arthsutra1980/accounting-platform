@@ -47,7 +47,7 @@ def test_seed_is_idempotent_and_complete(db, set_tenant):
     l1 = len(ledgers.list_for_company(a))
     v1 = len(vtypes.list_for_company(a))
     assert g1 == len(coa.DEFAULT_GROUPS)
-    assert l1 == len(coa.SYSTEM_LEDGERS)         # 9 system ledgers
+    assert l1 == len(coa.SYSTEM_LEDGERS)         # incl. Cash (plan 0009)
     assert v1 == len(coa.DEFAULT_VOUCHER_TYPES)  # 7 voucher types
 
     # re-run → no duplicates (idempotent)
@@ -55,6 +55,29 @@ def test_seed_is_idempotent_and_complete(db, set_tenant):
     assert len(groups.list_for_company(a)) == g1
     assert len(ledgers.list_for_company(a)) == l1
     assert len(vtypes.list_for_company(a)) == v1
+
+
+def test_seed_creates_cash_and_bank_groups_and_cash_ledger(db, set_tenant):
+    """Plan 0009 BE1: Cash-in-Hand + Bank Accounts (asset, under Current
+    Assets) and a system Cash ledger; a re-run adds no duplicates."""
+    org_id, a, _b = _two_companies(db)
+    groups, ledgers, _vt, _ = _repos(db)
+    set_tenant(org_id, a)
+    _seed(db, org_id, a)
+    _seed(db, org_id, a)
+    current = groups.find_by_name(a, coa.GRP_CURRENT_ASSETS)
+    rows = groups.list_for_company(a)
+    for name in (coa.GRP_CASH_IN_HAND, coa.GRP_BANK_ACCOUNTS):
+        matches = [g for g in rows if g.name == name]
+        assert len(matches) == 1
+        assert matches[0].nature == coa.NATURE_ASSET
+        assert matches[0].parent_id == current.id
+        assert matches[0].is_system
+    cash = ledgers.find_by_code(a, coa.CODE_CASH)
+    assert cash is not None and cash.name == "Cash" and cash.is_system
+    cash_grp = groups.find_by_name(a, coa.GRP_CASH_IN_HAND)
+    assert cash.account_group_id == cash_grp.id
+    assert [x.code for x in ledgers.list_for_company(a)].count("CASH") == 1
 
 
 def test_system_ledgers_resolve_by_stable_code(db, set_tenant):
@@ -176,3 +199,37 @@ def test_rls_blocks_cross_company_masters(db, set_tenant):
     assert parties.list_for_company(a) == []
     # and a code lookup that exists for A finds nothing under B's context
     assert ledgers.find_by_code(a, coa.CODE_OUTPUT_IGST) is None
+
+
+def test_seed_creates_opening_difference_ledger_once(db, set_tenant):
+    """Plan 0010 BE1 (K12): a system "Opening Balance Difference" ledger under
+    Capital Account, exactly once per company even after a re-seed."""
+    org_id, a, b = _two_companies(db)
+    groups, ledgers, _vt, _ = _repos(db)
+    for cid in (a, b):
+        set_tenant(org_id, cid)
+        _seed(db, org_id, cid)
+        _seed(db, org_id, cid)
+        diff = ledgers.find_by_code(cid, coa.CODE_OPENING_DIFF)
+        assert diff is not None and diff.is_system
+        assert diff.name == "Opening Balance Difference"
+        cap = groups.find_by_name(cid, coa.GRP_CAPITAL)
+        assert diff.account_group_id == cap.id and cap.nature == "equity"
+        assert [x.code for x in ledgers.list_for_company(cid)].count(
+            coa.CODE_OPENING_DIFF) == 1
+
+
+def test_seed_creates_capital_ledger_once(db, set_tenant):
+    """Plan 0010 BE10: a system "Capital" ledger under Capital Account, once
+    per company even after a re-seed."""
+    org_id, a, b = _two_companies(db)
+    groups, ledgers, _vt, _ = _repos(db)
+    for cid in (a, b):
+        set_tenant(org_id, cid)
+        _seed(db, org_id, cid)
+        _seed(db, org_id, cid)
+        cap = ledgers.find_by_code(cid, coa.CODE_CAPITAL)
+        assert cap is not None and cap.is_system and cap.name == "Capital"
+        assert cap.account_group_id == groups.find_by_name(cid, coa.GRP_CAPITAL).id
+        assert [x.code for x in ledgers.list_for_company(cid)].count(
+            coa.CODE_CAPITAL) == 1

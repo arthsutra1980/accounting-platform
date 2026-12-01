@@ -12,20 +12,24 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.deps import (get_company_repo, get_email_sender, get_invitation_repo,
-                      get_membership_repo, get_org_repo, get_session_store,
-                      get_settings, get_user_repo)
+from app.adapters.persistence.db import set_rls_context
+from app.deps import (get_account_group_repo, get_company_repo, get_db,
+                      get_email_sender, get_financial_period_repo,
+                      get_financial_year_repo, get_invitation_repo,
+                      get_ledger_repo, get_membership_repo, get_org_repo,
+                      get_session_store, get_settings, get_user_repo,
+                      get_voucher_type_repo)
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.session_store import SessionData
-from app.services import authz
+from app.services import authz, company_setup
 from app.services.email_templates import invite_email, invite_labels
 from app.services.invitations import (InvitationError, generate_invitation,
                                       resend_invitation)
 
 from .schemas import CompanyCreateIn, InviteIn, ManageUserIn, OrgIn
 from .security import assert_org_permission, get_current_session, get_current_user
-from .serializers import (company_dict, invitation_dict, membership_dict,
-                          org_dict, user_dict)
+from .serializers import (company_dict, financial_year_dict, invitation_dict,
+                          membership_dict, org_dict, user_dict)
 
 router = APIRouter(prefix="/api/v1", tags=["orgs"])
 
@@ -87,20 +91,43 @@ def create_org(body: OrgIn, session: Session, user=Depends(get_current_user),
 
 @router.post("/orgs/{org_id}/companies", status_code=201)
 def create_company(org_id: uuid.UUID, body: CompanyCreateIn, session: Session,
+                   db=Depends(get_db),
                    companies=Depends(get_company_repo),
                    memberships=Depends(get_membership_repo),
-                   store=Depends(get_session_store)):
+                   store=Depends(get_session_store),
+                   group_repo=Depends(get_account_group_repo),
+                   ledger_repo=Depends(get_ledger_repo),
+                   voucher_type_repo=Depends(get_voucher_type_repo),
+                   fy_repo=Depends(get_financial_year_repo),
+                   period_repo=Depends(get_financial_period_repo)):
     """Create a company under an org the caller administers; the session's active
-    company switches to it."""
+    company switches to it. In the same transaction (plan 0010 K3, ADR-0028) the
+    company's chart of accounts is seeded and its first financial year created
+    (from ``fy_start``, else 1 April of the current Indian FY) — any failure
+    rolls the company back too."""
     assert_org_permission(memberships=memberships, session=session, org_id=org_id,
                           permission=authz.ORG_MANAGE)
     try:
-        company = companies.create(org_id, body.model_dump())
+        start = (company_setup.parse_fy_start(body.fy_start)
+                 or company_setup.default_fy_start(company_setup.today()))
+    except company_setup.FYInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    data = {**body.model_dump(), "fy_start": start.isoformat()}
+    try:
+        company = companies.create(org_id, data)
     except DuplicateGSTIN as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    # Tenant-data writes below run under the NEW company's RLS context (the
+    # same GUC seam ``tenant_context`` uses), inside this request's transaction.
+    set_rls_context(db, org_id, company.id)
+    fy = company_setup.setup_books(
+        org_id=org_id, company_id=company.id, start=start, groups=group_repo,
+        ledgers=ledger_repo, voucher_types=voucher_type_repo, fy_repo=fy_repo,
+        period_repo=period_repo)
     store.set_active(session.session_id, active_org_id=org_id,
                      active_company_id=company.id)
-    return {"company": company_dict(company), "active_company_id": str(company.id)}
+    return {"company": company_dict(company), "active_company_id": str(company.id),
+            "financial_year": financial_year_dict(fy)}
 
 
 # --- invitations (B3.3) ------------------------------------------------------

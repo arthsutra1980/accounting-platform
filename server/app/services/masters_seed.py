@@ -53,6 +53,10 @@ def _ensure_system_ledgers(org_id: uuid.UUID, company_id: uuid.UUID,
     for spec in coa.SYSTEM_LEDGERS:
         if ledgers.find_by_code(company_id, spec.code) is not None:
             continue
+        # A user ledger already holding the name would clash with the unique
+        # (company, name) rule — keep theirs (same rule as the backfills).
+        if ledgers.find_by_name(company_id, spec.name) is not None:
+            continue
         ledgers.create(
             org_id=org_id, company_id=company_id,
             account_group_id=group_ids[spec.group], name=spec.name,

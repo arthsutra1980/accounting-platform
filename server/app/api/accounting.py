@@ -22,27 +22,32 @@ from __future__ import annotations
 import uuid
 from contextlib import contextmanager
 from datetime import date
-from typing import Annotated, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
 from app.deps import (get_account_group_repo, get_audit_log_repo,
-                      get_document_repo,
+                      get_document_repo, get_party_repo,
                       get_financial_period_repo, get_financial_year_repo,
                       get_ledger_entry_repo, get_ledger_repo,
                       get_numbering_repo, get_voucher_repo,
                       get_voucher_type_repo)
+from app.domain import coa, ledger_kind
+from app.domain import periods as domain_periods
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
-from app.services import authz, corrections, fy_close
-from app.services import masters_seed, periods, posting, trial_balance, vouchers
+from app.services import authz, company_setup, corrections, fy_close
+from app.services import ledgers as ledger_service
+from app.services import (masters_seed, opening_balances, periods, posting,
+                          trial_balance, vouchers)
 
 from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
+                      LedgerCreateIn,
                       PeriodActionIn, RegenerateOpeningIn, ReverseVoucherIn,
                       VoucherDraftEditIn, VoucherDraftIn, VoucherLineIn)
 from .security import require_permission, tenant_context
-from .serializers import (financial_period_dict, financial_year_dict,
+from .serializers import (account_group_dict, financial_period_dict, financial_year_dict,
                           ledger_dict, ledger_view_dict, trial_balance_dict,
                           voucher_dict, voucher_type_dict)
 
@@ -100,10 +105,59 @@ def _posting_ports(voucher_repo, numbering_repo, entry_repo, voucher_type_repo,
 @router.get("/ledgers")
 def list_ledgers(session: WriteCtx,
                  _perm=Depends(require_permission(authz.VOUCHERS_READ)),
-                 ledger_repo=Depends(get_ledger_repo)):
-    """Ledgers for the active company (RLS-scoped)."""
-    rows = ledger_repo.list_for_company(session.active_company_id)
-    return {"ledgers": [ledger_dict(x) for x in rows]}
+                 ledger_repo=Depends(get_ledger_repo),
+                 group_repo=Depends(get_account_group_repo),
+                 party_repo=Depends(get_party_repo)):
+    """Ledgers for the active company (RLS-scoped), each with its group name,
+    nature and ``kind`` (plan 0009 contract C1). One list query per table."""
+    company_id = session.active_company_id
+    rows = ledger_repo.list_for_company(company_id)
+    groups = ledger_kind.by_id(group_repo.list_for_company(company_id))
+    parties = ledger_kind.by_id(party_repo.list_for_company(company_id))
+    return {"ledgers": [
+        ledger_dict(x, ledger_kind.ledger_facts(x, groups, parties))
+        for x in rows]}
+
+
+@router.post("/ledgers", status_code=201)
+def create_ledger(body: LedgerCreateIn, session: WriteCtx,
+                  _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
+                  ledger_repo=Depends(get_ledger_repo),
+                  group_repo=Depends(get_account_group_repo),
+                  party_repo=Depends(get_party_repo),
+                  audit_repo=Depends(get_audit_log_repo)):
+    """Create a bank / expense / customer / supplier ledger (contract C3).
+    Audited as ``ledger.create``; the response is the C1 ledger object."""
+    company_id = session.active_company_id
+    try:
+        led = ledger_service.create_ledger(
+            ledger_service.NewLedger(
+                kind=body.kind, name=body.name,
+                account_group_id=body.account_group_id, gstin=body.gstin,
+                state_code=body.state_code),
+            org_id=session.active_org_id, company_id=company_id,
+            actor_user_id=session.user_id, groups=group_repo,
+            ledgers=ledger_repo, parties=party_repo, audit_repo=audit_repo)
+    except ledger_service.LedgerInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except ledger_service.LedgerNameTaken as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except ledger_service.GroupNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    groups = ledger_kind.by_id(group_repo.list_for_company(company_id))
+    party = party_repo.get(led.party_id) if led.party_id else None
+    facts = ledger_kind.ledger_facts(
+        led, groups, {party.id: party} if party else {})
+    return {"ledger": ledger_dict(led, facts)}
+
+
+@router.get("/account-groups")
+def list_account_groups(session: WriteCtx,
+                        _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                        group_repo=Depends(get_account_group_repo)):
+    """Account groups for the active company (RLS-scoped) — contract C2."""
+    rows = group_repo.list_for_company(session.active_company_id)
+    return {"account_groups": [account_group_dict(g) for g in rows]}
 
 
 @router.get("/voucher-types")
@@ -118,11 +172,47 @@ def list_voucher_types(session: WriteCtx,
 @router.get("/financial-years")
 def list_financial_years(session: WriteCtx,
                          _perm=Depends(require_permission(authz.VOUCHERS_READ)),
-                         fy_repo=Depends(get_financial_year_repo)):
+                         fy_repo=Depends(get_financial_year_repo),
+                         voucher_repo=Depends(get_voucher_repo),
+                         voucher_type_repo=Depends(get_voucher_type_repo)):
     """Financial years for the active company (RLS-scoped). Clients use this to
-    pick the FY for the trial balance / vouchers views."""
-    rows = fy_repo.list_for_company(session.active_company_id)
-    return {"financial_years": [financial_year_dict(f) for f in rows]}
+    pick the FY for the trial balance / vouchers views. Each carries
+    ``is_earliest`` and its live ``opening`` voucher (plan 0010 K4)."""
+    company_id = session.active_company_id
+    rows = fy_repo.list_for_company(company_id)
+    earliest = min(rows, key=lambda f: f.start_date).id if rows else None
+    vtype = voucher_type_repo.find_by_code(company_id, coa.CODE_OPENING_BALANCE)
+    openings = (fy_close.live_openings(
+        voucher_repo.list_for_company(company_id), vtype.id)
+        if vtype is not None and rows else {})
+
+    def _row(f):
+        live = openings.get(f.id)
+        return {**financial_year_dict(f), "is_earliest": f.id == earliest,
+                "opening": {"status": "posted" if live else "none",
+                            "voucher_id": str(live.id) if live else None}}
+    return {"financial_years": [_row(f) for f in rows]}
+
+
+@router.get("/financial-years/{fy_id}/periods")
+def list_periods(fy_id: uuid.UUID, session: WriteCtx,
+                 _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                 fy_repo=Depends(get_financial_year_repo),
+                 period_repo=Depends(get_financial_period_repo)):
+    """The FY's 12 monthly periods, month 1..12, with dates + labels (K6)."""
+    fy = fy_repo.get(fy_id)
+    if fy is None or fy.company_id != session.active_company_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Financial year not found")
+    rows = sorted(period_repo.list_for_fy(fy.id), key=lambda p: p.month)
+    out = []
+    for p in rows:
+        start, end, label = domain_periods.period_bounds(
+            fy.start_date, fy.end_date, p.month)
+        out.append({**financial_period_dict(p),
+                    "start_date": start.isoformat(),
+                    "end_date": end.isoformat(), "label": label})
+    return {"periods": out}
 
 
 # ---------------------------------------------------------------------------
@@ -231,9 +321,11 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                  ledger_repo=Depends(get_ledger_repo),
                  fy_repo=Depends(get_financial_year_repo),
                  period_repo=Depends(get_financial_period_repo),
+                 group_repo=Depends(get_account_group_repo),
                  audit_repo=Depends(get_audit_log_repo)):
     """Post a draft into the immutable journal (idempotent, balanced, numbered,
-    period-checked). Audited as ``voucher.post``."""
+    period-checked, no negative cash — plan 0010 K10). Audited as
+    ``voucher.post``."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     try:
@@ -242,8 +334,9 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
             entry_repo=entry_repo, voucher_type_repo=voucher_type_repo,
             ledger_repo=ledger_repo, financial_year_repo=fy_repo,
             period_repo=period_repo, voucher_id=voucher_id,
-            posted_by=session.user_id, audit_repo=audit_repo)
-    except posting.PeriodLocked as exc:
+            posted_by=session.user_id, audit_repo=audit_repo,
+            account_group_repo=group_repo)
+    except (posting.PeriodLocked, posting.CashShortfall) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except posting.PostingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
@@ -332,6 +425,14 @@ def create_financial_year(body: FinancialYearIn, session: WriteCtx,
     if fy_repo.find_by_label(session.active_company_id, body.label) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"Financial year {body.label!r} already exists")
+    start_date = _parse_date(body.start_date, "start_date")
+    end_date = _parse_date(body.end_date, "end_date")
+    # K5 (plan 0010): years are contiguous — no gap, no overlap.
+    try:
+        company_setup.check_contiguous(
+            fy_repo.list_for_company(session.active_company_id), start_date)
+    except company_setup.FYInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     # Masters-lite seed (idempotent) so ledgers + voucher types exist (C0.4).
     masters_seed.seed_company_masters(
         org_id=session.active_org_id, company_id=session.active_company_id,
@@ -339,8 +440,7 @@ def create_financial_year(body: FinancialYearIn, session: WriteCtx,
     fy = periods.create_financial_year(
         fy_repo=fy_repo, period_repo=period_repo,
         org_id=session.active_org_id, company_id=session.active_company_id,
-        start_date=_parse_date(body.start_date, "start_date"),
-        end_date=_parse_date(body.end_date, "end_date"), label=body.label)
+        start_date=start_date, end_date=end_date, label=body.label)
     return {"financial_year": financial_year_dict(fy)}
 
 
@@ -431,6 +531,59 @@ def regenerate_opening(fy_id: uuid.UUID, body: RegenerateOpeningIn,
             new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
             reason=body.reason, audit_repo=audit_repo)
     return {"opening_voucher": voucher_dict(opening) if opening else None}
+
+
+# ---------------------------------------------------------------------------
+# Opening balances of the company's first FY (plan 0010 K7 / K8)
+# ---------------------------------------------------------------------------
+class _OpeningDeps:
+    def __init__(self, voucher_repo=Depends(get_voucher_repo),
+                 numbering_repo=Depends(get_numbering_repo),
+                 entry_repo=Depends(get_ledger_entry_repo),
+                 voucher_type_repo=Depends(get_voucher_type_repo),
+                 ledger_repo=Depends(get_ledger_repo),
+                 fy_repo=Depends(get_financial_year_repo),
+                 period_repo=Depends(get_financial_period_repo),
+                 group_repo=Depends(get_account_group_repo),
+                 party_repo=Depends(get_party_repo)):
+        self.ports = opening_balances.OpeningPorts(
+            posting=_posting_ports(voucher_repo, numbering_repo, entry_repo,
+                                   voucher_type_repo, ledger_repo, fy_repo,
+                                   period_repo),
+            groups=group_repo, parties=party_repo)
+
+
+@router.get("/financial-years/{fy_id}/opening-balances")
+def get_opening_balances(fy_id: uuid.UUID, session: WriteCtx,
+                         _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                         deps_=Depends(_OpeningDeps)):
+    """K7: the FY's opening balances, the difference line and editability."""
+    try:
+        return {"opening": opening_balances.get_opening(deps_.ports, fy_id)}
+    except fy_close.FinancialYearNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.put("/financial-years/{fy_id}/opening-balances")
+def put_opening_balances(fy_id: uuid.UUID, session: WriteCtx,
+                         body: Dict[str, Any] = Body(...),
+                         _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                         deps_=Depends(_OpeningDeps),
+                         audit_repo=Depends(get_audit_log_repo)):
+    """K8: replace the opening balances with the full desired set (cancel the
+    live opening voucher + post a fresh one). Audited as ``opening.set``."""
+    try:
+        opening = opening_balances.set_opening(
+            deps_.ports, fy_id, body, actor_user_id=session.user_id,
+            audit_repo=audit_repo)
+    except fy_close.FinancialYearNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except opening_balances.OpeningInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except (opening_balances.OpeningNotEditable, corrections.CorrectionError,
+            posting.PostingError) as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"opening": opening}
 
 
 @router.post("/financial-years/{fy_id}/lock")
