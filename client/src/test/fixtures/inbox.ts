@@ -34,6 +34,7 @@ export const documentInvoice = (
   ],
   party_gstin_known: true,
   party_is_new: false,
+  matched_party: null,
   ...over,
 });
 

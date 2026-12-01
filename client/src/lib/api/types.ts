@@ -198,6 +198,22 @@ export interface DocumentInvoice
   party_gstin_known: boolean | null;
   /** whether bridging would create the party; null for non-invoice kinds */
   party_is_new: boolean | null;
+  /**
+   * M11 (plan 0011): the party on this invoice's live bridged voucher; null
+   * if not bridged or no named party.
+   */
+  matched_party: MatchedParty | null;
+}
+
+/** M11 `matched_party` — the differs flags are decided by the server. */
+export interface MatchedParty {
+  party_id: string;
+  name: string;
+  gstin: string | null;
+  /** case/space-insensitive compare with the printed party name */
+  name_differs: boolean;
+  /** normalised GSTIN compare; false if either is missing */
+  gstin_differs: boolean;
 }
 
 /** GET /documents/{id}; PUT …/extraction returns the same shape. */
@@ -638,4 +654,130 @@ export interface ReverseVoucherInput {
   reversal_date: string;
   reason: string;
   narration?: string;
+}
+
+// ——— plan 0011 contract (contract_version 1) — copied field-for-field ———
+// Every `*_net` is a signed 2-dp string: Dr positive, Cr negative (P4: the
+// server computes them; the client only formats and filters).
+
+/** M1 `chart.ledgers[]` item. */
+export interface ChartLedger {
+  id: string;
+  name: string;
+  code: string | null;
+  is_system: boolean;
+  account_group_id: string;
+  group_name: string;
+  nature: LedgerNature;
+  kind: LedgerKind;
+  party_id: string | null;
+  opening_net: string;
+  closing_net: string;
+  can_rename: boolean;
+  can_move: boolean;
+  can_delete: boolean;
+}
+
+/** M1 `chart`. */
+export interface ChartOfAccounts {
+  fy_id: string;
+  fy_label: string;
+  ledgers: ChartLedger[];
+  totals: {
+    opening_debit: string;
+    opening_credit: string;
+    closing_debit: string;
+    closing_credit: string;
+  };
+}
+
+/** M2 `position`. */
+export type PartyPosition =
+  | "owes_us"
+  | "advance_received"
+  | "we_owe"
+  | "advance_paid"
+  | "settled";
+
+/** M2 row (also the M5/M6 `party`). */
+export interface PartyRow {
+  party_id: string;
+  ledger_id: string;
+  name: string;
+  gstin: string | null;
+  state_code: string;
+  /** null when `state_code` is empty */
+  state_name: string | null;
+  pan: string | null;
+  address: string | null;
+  pincode: string | null;
+  registration_type: RegistrationType | (string & {});
+  closing_net: string;
+  position: PartyPosition;
+  can_delete: boolean;
+}
+
+/** M2 `parties`. */
+export interface PartiesList {
+  fy_id: string;
+  customers: PartyRow[];
+  suppliers: PartyRow[];
+}
+
+/** M3 body. Kind is derived from the group, never sent. */
+export interface MasterLedgerInput {
+  name: string;
+  account_group_id: string;
+}
+
+/** M4 body: `name` and/or `account_group_id`. */
+export type MasterLedgerPatch = Partial<MasterLedgerInput>;
+
+/** M5 body. */
+export interface PartyInput {
+  party_type: "customer" | "supplier";
+  name: string;
+  gstin?: string;
+  state_code?: string;
+  pan?: string;
+  address?: string;
+  pincode?: string;
+  registration_type?: RegistrationType;
+}
+
+/** M6 body: any subset (`party_type` is refused). `gstin: ""` clears it. */
+export type PartyPatch = Partial<Omit<PartyInput, "party_type">>;
+
+/** M7 `statement.rows[]` item. */
+export interface StatementRow {
+  date: string;
+  voucher_id: string;
+  voucher_number: string;
+  voucher_type: string;
+  voucher_status: VoucherStatus | (string & {});
+  particulars: string;
+  narration: string | null;
+  debit: string;
+  credit: string;
+  running_net: string;
+}
+
+/** M7 `statement`. */
+export interface LedgerStatement {
+  ledger: {
+    id: string;
+    name: string;
+    group_name: string;
+    nature: LedgerNature;
+    kind: LedgerKind;
+  };
+  fy_id: string;
+  fy_label: string;
+  from: string;
+  to: string;
+  opening_net: string;
+  rows: StatementRow[];
+  total_debit: string;
+  total_credit: string;
+  closing_net: string;
 }

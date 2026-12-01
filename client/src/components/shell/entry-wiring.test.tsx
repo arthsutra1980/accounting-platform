@@ -144,9 +144,12 @@ describe("Sidebar role hiding", () => {
     act(() => root.render(<Sidebar />));
     expect(links()).toEqual([
       "Document inbox",
+      "Ledger",
       "Trial balance",
       "Vouchers",
       "New entry",
+      "Chart of accounts",
+      "Parties",
       "Settings",
     ]);
     expect(quick()!.disabled).toBe(false);
@@ -162,4 +165,23 @@ describe("Sidebar role hiding", () => {
     // Settings is readable by every role (company:read)
     expect(links()).toContain("Settings");
   });
+
+  it.each(["auditor", "data_entry_operator", "accountant", "org_admin"])(
+    "%s sees Masters (read for every role) and the Ledger statement",
+    (role) => {
+      auth.role = role;
+      act(() => root.render(<Sidebar />));
+      const groups = [...host.querySelectorAll("nav > div > p")].map(
+        (p) => p.textContent
+      );
+      expect(groups).toEqual(
+        expect.arrayContaining(["Books", "Masters"])
+      );
+      // Masters sits between Books and Administration
+      expect(groups.indexOf("Masters")).toBe(groups.indexOf("Books") + 1);
+      expect(links()).toEqual(
+        expect.arrayContaining(["Ledger", "Chart of accounts", "Parties"])
+      );
+    }
+  );
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { money, paiseToDecimal, sumPaise } from "./money";
+import { formatNet, money, netSide, paiseToDecimal, sumPaise } from "./money";
 
 describe("money", () => {
   it("formats engine strings with en-IN grouping", () => {
@@ -39,5 +39,34 @@ describe("money", () => {
       expect(money(bad)).toMatchObject({ formatted: "—", paise: null });
       expect(sumPaise(["1.00", bad])).toBeNull();
     }
+  });
+});
+
+describe("formatNet (plan 0011: Dr positive, Cr negative)", () => {
+  it("suffixes Dr / Cr with en-IN lakh/crore grouping", () => {
+    expect(formatNet("50000.00")).toBe("₹50,000.00 Dr");
+    expect(formatNet("-25000.00")).toBe("₹25,000.00 Cr");
+    expect(formatNet("125000.00")).toBe("₹1,25,000.00 Dr");
+    expect(formatNet("-12345678.90")).toBe("₹1,23,45,678.90 Cr");
+    expect(formatNet("0.50")).toBe("₹0.50 Dr");
+  });
+
+  it("shows Nil for zero, including -0.00", () => {
+    expect(formatNet("0.00")).toBe("Nil");
+    expect(formatNet("-0.00")).toBe("Nil");
+    expect(formatNet("0")).toBe("Nil");
+  });
+
+  it("shows a dash for missing or unreadable values", () => {
+    expect(formatNet(null)).toBe("—");
+    expect(formatNet(undefined)).toBe("—");
+    expect(formatNet("abc")).toBe("—");
+  });
+
+  it("names the side for colouring", () => {
+    expect(netSide("1.00")).toBe("dr");
+    expect(netSide("-1.00")).toBe("cr");
+    expect(netSide("-0.00")).toBeNull();
+    expect(netSide("x")).toBeNull();
   });
 });
