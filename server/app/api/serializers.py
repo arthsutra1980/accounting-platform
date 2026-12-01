@@ -102,10 +102,22 @@ def trial_balance_dict(report) -> dict:
     }
 
 
-def ledger_dict(x: dto.Ledger) -> dict:
-    return {"id": str(x.id), "account_group_id": str(x.account_group_id),
-            "party_id": _opt(x.party_id), "name": x.name, "code": x.code,
-            "is_system": x.is_system}
+def ledger_dict(x: dto.Ledger, facts: dict | None = None) -> dict:
+    """A ledger; ``facts`` (``group_name`` / ``nature`` / ``kind`` from
+    ``app.domain.ledger_kind.ledger_facts``) are merged in when given — the
+    plan 0009 contract C1 shape."""
+    out = {"id": str(x.id), "account_group_id": str(x.account_group_id),
+           "party_id": _opt(x.party_id), "name": x.name, "code": x.code,
+           "is_system": x.is_system}
+    if facts is not None:
+        out.update(facts)
+    return out
+
+
+def account_group_dict(g: dto.AccountGroup) -> dict:
+    """Contract C2 (plan 0009)."""
+    return {"id": str(g.id), "parent_id": _opt(g.parent_id), "name": g.name,
+            "nature": g.nature, "is_system": g.is_system}
 
 
 def voucher_type_dict(v: dto.VoucherType) -> dict:

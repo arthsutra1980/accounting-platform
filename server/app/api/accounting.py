@@ -27,11 +27,12 @@ from typing import Annotated, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.deps import (get_account_group_repo, get_audit_log_repo,
-                      get_document_repo,
+                      get_document_repo, get_party_repo,
                       get_financial_period_repo, get_financial_year_repo,
                       get_ledger_entry_repo, get_ledger_repo,
                       get_numbering_repo, get_voucher_repo,
                       get_voucher_type_repo)
+from app.domain import ledger_kind
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
@@ -42,7 +43,7 @@ from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
                       PeriodActionIn, RegenerateOpeningIn, ReverseVoucherIn,
                       VoucherDraftEditIn, VoucherDraftIn, VoucherLineIn)
 from .security import require_permission, tenant_context
-from .serializers import (financial_period_dict, financial_year_dict,
+from .serializers import (account_group_dict, financial_period_dict, financial_year_dict,
                           ledger_dict, ledger_view_dict, trial_balance_dict,
                           voucher_dict, voucher_type_dict)
 
@@ -100,10 +101,27 @@ def _posting_ports(voucher_repo, numbering_repo, entry_repo, voucher_type_repo,
 @router.get("/ledgers")
 def list_ledgers(session: WriteCtx,
                  _perm=Depends(require_permission(authz.VOUCHERS_READ)),
-                 ledger_repo=Depends(get_ledger_repo)):
-    """Ledgers for the active company (RLS-scoped)."""
-    rows = ledger_repo.list_for_company(session.active_company_id)
-    return {"ledgers": [ledger_dict(x) for x in rows]}
+                 ledger_repo=Depends(get_ledger_repo),
+                 group_repo=Depends(get_account_group_repo),
+                 party_repo=Depends(get_party_repo)):
+    """Ledgers for the active company (RLS-scoped), each with its group name,
+    nature and ``kind`` (plan 0009 contract C1). One list query per table."""
+    company_id = session.active_company_id
+    rows = ledger_repo.list_for_company(company_id)
+    groups = ledger_kind.by_id(group_repo.list_for_company(company_id))
+    parties = ledger_kind.by_id(party_repo.list_for_company(company_id))
+    return {"ledgers": [
+        ledger_dict(x, ledger_kind.ledger_facts(x, groups, parties))
+        for x in rows]}
+
+
+@router.get("/account-groups")
+def list_account_groups(session: WriteCtx,
+                        _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                        group_repo=Depends(get_account_group_repo)):
+    """Account groups for the active company (RLS-scoped) — contract C2."""
+    rows = group_repo.list_for_company(session.active_company_id)
+    return {"account_groups": [account_group_dict(g) for g in rows]}
 
 
 @router.get("/voucher-types")
