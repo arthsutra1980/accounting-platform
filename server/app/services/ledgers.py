@@ -23,6 +23,7 @@ from typing import Optional
 
 from app.domain import coa
 from app.domain.config import STATE_CODES
+from app.domain.ledger_kind import group_lineage
 from app.domain.validate import validate_gstin
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
@@ -112,6 +113,12 @@ def _expense_group(groups: AccountGroupRepo, company_id: uuid.UUID,
         raise LedgerInputError(
             f"account_group_id must be an expense group ({g.name!r} is "
             f"{g.nature})")
+    # Plan 0010 K11: Purchase Accounts (and its sub-groups) hold trading
+    # nominals (kind=purchase), not payable expenses.
+    if coa.GRP_PURCHASE in group_lineage(g, groups.get):
+        raise LedgerInputError(
+            f"account_group_id must be an expense group other than "
+            f"{coa.GRP_PURCHASE!r} ({g.name!r} holds purchase ledgers)")
     return g
 
 

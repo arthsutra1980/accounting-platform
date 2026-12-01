@@ -69,7 +69,9 @@ def _fact(repos: _Repos, led) -> manual_entry.LedgerFact:
     party = repos.parties.get(led.party_id) if led.party_id else None
     return manual_entry.LedgerFact(
         id=led.id, name=led.name,
-        kind=ledger_kind.ledger_kind(led, group, party),
+        kind=ledger_kind.ledger_kind(
+            led, group, party,
+            ledger_kind.group_lineage(group, repos.groups.get)),
         state_code=(party.state_code or "") if party else "")
 
 

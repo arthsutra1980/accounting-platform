@@ -142,10 +142,10 @@ def create_ledger(body: LedgerCreateIn, session: WriteCtx,
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except ledger_service.GroupNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    group = group_repo.get(led.account_group_id)
+    groups = ledger_kind.by_id(group_repo.list_for_company(company_id))
     party = party_repo.get(led.party_id) if led.party_id else None
     facts = ledger_kind.ledger_facts(
-        led, {group.id: group}, {party.id: party} if party else {})
+        led, groups, {party.id: party} if party else {})
     return {"ledger": ledger_dict(led, facts)}
 
 

@@ -17,14 +17,15 @@ from app.domain.manual_entry import (EntryFacts, LedgerFact, compose,
 
 from test_accounting_api import _create_fy, _org_company
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2   # v2 = plan 0010 K11 (kinds) + K9 (balance_checks)
 
 # --- C1 / C2 / C3 / C4 / C5 key sets -----------------------------------------
 C1_LEDGER_KEYS = {"id", "account_group_id", "party_id", "name", "code",
                   "is_system", "group_name", "nature", "kind"}
 C1_NATURES = {"asset", "liability", "equity", "income", "expense"}
+# Contract v2 (plan 0010 K11): + purchase, sales.
 C1_KINDS = {"cash", "bank", "customer", "supplier", "expense", "income", "tax",
-            "other"}
+            "purchase", "sales", "other"}
 C2_GROUP_KEYS = {"id", "parent_id", "name", "nature", "is_system"}
 C3_REQUEST_KEYS = {"kind", "name", "account_group_id", "gstin", "state_code"}
 C3_KINDS = {"bank", "expense", "customer", "supplier"}

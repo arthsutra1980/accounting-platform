@@ -59,7 +59,8 @@ CAP = _group(coa.GRP_CAPITAL, "equity")
     (_ledger(DT, coa.CODE_OUTPUT_IGST), DT, None, "tax"),
     (_ledger(IE, coa.CODE_ROUND_OFF), IE, None, "other"),
     (None, IE, None, "expense"),
-    (None, SA, None, "income"),
+    (None, SA, None, "sales"),          # plan 0010 K11 (was income in v1)
+    (None, _group(coa.GRP_INDIRECT_INCOMES, "income"), None, "income"),
     (_ledger(CAP, coa.CODE_RETAINED_EARNINGS), CAP, None, "other"),
     (None, CA, _party("both"), "other"),
 ])
@@ -108,3 +109,56 @@ def test_account_groups_needs_vouchers_read(client):
     aud = _new_client(client)
     _signin(aud, "aud", "aud@x.com")
     assert aud.get("/api/v1/account-groups").status_code == 200   # vouchers:read
+
+
+# --- plan 0010 BE3 (K11): purchase / sales kinds ------------------------------
+PU = _group(coa.GRP_PURCHASE, "expense")
+_SUB_PU = dto.AccountGroup(id=uuid.uuid4(), org_id=_ORG, company_id=_CO,
+                           parent_id=PU.id, name="Import Purchases",
+                           nature="expense", is_system=False)
+
+
+@pytest.mark.parametrize("ledger,group,lineage,expected", [
+    (None, PU, None, "purchase"),
+    (None, SA, None, "sales"),
+    (None, _SUB_PU, ("Import Purchases", coa.GRP_PURCHASE), "purchase"),
+    (None, IE, None, "expense"),
+    (_ledger(IE, coa.CODE_ROUND_OFF), IE, None, "other"),
+    (_ledger(CAP, coa.CODE_OPENING_DIFF), CAP, None, "other"),
+])
+def test_k11_kind_rules(ledger, group, lineage, expected):
+    ledger = ledger or _ledger(group)
+    assert ledger_kind(ledger, group, None, lineage) == expected
+
+
+def test_k11_kinds_over_the_api(client):
+    """"Purchase GST 18%" → purchase, "Sales GST 18%" → sales, Office Rent
+    stays expense; an expense ledger under Purchase Accounts → 422."""
+    _org_company(client)
+    fy = _create_fy(client)
+    led = lambda body: client.post("/api/v1/ledgers", json=body)  # noqa: E731
+    rent = led({"kind": "expense", "name": "Office Rent"}).json()["ledger"]
+    assert rent["kind"] == "expense"
+    cust = led({"kind": "customer", "name": "Acme", "state_code": "27"}
+               ).json()["ledger"]["id"]
+    supp = led({"kind": "supplier", "name": "Steel", "state_code": "27"}
+               ).json()["ledger"]["id"]
+    for etype, party in (("sales", cust), ("purchase", supp)):
+        r = client.post("/api/v1/entries", json={
+            "type": etype, "fy_id": fy, "date": "2026-04-30",
+            "party_ledger_id": party, "taxable_value": "100.00",
+            "gst_rate": "18", "place_of_supply": "intra"})
+        assert r.status_code == 201, r.text
+    kinds = {x["name"]: x["kind"]
+             for x in client.get("/api/v1/ledgers").json()["ledgers"]}
+    assert kinds["Purchase GST 18%"] == "purchase"
+    assert kinds["Sales GST 18%"] == "sales"
+    assert kinds["Office Rent"] == "expense"
+    assert kinds["Opening Balance Difference"] == "other"
+
+    groups = {g["name"]: g for g in
+              client.get("/api/v1/account-groups").json()["account_groups"]}
+    r = led({"kind": "expense", "name": "Freight",
+             "account_group_id": groups["Purchase Accounts"]["id"]})
+    assert r.status_code == 422, r.text
+    assert "Purchase Accounts" in r.json()["detail"]
