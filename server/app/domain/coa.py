@@ -116,6 +116,10 @@ CODE_SUNDRY_CREDITORS = "SUNDRY_CREDITORS"
 CODE_RETAINED_EARNINGS = "RETAINED_EARNINGS"
 # The default cash ledger (plan 0009 BE1), under Cash-in-Hand.
 CODE_CASH = "CASH"
+# Opening Balance Difference (plan 0010 K12, ADR-0028), equity under Capital
+# Account: carries any Dr/Cr gap in a company's opening balances so a partial
+# opening can be saved without fabricating capital (Tally convention).
+CODE_OPENING_DIFF = "OPENING_DIFF"
 
 # The system ledgers seeded into every company. Tax heads + Round Off mirror the
 # names in ``config`` so the Tally exporters and the engine never disagree.
@@ -131,6 +135,7 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec(CODE_SUNDRY_CREDITORS, "Sundry Creditors", GRP_CURRENT_LIABILITIES),
     LedgerSpec(CODE_RETAINED_EARNINGS, "Retained Earnings", GRP_CAPITAL),
     LedgerSpec(CODE_CASH, "Cash", GRP_CASH_IN_HAND),
+    LedgerSpec(CODE_OPENING_DIFF, "Opening Balance Difference", GRP_CAPITAL),
 )
 
 

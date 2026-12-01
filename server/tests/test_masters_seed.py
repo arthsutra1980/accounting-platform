@@ -199,3 +199,21 @@ def test_rls_blocks_cross_company_masters(db, set_tenant):
     assert parties.list_for_company(a) == []
     # and a code lookup that exists for A finds nothing under B's context
     assert ledgers.find_by_code(a, coa.CODE_OUTPUT_IGST) is None
+
+
+def test_seed_creates_opening_difference_ledger_once(db, set_tenant):
+    """Plan 0010 BE1 (K12): a system "Opening Balance Difference" ledger under
+    Capital Account, exactly once per company even after a re-seed."""
+    org_id, a, b = _two_companies(db)
+    groups, ledgers, _vt, _ = _repos(db)
+    for cid in (a, b):
+        set_tenant(org_id, cid)
+        _seed(db, org_id, cid)
+        _seed(db, org_id, cid)
+        diff = ledgers.find_by_code(cid, coa.CODE_OPENING_DIFF)
+        assert diff is not None and diff.is_system
+        assert diff.name == "Opening Balance Difference"
+        cap = groups.find_by_name(cid, coa.GRP_CAPITAL)
+        assert diff.account_group_id == cap.id and cap.nature == "equity"
+        assert [x.code for x in ledgers.list_for_company(cid)].count(
+            coa.CODE_OPENING_DIFF) == 1
