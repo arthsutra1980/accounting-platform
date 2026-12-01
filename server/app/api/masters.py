@@ -10,18 +10,22 @@ return nothing, and the service checks the company).
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Optional
+from contextlib import contextmanager
+from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import (APIRouter, Body, Depends, HTTPException, Query, Response,
+                     status)
 
-from app.deps import (get_account_group_repo, get_financial_year_repo,
-                      get_ledger_entry_repo, get_ledger_repo, get_party_repo)
+from app.deps import (get_account_group_repo, get_audit_log_repo,
+                      get_financial_year_repo, get_ledger_entry_repo,
+                      get_ledger_repo, get_party_repo)
 from app.ports.session_store import SessionData
 from app.services import authz
 from app.services import ledger_balances as lb
 from app.services import masters as masters_service
 
 from .security import require_permission, tenant_context
+from .serializers import ledger_dict
 
 router = APIRouter(prefix="/api/v1", tags=["masters"])
 
@@ -87,3 +91,69 @@ def get_parties(session: Ctx,
     return {"parties": masters_service.party_lists(
         company_id=company_id, fy=fy, ledgers=ledger_repo, parties=party_repo,
         entries=entry_repo)}
+
+
+# --- writes (masters:write) ---------------------------------------------------------
+@contextmanager
+def _write_errors():
+    try:
+        yield
+    except masters_service.MastersInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except masters_service.MastersConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except masters_service.MastersNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post("/masters/ledgers", status_code=201)
+def create_masters_ledger(
+        session: Ctx, body: Any = Body(None),
+        _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+        ledger_repo=Depends(get_ledger_repo),
+        group_repo=Depends(get_account_group_repo),
+        party_repo=Depends(get_party_repo),
+        audit_repo=Depends(get_audit_log_repo)):
+    """M3: create a ledger under any group. Audited as ``ledger.create``."""
+    company_id = _company(session)
+    with _write_errors():
+        led, facts = masters_service.create_ledger(
+            body, org_id=session.active_org_id, company_id=company_id,
+            actor_user_id=session.user_id, ledgers=ledger_repo,
+            groups=group_repo, parties=party_repo, audit_repo=audit_repo)
+    return {"ledger": ledger_dict(led, facts)}
+
+
+@router.patch("/masters/ledgers/{ledger_id}")
+def update_masters_ledger(
+        ledger_id: str, session: Ctx, body: Any = Body(None),
+        _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+        ledger_repo=Depends(get_ledger_repo),
+        group_repo=Depends(get_account_group_repo),
+        party_repo=Depends(get_party_repo),
+        audit_repo=Depends(get_audit_log_repo)):
+    """M4: rename and/or move a ledger. Audited as ``ledger.update``."""
+    company_id = _company(session)
+    lid = _uuid_or_404(ledger_id, "Ledger")
+    with _write_errors():
+        led, facts = masters_service.update_ledger(
+            lid, body, company_id=company_id, actor_user_id=session.user_id,
+            ledgers=ledger_repo, groups=group_repo, parties=party_repo,
+            audit_repo=audit_repo)
+    return {"ledger": ledger_dict(led, facts)}
+
+
+@router.delete("/masters/ledgers/{ledger_id}", status_code=204)
+def delete_masters_ledger(
+        ledger_id: str, session: Ctx,
+        _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+        ledger_repo=Depends(get_ledger_repo),
+        audit_repo=Depends(get_audit_log_repo)):
+    """M8: delete an unused ledger. Audited as ``ledger.delete``."""
+    company_id = _company(session)
+    lid = _uuid_or_404(ledger_id, "Ledger")
+    with _write_errors():
+        masters_service.delete_ledger(
+            lid, company_id=company_id, actor_user_id=session.user_id,
+            ledgers=ledger_repo, audit_repo=audit_repo)
+    return Response(status_code=204)

@@ -30,6 +30,10 @@ class DuplicateLedgerName(ValueError):
     return 409; it lives on the port so adapters and services share it."""
 
 
+class LedgerInUse(ValueError):
+    """A delete hit a row that references the ledger (FK RESTRICT) (→ 409)."""
+
+
 class LedgerRepo(Protocol):
     def get(self, ledger_id: uuid.UUID) -> Optional[Ledger]: ...
 
@@ -65,4 +69,14 @@ class LedgerRepo(Protocol):
               ) -> Dict[uuid.UUID, LedgerUsage]:
         """``{ledger_id: LedgerUsage}`` for the company's ledgers (or just
         ``ledger_ids``) in ONE query."""
+        ...
+
+    def update(self, ledger_id: uuid.UUID, *, name: Optional[str] = None,
+               account_group_id: Optional[uuid.UUID] = None) -> Ledger:
+        """Rename and/or move a ledger; raises ``DuplicateLedgerName``."""
+        ...
+
+    def delete(self, ledger_id: uuid.UUID) -> bool:
+        """Delete a ledger; raises ``LedgerInUse`` if anything references
+        it. False if it did not exist."""
         ...

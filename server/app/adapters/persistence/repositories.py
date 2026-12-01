@@ -28,7 +28,7 @@ from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.ledger_entry_repo import LedgerBalance, LedgerEntryInput
-from app.ports.ledger_repo import DuplicateLedgerName, LedgerUsage
+from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 
@@ -927,6 +927,40 @@ class SqlPartyRepo:
         return _party(p)
 
 
+    _PARTY_COLUMNS = ("name", "gstin", "state_code", "pan", "address",
+                      "pincode", "registration_type")
+
+    def update(self, party_id: uuid.UUID, changes: dict) -> dto.Party:
+        p = self._s.get(m.Party, party_id)
+        if p is None:
+            raise LookupError(f"party {party_id} not found")
+        for key, value in changes.items():
+            if key not in self._PARTY_COLUMNS:
+                raise ValueError(f"party column {key!r} is not editable")
+            setattr(p, key, value)
+        try:
+            with self._s.begin_nested():
+                self._s.flush()
+        except IntegrityError as exc:
+            self._s.refresh(p)
+            raise _party_clash(exc, name=changes.get("name", p.name),
+                               gstin=changes.get("gstin")) from exc
+        self._s.refresh(p)
+        return _party(p)
+
+    def lock(self, party_id: uuid.UUID) -> None:
+        self._s.execute(select(m.Party.id).where(m.Party.id == party_id)
+                        .with_for_update())
+
+    def delete(self, party_id: uuid.UUID) -> bool:
+        p = self._s.get(m.Party, party_id)
+        if p is None:
+            return False
+        self._s.delete(p)
+        self._s.flush()
+        return True
+
+
 class SqlLedgerRepo:
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -952,6 +986,37 @@ class SqlLedgerRepo:
     def find_by_party(self, party_id: uuid.UUID) -> Optional[dto.Ledger]:
         x = self._s.scalar(select(m.Ledger).where(m.Ledger.party_id == party_id))
         return _ledger(x) if x else None
+
+    def update(self, ledger_id: uuid.UUID, *, name: Optional[str] = None,
+               account_group_id: Optional[uuid.UUID] = None) -> dto.Ledger:
+        x = self._s.get(m.Ledger, ledger_id)
+        if x is None:
+            raise LookupError(f"ledger {ledger_id} not found")
+        if name is not None:
+            x.name = name
+        if account_group_id is not None:
+            x.account_group_id = account_group_id
+        try:
+            with self._s.begin_nested():
+                self._s.flush()
+        except IntegrityError as exc:
+            self._s.refresh(x)
+            raise DuplicateLedgerName(
+                f"A ledger named {name!r} already exists in this company.") from exc
+        self._s.refresh(x)
+        return _ledger(x)
+
+    def delete(self, ledger_id: uuid.UUID) -> bool:
+        x = self._s.get(m.Ledger, ledger_id)
+        if x is None:
+            return False
+        try:
+            with self._s.begin_nested():
+                self._s.delete(x)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise LedgerInUse(f"ledger {ledger_id} is referenced") from exc
+        return True
 
     def usage(self, company_id: uuid.UUID, *,
               ledger_ids: Optional[Collection[uuid.UUID]] = None

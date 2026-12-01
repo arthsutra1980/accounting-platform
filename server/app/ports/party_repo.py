@@ -54,3 +54,17 @@ class PartyRepo(Protocol):
         """Add a party; raises ``DuplicatePartyName`` on a name clash and
         ``DuplicatePartyGstin`` on a GSTIN clash."""
         ...
+
+    def update(self, party_id: uuid.UUID, changes: dict) -> Party:
+        """Apply column changes (name, gstin, state_code, pan, address,
+        pincode, registration_type); raises ``DuplicatePartyName`` /
+        ``DuplicatePartyGstin``."""
+        ...
+
+    def lock(self, party_id: uuid.UUID) -> None:
+        """Row-lock the party for the rest of the transaction."""
+        ...
+
+    def delete(self, party_id: uuid.UUID) -> bool:
+        """Delete a party (its ledger must be deleted first)."""
+        ...

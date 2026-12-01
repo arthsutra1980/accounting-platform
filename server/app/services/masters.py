@@ -19,7 +19,8 @@ from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.ledger_entry_repo import LedgerEntryRepo
-from app.ports.ledger_repo import LedgerRepo, LedgerUsage
+from app.ports.ledger_repo import (DuplicateLedgerName, LedgerInUse,
+                                   LedgerRepo, LedgerUsage)
 from app.ports.party_repo import PartyRepo
 from app.services import ledger_balances as lb
 
@@ -167,3 +168,222 @@ def party_lists(*, company_id: uuid.UUID, fy: dto.FinancialYear,
         rows.sort(key=lambda r: _sort_key(r["name"]))
     return {"fy_id": str(fy.id), "customers": lists[SIDE_CUSTOMER],
             "suppliers": lists[SIDE_SUPPLIER]}
+
+
+# =====================================================================================
+# Writes
+# =====================================================================================
+ENTITY_LEDGER = "ledger"
+ENTITY_PARTY = "party"
+ACTION_LEDGER_CREATE = "ledger.create"
+ACTION_LEDGER_UPDATE = "ledger.update"
+ACTION_LEDGER_DELETE = "ledger.delete"
+
+MSG_SYSTEM = "System ledgers can't be changed"
+MSG_PARTY_LEDGER_EDIT = "Edit this party from Parties"
+MSG_PARTY_LEDGER_DELETE = "Delete this party from Parties"
+MSG_NOMINAL = ("This ledger is used by the inbox to book invoices and can't be "
+               "renamed or moved")
+MSG_MOVE_USED = "This ledger has postings, so it can't move to another group"
+MSG_LEDGER_IN_USE = "This ledger is in use, so it can't be deleted"
+
+
+class MastersInputError(ValueError):
+    """Malformed masters input (→ 422)."""
+
+
+class MastersConflict(ValueError):
+    """A refused masters change (→ 409)."""
+
+
+class MastersNotFound(LookupError):
+    """An id that is not one of this company's (→ 404)."""
+
+
+def _ledger_taken(name: str) -> MastersConflict:
+    return MastersConflict(f"a ledger named '{name}' already exists")
+
+
+def _reserved(name: str) -> MastersConflict:
+    return MastersConflict(
+        f"'{name}' is reserved for invoices booked from the inbox")
+
+
+def parse_body(body, allowed: tuple, *, required: tuple = ()) -> Dict[str, str]:
+    """A JSON object of string fields: unknown keys and non-string values →
+    422 (``null`` reads as an empty string)."""
+    if not isinstance(body, dict):
+        raise MastersInputError("body must be a JSON object")
+    unknown = sorted(set(body) - set(allowed))
+    if unknown:
+        raise MastersInputError(
+            f"unknown field(s): {', '.join(unknown)}; allowed fields are "
+            f"{', '.join(allowed)}")
+    out: Dict[str, str] = {}
+    for key, value in body.items():
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise MastersInputError(f"{key} must be a string")
+        out[key] = value
+    for key in required:
+        if not out.get(key, "").strip():
+            raise MastersInputError(f"{key} is required")
+    return out
+
+
+def _clean_name(raw: str) -> str:
+    try:
+        return pf.clean_name(raw)
+    except pf.FieldError as exc:
+        raise MastersInputError(str(exc)) from exc
+
+
+def _company_group(groups: AccountGroupRepo, company_id: uuid.UUID,
+                   raw: str) -> dto.AccountGroup:
+    try:
+        gid = uuid.UUID(raw.strip())
+    except ValueError as exc:
+        raise MastersInputError("account_group_id must be a UUID") from exc
+    g = groups.get(gid)
+    if g is None or g.company_id != company_id:          # RLS-hidden → None
+        raise MastersNotFound("Account group not found")
+    return g
+
+
+def company_ledger(ledgers: LedgerRepo, company_id: uuid.UUID,
+                   ledger_id: uuid.UUID) -> dto.Ledger:
+    led = ledgers.get(ledger_id)
+    if led is None or led.company_id != company_id:
+        raise MastersNotFound("Ledger not found")
+    return led
+
+
+def _name_free(ledgers: LedgerRepo, parties: PartyRepo,
+               company_id: uuid.UUID, name: str, *,
+               ledger_id: Optional[uuid.UUID] = None,
+               party_id: Optional[uuid.UUID] = None) -> None:
+    """409 when another ledger or party already holds ``name`` (any case)."""
+    led = ledgers.find_by_name(company_id, name)
+    if led is not None and led.id != ledger_id:
+        raise _ledger_taken(name)
+    par = parties.find_by_name(company_id, name)
+    if par is not None and par.id != party_id:
+        raise MastersConflict(f"a party named '{name}' already exists")
+
+
+def ledger_out(led: dto.Ledger, groups: AccountGroupRepo,
+               parties: PartyRepo, company_id: uuid.UUID
+               ) -> tuple[dto.Ledger, dict]:
+    """The ledger and its C1 facts (``group_name`` / ``nature`` / ``kind``);
+    the route serialises them with ``ledger_dict``."""
+    group_map = ledger_kind.by_id(groups.list_for_company(company_id))
+    party = parties.get(led.party_id) if led.party_id else None
+    return led, ledger_kind.ledger_facts(
+        led, group_map, {party.id: party} if party else {})
+
+
+# --- M3 --------------------------------------------------------------------------------
+def create_ledger(body, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                  actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
+                  groups: AccountGroupRepo, parties: PartyRepo,
+                  audit_repo) -> tuple[dto.Ledger, dict]:
+    """M3: a plain ledger under any group of the company. Returns
+    ``(ledger, facts)``."""
+    fields = parse_body(body, ("name", "account_group_id"),
+                        required=("account_group_id",))
+    name = _clean_name(fields.get("name", ""))
+    group = _company_group(groups, company_id, fields["account_group_id"])
+    if coa.is_inbox_nominal(name):
+        raise _reserved(name)
+    _name_free(ledgers, parties, company_id, name)
+    try:
+        led = ledgers.create(org_id=org_id, company_id=company_id,
+                             account_group_id=group.id, name=name,
+                             is_system=False)
+    except DuplicateLedgerName as exc:
+        raise _ledger_taken(name) from exc
+    out = ledger_out(led, groups, parties, company_id)
+    audit_repo.record(
+        org_id=org_id, company_id=company_id, actor_user_id=actor_user_id,
+        entity_type=ENTITY_LEDGER, entity_id=led.id,
+        action=ACTION_LEDGER_CREATE,
+        after={"id": str(led.id), "name": led.name, "kind": out[1]["kind"],
+               "account_group_id": str(led.account_group_id),
+               "party_id": None, "source": "masters"})
+    return out
+
+
+# --- M4 --------------------------------------------------------------------------------
+def update_ledger(ledger_id: uuid.UUID, body, *, company_id: uuid.UUID,
+                  actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
+                  groups: AccountGroupRepo, parties: PartyRepo,
+                  audit_repo) -> tuple[dto.Ledger, dict]:
+    """M4: rename and/or move (only while unused). Returns
+    ``(ledger, facts)``."""
+    led = company_ledger(ledgers, company_id, ledger_id)
+    fields = parse_body(body, ("name", "account_group_id"))
+    if led.is_system:
+        raise MastersConflict(MSG_SYSTEM)
+    if led.party_id is not None:
+        raise MastersConflict(MSG_PARTY_LEDGER_EDIT)
+    if coa.is_inbox_nominal(led.name):
+        raise MastersConflict(MSG_NOMINAL)
+
+    changes: dict = {}
+    if "name" in fields and fields["name"].strip() != led.name:
+        name = _clean_name(fields["name"])
+        if coa.is_inbox_nominal(name):
+            raise _reserved(name)
+        _name_free(ledgers, parties, company_id, name, ledger_id=led.id)
+        changes["name"] = name
+    if "account_group_id" in fields:
+        group = _company_group(groups, company_id, fields["account_group_id"])
+        if group.id != led.account_group_id:
+            changes["account_group_id"] = group.id
+    if not changes:
+        return ledger_out(led, groups, parties, company_id)
+
+    ledgers.lock(led.id)
+    if ("account_group_id" in changes
+            and lb.usage(ledgers, company_id, ledger_ids=[led.id])
+            .get(led.id, _UNUSED).has_entries):
+        raise MastersConflict(MSG_MOVE_USED)
+    try:
+        updated = ledgers.update(led.id, **changes)
+    except DuplicateLedgerName as exc:
+        raise _ledger_taken(changes["name"]) from exc
+    before = {k: str(getattr(led, k)) for k in changes}
+    after = {k: str(getattr(updated, k)) for k in changes}
+    audit_repo.record(
+        org_id=led.org_id, company_id=company_id, actor_user_id=actor_user_id,
+        entity_type=ENTITY_LEDGER, entity_id=led.id,
+        action=ACTION_LEDGER_UPDATE, before=before, after=after)
+    return ledger_out(updated, groups, parties, company_id)
+
+
+# --- M8 --------------------------------------------------------------------------------
+def delete_ledger(ledger_id: uuid.UUID, *, company_id: uuid.UUID,
+                  actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
+                  audit_repo) -> None:
+    """M8: delete a ledger nothing has ever referenced."""
+    led = company_ledger(ledgers, company_id, ledger_id)
+    if led.is_system:
+        raise MastersConflict(MSG_SYSTEM)
+    if led.party_id is not None:
+        raise MastersConflict(MSG_PARTY_LEDGER_DELETE)
+    ledgers.lock(led.id)
+    use = lb.usage(ledgers, company_id, ledger_ids=[led.id]).get(led.id, _UNUSED)
+    if use.has_entries or use.has_lines:
+        raise MastersConflict(MSG_LEDGER_IN_USE)
+    try:
+        ledgers.delete(led.id)
+    except LedgerInUse as exc:            # a reference landed meanwhile
+        raise MastersConflict(MSG_LEDGER_IN_USE) from exc
+    audit_repo.record(
+        org_id=led.org_id, company_id=company_id, actor_user_id=actor_user_id,
+        entity_type=ENTITY_LEDGER, entity_id=led.id,
+        action=ACTION_LEDGER_DELETE,
+        before={"id": str(led.id), "name": led.name, "code": led.code,
+                "account_group_id": str(led.account_group_id),
+                "party_id": None})
