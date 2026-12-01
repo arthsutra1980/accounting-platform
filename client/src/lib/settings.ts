@@ -5,8 +5,12 @@
 import type {
   CompanyPatch,
   CompanyProfile,
+  Ledger,
+  OpeningBalances,
+  OpeningBalancesInput,
   RegistrationType,
 } from "@/lib/api/types";
+import { toMoneyString } from "@/lib/entry";
 
 export const REGISTRATION_TYPES: RegistrationType[] = [
   "Regular",
@@ -57,4 +61,87 @@ export function companyPatch(
     if (clean[key] !== original[key]) patch[key] = clean[key];
   if (clean.gstin) delete patch.state_code;
   return patch;
+}
+
+// ——— opening balances (K7/K8) ————————————————————————————————————————
+
+const BALANCE_SHEET = ["asset", "liability", "equity"];
+export const OPENING_DIFF_CODE = "OPENING_DIFF";
+
+export const OPENING_GROUPS = [
+  { id: "cash", label: "Cash" },
+  { id: "bank", label: "Bank accounts" },
+  { id: "customer", label: "Customers" },
+  { id: "supplier", label: "Suppliers" },
+  { id: "other", label: "Capital & other balances" },
+] as const;
+type OpeningGroupId = (typeof OPENING_GROUPS)[number]["id"];
+
+const groupOf = (l: Ledger): OpeningGroupId =>
+  l.kind === "cash" ||
+  l.kind === "bank" ||
+  l.kind === "customer" ||
+  l.kind === "supplier"
+    ? l.kind
+    : "other";
+
+/**
+ * The ledgers an opening can carry (K8: balance-sheet only, never the
+ * difference ledger), grouped for the table, by name within a group.
+ */
+export function openingLedgerGroups(ledgers: Ledger[], diffLedgerId: string) {
+  const eligible = ledgers
+    .filter(
+      (l) =>
+        BALANCE_SHEET.includes(l.nature) &&
+        l.id !== diffLedgerId &&
+        l.code !== OPENING_DIFF_CODE
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return OPENING_GROUPS.map((g) => ({
+    ...g,
+    ledgers: eligible.filter((l) => groupOf(l) === g.id),
+  })).filter((g) => g.ledgers.length > 0);
+}
+
+/** What the Dr/Cr inputs hold, by ledger id — raw text, as typed. */
+export type OpeningAmounts = Record<string, { debit: string; credit: string }>;
+
+const asInput = (amount: string) => (/^0*(\.0*)?$/.test(amount) ? "" : amount);
+
+export function openingAmounts(opening: OpeningBalances): OpeningAmounts {
+  return Object.fromEntries(
+    opening.lines.map((l) => [
+      l.ledger_id,
+      { debit: asInput(l.debit), credit: asInput(l.credit) },
+    ])
+  );
+}
+
+/**
+ * The K8 body (the FULL set) from the inputs, or the first problem to fix.
+ * Text formatting only — totals and the difference come back from the server.
+ */
+export function toOpeningInput(
+  amounts: OpeningAmounts,
+  names: Map<string, string>
+): { input: OpeningBalancesInput } | { error: string } {
+  const lines: OpeningBalancesInput["lines"] = [];
+  for (const [ledgerId, { debit, credit }] of Object.entries(amounts)) {
+    const name = names.get(ledgerId) ?? "a ledger";
+    const dr = debit.trim();
+    const cr = credit.trim();
+    if (!dr && !cr) continue;
+    if (dr && cr)
+      return { error: `${name}: enter a debit or a credit, not both.` };
+    const value = toMoneyString(dr || cr);
+    if (!value)
+      return { error: `${name}: "${dr || cr}" is not an amount above zero.` };
+    lines.push({
+      ledger_id: ledgerId,
+      debit: dr ? value : "0.00",
+      credit: cr ? value : "0.00",
+    });
+  }
+  return { input: { lines } };
 }

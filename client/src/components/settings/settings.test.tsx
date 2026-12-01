@@ -7,7 +7,10 @@ import {
   FY_OPEN,
   K1_COMPANY,
   K6_PERIODS,
+  K7_OPENING,
   NO_BOOKS,
+  OPENING_LEDGERS,
+  OPENING_LOCKED,
 } from "@/test/fixtures/company";
 import { STATE_OPTIONS } from "@/lib/states";
 import {
@@ -130,7 +133,9 @@ describe("Company tab (FE3)", () => {
     expect(field<HTMLSelectElement>("state_code").value).toBe("27");
     expect(field<HTMLSelectElement>("state_code").disabled).toBe(true);
     await submit(host.querySelector("form"));
-    expect(api.updateCompany).toHaveBeenCalledWith({ gstin: "27AAAAA0000A1Z5" });
+    expect(api.updateCompany).toHaveBeenCalledWith({
+      gstin: "27AAAAA0000A1Z5",
+    });
   });
 
   it("shows a 409 detail inline and stays on the form", async () => {
@@ -213,8 +218,8 @@ describe("Financial years tab (FE4)", () => {
     expect(rows).toEqual(["fy-1", "fy-2"]);
     expect($("[data-fy=fy-1]")!.textContent).toContain("earliest");
     await click(button("Create next year"));
-    expect((field<HTMLInputElement>("fyStart")).value).toBe("2028-04-01");
-    expect((field<HTMLInputElement>("fyLabel")).value).toBe("FY 2028-29");
+    expect(field<HTMLInputElement>("fyStart").value).toBe("2028-04-01");
+    expect(field<HTMLInputElement>("fyLabel").value).toBe("FY 2028-29");
     await submit(dialog()!.querySelector("form"));
     expect(dialog()!.textContent).toContain(
       "start must be the day after FY 2027-28 ends"
@@ -284,5 +289,115 @@ describe("Financial years tab (FE4)", () => {
       confirm_label: "FY 2026-27",
       reason: "Audit signed off",
     });
+  });
+});
+
+describe("Opening balances tab (FE5)", () => {
+  const openingTab = () =>
+    mount(<SettingsView tab="opening-balances" onTab={vi.fn()} />);
+  const groups = () =>
+    [...host.querySelectorAll("tbody[data-group]")].map((g) => [
+      g.getAttribute("data-group"),
+      [...g.querySelectorAll("td:first-child")].map(
+        (td) => td.firstChild?.textContent
+      ),
+    ]);
+
+  beforeEach(() => {
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_OPEN, FY_NEXT]);
+    vi.mocked(api.listLedgers).mockReset().mockResolvedValue(OPENING_LEDGERS);
+    vi.mocked(api.getOpeningBalances)
+      .mockReset()
+      .mockResolvedValue({ ...K7_OPENING.opening, voucher_id: null, lines: [] });
+    vi.mocked(api.setOpeningBalances).mockReset();
+  });
+
+  it("offers balance-sheet ledgers grouped by kind, never the difference ledger", async () => {
+    await openingTab();
+    expect(api.getOpeningBalances).toHaveBeenCalledWith("fy-1"); // earliest
+    expect(groups()).toEqual([
+      ["cash", ["Cash"]],
+      ["bank", ["HDFC Current A/c"]],
+      ["customer", ["Acme Traders"]],
+      ["supplier", ["Sunrise Supplies"]],
+      ["other", ["Capital", "Output IGST"]],
+    ]);
+  });
+
+  it("saves the full set, and renders the difference from the response", async () => {
+    vi.mocked(api.getOpeningBalances).mockResolvedValue(K7_OPENING.opening);
+    const saved = {
+      ...K7_OPENING.opening,
+      voucher_id: "v-open-2",
+      total_debit: "80000.00",
+      total_credit: "75000.00",
+    };
+    vi.mocked(api.setOpeningBalances).mockImplementation(async () => {
+      // the refetch after saving reads the same new opening
+      vi.mocked(api.getOpeningBalances).mockResolvedValue(saved);
+      return saved;
+    });
+    await openingTab();
+    // prefilled from the live opening
+    expect(field<HTMLInputElement>("debit-l-cash").value).toBe("50000.00");
+    await type("debit-l-hdfc", "20,000");
+    await type("debit-l-acme", "10000");
+    await type("credit-l-capital", "75000");
+    await submit(host.querySelector("form"));
+    expect(api.setOpeningBalances).toHaveBeenCalledWith("fy-1", {
+      lines: [
+        { ledger_id: "l-cash", debit: "50000.00", credit: "0.00" },
+        { ledger_id: "l-hdfc", debit: "20000.00", credit: "0.00" },
+        { ledger_id: "l-acme", debit: "10000.00", credit: "0.00" },
+        { ledger_id: "l-capital", debit: "0.00", credit: "75000.00" },
+      ],
+    });
+    // totals + difference are the server's figures, as sent back
+    expect($("[data-total=debit]")!.textContent).toBe("₹80,000.00");
+    expect($("[data-total=credit]")!.textContent).toBe("₹75,000.00");
+    const diff = $("[data-difference]")!.textContent;
+    expect(diff).toContain("Opening Balance Difference");
+    expect(diff).toContain("₹5,000.00");
+  });
+
+  it("a line with both sides is refused before sending", async () => {
+    await openingTab();
+    await type("debit-l-cash", "100");
+    await type("credit-l-cash", "50");
+    await submit(host.querySelector("form"));
+    expect(api.setOpeningBalances).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Cash: enter a debit or a credit, not both."
+    );
+  });
+
+  it("shows the server's 422 inline", async () => {
+    vi.mocked(api.setOpeningBalances).mockRejectedValue(
+      new api.ApiError("x", 422, "Cash cannot open in credit")
+    );
+    await openingTab();
+    await type("credit-l-cash", "100");
+    await submit(host.querySelector("form"));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Cash cannot open in credit"
+    );
+  });
+
+  it("not editable: shows the reason and no inputs", async () => {
+    vi.mocked(api.getOpeningBalances).mockResolvedValue(OPENING_LOCKED);
+    await openingTab();
+    expect(host.textContent).toContain(
+      "Opening balances for this year come from closing the previous year"
+    );
+    expect(host.querySelector("input")).toBeNull();
+    expect(button("Save opening balances")).toBeUndefined();
+  });
+
+  it("an accountant (no periods:manage) only reads", async () => {
+    auth.role = "accountant";
+    vi.mocked(api.getOpeningBalances).mockResolvedValue(K7_OPENING.opening);
+    await openingTab();
+    expect(host.querySelector("input")).toBeNull();
+    expect(host.textContent).toContain("Cash");
   });
 });

@@ -9,10 +9,11 @@ import type {
   EntryPreview,
   FinancialPeriod,
   FinancialYear,
+  Ledger,
   OpeningBalances,
 } from "@/lib/api/types";
 
-import { PAYMENT_PREVIEW } from "./entry";
+import { ENTRY_LEDGERS, PAYMENT_PREVIEW } from "./entry";
 
 /** K1 example, verbatim. */
 export const K1_COMPANY: CompanyView = {
@@ -66,8 +67,18 @@ export const FY_CLOSED: FinancialYear = {
 };
 
 const MONTHS = [
-  "Apr 2026", "May 2026", "Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026",
-  "Oct 2026", "Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027", "Mar 2027",
+  "Apr 2026",
+  "May 2026",
+  "Jun 2026",
+  "Jul 2026",
+  "Aug 2026",
+  "Sep 2026",
+  "Oct 2026",
+  "Nov 2026",
+  "Dec 2026",
+  "Jan 2027",
+  "Feb 2027",
+  "Mar 2027",
 ];
 
 /** K6 example, for all 12 months (month 9 = Dec locked). */
@@ -159,3 +170,30 @@ export const paymentWith = (check: BalanceCheck): EntryPreview => ({
   ...PAYMENT_PREVIEW,
   balance_checks: [check],
 });
+
+/** The 0009 ledgers + Capital and the K12 difference ledger. */
+export const OPENING_LEDGERS: Ledger[] = [
+  ...ENTRY_LEDGERS,
+  {
+    id: "l-capital",
+    account_group_id: "g-cap",
+    party_id: null,
+    name: "Capital",
+    code: "CAPITAL",
+    is_system: true,
+    group_name: "Capital Account",
+    nature: "equity",
+    kind: "other",
+  },
+  {
+    id: "l-diff",
+    account_group_id: "g-cap",
+    party_id: null,
+    name: "Opening Balance Difference",
+    code: "OPENING_DIFF",
+    is_system: true,
+    group_name: "Capital Account",
+    nature: "equity",
+    kind: "other",
+  },
+];

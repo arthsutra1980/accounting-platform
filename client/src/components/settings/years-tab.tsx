@@ -91,9 +91,7 @@ export function YearsTab() {
           accounts.
         </p>
         {canManage ? (
-          <Button
-            onClick={() => setCreating(indianFinancialYear(todayIso()))}
-          >
+          <Button onClick={() => setCreating(indianFinancialYear(todayIso()))}>
             <CalendarPlus className="size-4" /> Set up books
           </Button>
         ) : (
@@ -246,7 +244,11 @@ function YearRow({
           )}
         </button>
         {canClose && (
-          <Button size="sm" variant="outline" onClick={() => setDialog("close")}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setDialog("close")}
+          >
             Close year
           </Button>
         )}
@@ -269,14 +271,18 @@ function YearRow({
   );
 }
 
-function PeriodGrid({ fy, canManage }: { fy: FinancialYear; canManage: boolean }) {
+function PeriodGrid({
+  fy,
+  canManage,
+}: {
+  fy: FinancialYear;
+  canManage: boolean;
+}) {
   const periods = usePeriods(fy.id);
   const [acting, setActing] = useState<FinancialPeriod | null>(null);
 
   if (periods.isError)
-    return (
-      <ErrorPanel what="the months" onRetry={() => periods.refetch()} />
-    );
+    return <ErrorPanel what="the months" onRetry={() => periods.refetch()} />;
   if (!periods.data) return <TableSkeleton rows={2} />;
   return (
     <>

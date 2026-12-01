@@ -47,7 +47,10 @@ describe("company setup API (plan 0010 contract v1)", () => {
   it("getCompany returns the K1 example unchanged", async () => {
     const fetch = mockFetch(200, K1_COMPANY);
     await expect(getCompany()).resolves.toEqual(K1_COMPANY);
-    expect(sent(fetch)).toMatchObject({ url: "/api/v1/company", method: "GET" });
+    expect(sent(fetch)).toMatchObject({
+      url: "/api/v1/company",
+      method: "GET",
+    });
   });
 
   it("updateCompany PATCHes only the given keys and unwraps K2", async () => {
@@ -63,7 +66,9 @@ describe("company setup API (plan 0010 contract v1)", () => {
   });
 
   it("updateCompany surfaces a 409 detail", async () => {
-    mockFetch(409, { detail: "Another company in this organization has this GSTIN" });
+    mockFetch(409, {
+      detail: "Another company in this organization has this GSTIN",
+    });
     await expect(updateCompany({ gstin: "x" })).rejects.toMatchObject({
       status: 409,
       detail: "Another company in this organization has this GSTIN",
@@ -72,8 +77,12 @@ describe("company setup API (plan 0010 contract v1)", () => {
 
   it("getOpeningBalances returns the K7 example unchanged", async () => {
     const fetch = mockFetch(200, K7_OPENING);
-    await expect(getOpeningBalances("fy-1")).resolves.toEqual(K7_OPENING.opening);
-    expect(sent(fetch).url).toBe("/api/v1/financial-years/fy-1/opening-balances");
+    await expect(getOpeningBalances("fy-1")).resolves.toEqual(
+      K7_OPENING.opening
+    );
+    expect(sent(fetch).url).toBe(
+      "/api/v1/financial-years/fy-1/opening-balances"
+    );
   });
 
   it("setOpeningBalances PUTs the full set (K8)", async () => {
@@ -130,7 +139,10 @@ describe("company setup API (plan 0010 contract v1)", () => {
     });
 
     fetch = mockFetch(200, { financial_year: {} });
-    await lockFinancialYear("fy-1", { confirm_label: "FY 2026-27", reason: "Audit done" });
+    await lockFinancialYear("fy-1", {
+      confirm_label: "FY 2026-27",
+      reason: "Audit done",
+    });
     expect(sent(fetch)).toMatchObject({
       url: "/api/v1/financial-years/fy-1/lock",
       body: { confirm_label: "FY 2026-27", reason: "Audit done" },

@@ -55,13 +55,17 @@ export async function click(el: HTMLElement | undefined | null) {
   await flush();
 }
 
-function setValue(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) {
+function setValue(
+  el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  value: string
+) {
   const proto = Object.getPrototypeOf(el);
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
 }
 
 export async function type(nameOrEl: string | HTMLInputElement, value: string) {
-  const el = typeof nameOrEl === "string" ? field<HTMLInputElement>(nameOrEl) : nameOrEl;
+  const el =
+    typeof nameOrEl === "string" ? field<HTMLInputElement>(nameOrEl) : nameOrEl;
   act(() => {
     setValue(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -81,7 +85,9 @@ export async function choose(name: string, value: string) {
 export async function submit(form: HTMLFormElement | null) {
   if (!form) throw new Error("no form");
   act(() => {
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    form.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true })
+    );
   });
   await flush();
 }

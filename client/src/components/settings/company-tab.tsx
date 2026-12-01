@@ -171,8 +171,8 @@ function CompanyEditor({
         {company.has_posted_vouchers && (
           <div className="sm:col-span-2">
             <Notice>
-              Vouchers are posted, so the state can no longer change (it
-              decides place of supply on them).
+              Vouchers are posted, so the state can no longer change (it decides
+              place of supply on them).
             </Notice>
           </div>
         )}
