@@ -10,6 +10,7 @@ import {
   ExtractedFields,
   LinkedVouchers,
   MastersNote,
+  PartyMatchNote,
 } from "@/components/inbox/reading-panel";
 import { OcrEditor } from "@/components/inbox/ocr-editor";
 import { DocumentPill } from "@/components/inbox/status-pill";
@@ -316,6 +317,7 @@ export function DetailView({
       {detail && (
         <>
           {!stopped && <MastersNote invoices={detail.invoices} />}
+          <PartyMatchNote invoices={detail.invoices} />
           <LifecycleStepper stages={deriveLifecycle(detail)} />
         </>
       )}

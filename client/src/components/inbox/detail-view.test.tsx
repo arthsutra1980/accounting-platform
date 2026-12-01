@@ -169,4 +169,51 @@ describe("DetailView", () => {
     const el = dom(documentDetail({ status: "rejected_duplicate" }));
     expect(el.textContent).not.toContain("stock is deferred");
   });
+
+  describe("party-match note (plan 0011 M11)", () => {
+    const matched = (over: {
+      name_differs?: boolean;
+      gstin_differs?: boolean;
+    }) =>
+      documentDetail({
+        status: "bridged",
+        invoices: [
+          documentInvoice({
+            party_name: "Acme Supplies",
+            matched_party: {
+              party_id: "p1",
+              name: "Acme Supplies Pvt Ltd",
+              gstin: "29AAAAA0000A1ZY",
+              name_differs: false,
+              gstin_differs: false,
+              ...over,
+            },
+          }),
+        ],
+      });
+    const note = (el: HTMLElement) =>
+      el.querySelector('[data-note="party-match"]');
+
+    it("says the GSTIN matched a party with another name", () => {
+      const el = dom(matched({ name_differs: true }));
+      expect(note(el)!.textContent).toContain(
+        "Matched by GSTIN to Acme Supplies Pvt Ltd (invoice says Acme Supplies)"
+      );
+      expect(note(el)!.textContent).not.toContain("GSTIN on this invoice");
+    });
+
+    it("says the printed GSTIN differs from the party's", () => {
+      const el = dom(matched({ gstin_differs: true }));
+      expect(note(el)!.textContent).toContain(
+        "GSTIN on this invoice differs from Acme Supplies Pvt Ltd's"
+      );
+    });
+
+    it("stays hidden when nothing differs or nothing was matched", () => {
+      expect(note(dom(matched({})))).toBeNull();
+      expect(
+        note(dom(documentDetail({ invoices: [documentInvoice()] })))
+      ).toBeNull();
+    });
+  });
 });

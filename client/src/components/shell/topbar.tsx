@@ -28,6 +28,12 @@ function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
   if (pathname.startsWith("/invoices/"))
     return { group: "Workspace", crumbs: [inbox, { label: "Document" }] };
   const vouchers: Crumb = { label: "Vouchers", href: "/books/vouchers" };
+  if (pathname === "/books/ledger")
+    return { group: "Books", crumbs: [{ label: "Ledger" }] };
+  if (pathname === "/masters/chart-of-accounts")
+    return { group: "Masters", crumbs: [{ label: "Chart of accounts" }] };
+  if (pathname === "/masters/parties")
+    return { group: "Masters", crumbs: [{ label: "Parties" }] };
   if (pathname === "/books/trial-balance")
     return { group: "Books", crumbs: [{ label: "Trial balance" }] };
   if (pathname === "/books/vouchers")
