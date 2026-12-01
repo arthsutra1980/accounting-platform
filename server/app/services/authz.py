@@ -31,9 +31,13 @@ VOUCHERS_POST = "vouchers:post"    # post / cancel / reverse (checker)
 PERIODS_MANAGE = "periods:manage"  # create FY, period lock/unlock, FY close/regen
 FY_FINALIZE = "fy:finalize"        # final FY lock: irreversible (CA/Admin only)
 REPORTS_READ = "reports:read"      # trial balance, ledger view
+# Masters (plan 0011, ADR-0029): create/rename/move/delete ledgers and parties
+# from the Masters screens. Reads use REPORTS_READ. New entry's inline ledger
+# create (C3) stays on VOUCHERS_WRITE.
+MASTERS_WRITE = "masters:write"
 
 _ENGINE_ALL = {VOUCHERS_READ, VOUCHERS_WRITE, VOUCHERS_POST, PERIODS_MANAGE,
-               REPORTS_READ, FY_FINALIZE}
+               REPORTS_READ, FY_FINALIZE, MASTERS_WRITE}
 
 _ALL = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ, USERS_MANAGE,
         ORG_MANAGE} | _ENGINE_ALL
@@ -41,7 +45,7 @@ _BOOKKEEPER = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ}
 # Maker: capture + edit drafts and read; cannot post/correct or lock periods.
 _MAKER = _BOOKKEEPER | {VOUCHERS_READ, VOUCHERS_WRITE, REPORTS_READ}
 # Checker: everything a maker can do, plus post/cancel/reverse + period control.
-_CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE}
+_CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE, MASTERS_WRITE}
 
 # role key -> permission set. FY_FINALIZE is deliberately outside _CHECKER:
 # ADR-0025 #6 reserves lock authority for CA/Admin.
@@ -49,7 +53,9 @@ ROLE_PERMISSIONS: dict[str, Set[str]] = {
     "platform_admin": set(_ALL),
     "org_admin": set(_ALL),
     "ca_professional": _CHECKER | {FY_FINALIZE},
-    "accountant": set(_MAKER),
+    # An accountant is a maker who may also maintain masters (plan 0011);
+    # the data-entry operator stays a plain maker (read-only masters).
+    "accountant": _MAKER | {MASTERS_WRITE},
     "business_owner": set(_CHECKER),
     "finance_manager": set(_CHECKER),
     "data_entry_operator": set(_MAKER),

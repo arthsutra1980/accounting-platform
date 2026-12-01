@@ -22,6 +22,7 @@ from app.ports.session_store import SessionData
 from app.security import (clear_oauth_cookie, clear_session_cookie,
                           read_oauth_cookie, read_session_cookie,
                           set_oauth_cookie, set_session_cookie)
+from app.services.authz import permissions_for
 from app.services.identity import pick_active_context, upsert_user_from_identity
 from app.services.invitations import accept_invitations_for_user
 
@@ -122,4 +123,8 @@ def me(session: Annotated[SessionData, Depends(get_current_session)],
         else str(session.active_org_id),
         "active_company_id": None if session.active_company_id is None
         else str(session.active_company_id),
+        # Plan 0011 M10 (additive): the permissions held in the active context.
+        "permissions": sorted(permissions_for(
+            [m for m in mems if m.org_id == session.active_org_id],
+            session.active_company_id)) if session.active_org_id else [],
     }
