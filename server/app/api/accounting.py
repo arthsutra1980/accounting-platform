@@ -22,9 +22,9 @@ from __future__ import annotations
 import uuid
 from contextlib import contextmanager
 from datetime import date
-from typing import Annotated, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
 from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_document_repo, get_party_repo,
@@ -39,7 +39,8 @@ from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 from app.services import authz, company_setup, corrections, fy_close
 from app.services import ledgers as ledger_service
-from app.services import masters_seed, periods, posting, trial_balance, vouchers
+from app.services import (masters_seed, opening_balances, periods, posting,
+                          trial_balance, vouchers)
 
 from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
                       LedgerCreateIn,
@@ -527,6 +528,59 @@ def regenerate_opening(fy_id: uuid.UUID, body: RegenerateOpeningIn,
             new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
             reason=body.reason, audit_repo=audit_repo)
     return {"opening_voucher": voucher_dict(opening) if opening else None}
+
+
+# ---------------------------------------------------------------------------
+# Opening balances of the company's first FY (plan 0010 K7 / K8)
+# ---------------------------------------------------------------------------
+class _OpeningDeps:
+    def __init__(self, voucher_repo=Depends(get_voucher_repo),
+                 numbering_repo=Depends(get_numbering_repo),
+                 entry_repo=Depends(get_ledger_entry_repo),
+                 voucher_type_repo=Depends(get_voucher_type_repo),
+                 ledger_repo=Depends(get_ledger_repo),
+                 fy_repo=Depends(get_financial_year_repo),
+                 period_repo=Depends(get_financial_period_repo),
+                 group_repo=Depends(get_account_group_repo),
+                 party_repo=Depends(get_party_repo)):
+        self.ports = opening_balances.OpeningPorts(
+            posting=_posting_ports(voucher_repo, numbering_repo, entry_repo,
+                                   voucher_type_repo, ledger_repo, fy_repo,
+                                   period_repo),
+            groups=group_repo, parties=party_repo)
+
+
+@router.get("/financial-years/{fy_id}/opening-balances")
+def get_opening_balances(fy_id: uuid.UUID, session: WriteCtx,
+                         _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                         deps_=Depends(_OpeningDeps)):
+    """K7: the FY's opening balances, the difference line and editability."""
+    try:
+        return {"opening": opening_balances.get_opening(deps_.ports, fy_id)}
+    except fy_close.FinancialYearNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.put("/financial-years/{fy_id}/opening-balances")
+def put_opening_balances(fy_id: uuid.UUID, session: WriteCtx,
+                         body: Dict[str, Any] = Body(...),
+                         _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
+                         deps_=Depends(_OpeningDeps),
+                         audit_repo=Depends(get_audit_log_repo)):
+    """K8: replace the opening balances with the full desired set (cancel the
+    live opening voucher + post a fresh one). Audited as ``opening.set``."""
+    try:
+        opening = opening_balances.set_opening(
+            deps_.ports, fy_id, body, actor_user_id=session.user_id,
+            audit_repo=audit_repo)
+    except fy_close.FinancialYearNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except opening_balances.OpeningInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except (opening_balances.OpeningNotEditable, corrections.CorrectionError,
+            posting.PostingError) as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return {"opening": opening}
 
 
 @router.post("/financial-years/{fy_id}/lock")
