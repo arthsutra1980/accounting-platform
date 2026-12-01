@@ -8,6 +8,7 @@ import {
   Inbox,
   LogOut,
   Scale,
+  Settings,
   Users,
   Zap,
 } from "lucide-react";
@@ -74,6 +75,8 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Administration",
     items: [
       { href: "/users", label: "Users & access", icon: Users, adminOnly: true },
+      // every role holds company:read; edit controls are hidden by permission
+      { href: "/settings", label: "Settings", icon: Settings },
     ],
   },
 ];

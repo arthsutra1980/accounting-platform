@@ -8,16 +8,18 @@ export function BooksHeader({
   title,
   children,
   aside,
+  eyebrow = "Books",
 }: {
   title: React.ReactNode;
   children?: React.ReactNode;
   aside?: React.ReactNode;
+  eyebrow?: string;
 }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <p className="mb-1.5 font-mono text-[11px] font-medium uppercase tracking-[0.07em] text-brand">
-          Books
+          {eyebrow}
         </p>
         <h1 className="flex flex-wrap items-center gap-2.5 font-display text-[25px] font-semibold leading-tight">
           {title}
