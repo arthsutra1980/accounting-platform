@@ -3,6 +3,7 @@ import type {
   AccountGroup,
   BridgeItem,
   CancelVoucherInput,
+  ChartOfAccounts,
   Client,
   ClientList,
   CompanyConfig,
@@ -19,9 +20,16 @@ import type {
   FinancialYearInput,
   Invoice,
   Ledger,
+  LedgerStatement,
   LedgerView,
+  MasterLedgerInput,
+  MasterLedgerPatch,
   OpeningBalances,
   OpeningBalancesInput,
+  PartiesList,
+  PartyInput,
+  PartyPatch,
+  PartyRow,
   ReconSummary,
   ReverseVoucherInput,
   ReviewedInvoice,
@@ -262,6 +270,93 @@ export const setOpeningBalances = (fyId: string, input: OpeningBalancesInput) =>
     },
     [409, 422]
   ).then((r) => r.opening);
+
+// ——— Masters (plan 0011, ADR-0029) ——————————————————————————————————
+/**
+ * Refusals a Masters screen shows inline (`withReason`): 403 (a stale role),
+ * 404 (gone), 409 (name/GSTIN taken, in use, system…), 422 (bad field).
+ */
+const MASTERS_REFUSALS = [403, 404, 409, 422];
+const fyQuery = (fyId?: string | null) => (fyId ? `?fy_id=${id_(fyId)}` : "");
+const jsonInit = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** M1 — omitted FY → the company's current FY (409 when it has none). */
+export const getChartOfAccounts = (fyId?: string | null) =>
+  apiFetch<{ chart: ChartOfAccounts }>(
+    `/api/v1/chart-of-accounts${fyQuery(fyId)}`,
+    undefined,
+    [409]
+  ).then((r) => r.chart);
+/** M2 */
+export const listParties = (fyId?: string | null) =>
+  apiFetch<{ parties: PartiesList }>(
+    `/api/v1/parties${fyQuery(fyId)}`,
+    undefined,
+    [409]
+  ).then((r) => r.parties);
+/** M3 — any group; the kind follows the group. */
+export const createMasterLedger = (input: MasterLedgerInput) =>
+  apiPost<{ ledger: Ledger }>(
+    "/api/v1/masters/ledgers",
+    input,
+    MASTERS_REFUSALS
+  ).then((r) => r.ledger);
+/** M4 — rename and/or move (move only while unused). */
+export const updateMasterLedger = (ledgerId: string, patch: MasterLedgerPatch) =>
+  apiFetch<{ ledger: Ledger }>(
+    `/api/v1/masters/ledgers/${id_(ledgerId)}`,
+    jsonInit("PATCH", patch),
+    MASTERS_REFUSALS
+  ).then((r) => r.ledger);
+/** M8 — 204; only while M1 `can_delete`. */
+export const deleteMasterLedger = (ledgerId: string) =>
+  apiFetch<void>(
+    `/api/v1/masters/ledgers/${id_(ledgerId)}`,
+    { method: "DELETE" },
+    MASTERS_REFUSALS
+  );
+/** M5 */
+export const createParty = (input: PartyInput) =>
+  apiPost<{ party: PartyRow }>("/api/v1/parties", input, MASTERS_REFUSALS).then(
+    (r) => r.party
+  );
+/** M6 — only the changed keys. */
+export const updateParty = (partyId: string, patch: PartyPatch) =>
+  apiFetch<{ party: PartyRow }>(
+    `/api/v1/parties/${id_(partyId)}`,
+    jsonInit("PATCH", patch),
+    MASTERS_REFUSALS
+  ).then((r) => r.party);
+/** M9 — 204; deletes the party and its ledger, only while M2 `can_delete`. */
+export const deleteParty = (partyId: string) =>
+  apiFetch<void>(
+    `/api/v1/parties/${id_(partyId)}`,
+    { method: "DELETE" },
+    MASTERS_REFUSALS
+  );
+
+export interface StatementQuery {
+  fyId?: string | null;
+  from?: string | null;
+  to?: string | null;
+}
+/** M7 — 404 (unknown ledger) / 409 (no FY) / 422 (dates, too many rows). */
+export const getLedgerStatement = (ledgerId: string, q: StatementQuery = {}) => {
+  const params = new URLSearchParams();
+  if (q.fyId) params.set("fy_id", q.fyId);
+  if (q.from) params.set("from", q.from);
+  if (q.to) params.set("to", q.to);
+  const qs = params.toString();
+  return apiFetch<{ statement: LedgerStatement }>(
+    `/api/v1/ledgers/${id_(ledgerId)}/statement${qs ? `?${qs}` : ""}`,
+    undefined,
+    [404, 409, 422]
+  ).then((r) => r.statement);
+};
 
 // ——— exports ————————————————————————————————————————————————————————
 export async function downloadExport(kind: ExportKind, invoices: Invoice[]) {

@@ -17,6 +17,7 @@ import {
   type EntryForm,
 } from "@/lib/entry";
 import {
+  C1_CASH,
   ENTRY_DRAFT,
   ENTRY_LEDGERS,
   FY,
@@ -134,6 +135,21 @@ describe("toEntryIntent", () => {
     expect(toMoneyString("0.00")).toBeNull();
     expect(toMoneyString("1.234")).toBeNull();
     expect(toMoneyString("-5")).toBeNull();
+  });
+
+  it("party pickers leave out the control ledgers (no party behind them)", () => {
+    const control = (id: string, name: string, kind: "customer" | "supplier") => ({
+      ...C1_CASH, id, name, kind, code: id, is_system: true, party_id: null,
+    });
+    const all = [
+      ...ENTRY_LEDGERS,
+      control("SUNDRY_DEBTORS", "Sundry Debtors", "customer"),
+      control("SUNDRY_CREDITORS", "Sundry Creditors", "supplier"),
+    ];
+    for (const type of ["sales", "receipt"] as const)
+      expect(ledgersForSlot(all, type, "party").map((l) => l.id)).toEqual(["l-acme"]);
+    for (const type of ["purchase", "payment"] as const)
+      expect(ledgersForSlot(all, type, "party").map((l) => l.id)).toEqual(["l-sun"]);
   });
 
   it("pickers filter by kind; the date is clamped into the FY", () => {

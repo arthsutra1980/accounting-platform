@@ -118,6 +118,55 @@ export function MastersNote({ invoices }: { invoices: DocumentInvoice[] }) {
   );
 }
 
+/**
+ * M11 (plan 0011): the bridge matched an existing party (GSTIN first, then
+ * name) whose name or GSTIN differs from what the invoice prints. The server
+ * decides both flags; the draft was still made, so this only asks for a look.
+ */
+export function PartyMatchNote({ invoices }: { invoices: DocumentInvoice[] }) {
+  const lines = invoices.flatMap((inv) => {
+    const m = inv.matched_party;
+    if (!m) return [];
+    const out: { key: string; node: React.ReactNode }[] = [];
+    if (m.name_differs)
+      out.push({
+        key: `${inv.invoice_index}-name`,
+        node: (
+          <>
+            Matched by GSTIN to <b>{m.name}</b> (invoice says{" "}
+            <b>{inv.party_name || "no name"}</b>)
+          </>
+        ),
+      });
+    if (m.gstin_differs)
+      out.push({
+        key: `${inv.invoice_index}-gstin`,
+        node: (
+          <>
+            GSTIN on this invoice differs from <b>{m.name}</b>&apos;s
+          </>
+        ),
+      });
+    return out;
+  });
+  if (lines.length === 0) return null;
+  return (
+    <div
+      data-note="party-match"
+      className="rounded-[10px] border border-warning-bg bg-warning-bg/60 px-[15px] py-[11px] text-[13px] text-warning-fg"
+    >
+      <p className="mb-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.07em]">
+        Party match
+      </p>
+      <ul className="space-y-1">
+        {lines.map((l) => (
+          <li key={l.key}>{l.node}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function LinkedVouchers({ vouchers }: { vouchers: DocumentVoucher[] }) {
   if (vouchers.length === 0) return null;
   return (

@@ -4,8 +4,11 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  BookText,
+  Contact,
   FilePlus2,
   Inbox,
+  ListTree,
   LogOut,
   Scale,
   Search,
@@ -57,6 +60,24 @@ export function CommandPalette() {
         label: "New document",
         icon: FilePlus2,
         run: () => router.push("/invoices/new"),
+      },
+      {
+        id: "ledger",
+        label: "Go to Ledger statement",
+        icon: BookText,
+        run: () => router.push("/books/ledger"),
+      },
+      {
+        id: "chart-of-accounts",
+        label: "Go to Chart of accounts",
+        icon: ListTree,
+        run: () => router.push("/masters/chart-of-accounts"),
+      },
+      {
+        id: "parties",
+        label: "Go to Parties",
+        icon: Contact,
+        run: () => router.push("/masters/parties"),
       },
       {
         id: "trial-balance",

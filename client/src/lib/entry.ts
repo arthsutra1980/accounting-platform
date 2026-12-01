@@ -147,8 +147,11 @@ export const ledgersForSlot = (
   slot: EntrySlot
 ) => {
   const kinds = slotKinds(type, slot);
+  // A party slot takes real parties only: the Sundry Debtors / Creditors
+  // control ledgers share the kind but have no party, and the server refuses them.
   return ledgers
     .filter((l) => kinds.includes(l.kind))
+    .filter((l) => slot !== "party" || l.party_id !== null)
     .sort((a, b) => a.name.localeCompare(b.name));
 };
 

@@ -55,3 +55,25 @@ export function paiseToDecimal(paise: bigint): string {
   const digits = (negative ? -paise : paise).toString().padStart(3, "0");
   return `${negative ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
 }
+
+/**
+ * A signed net from the engine (Dr positive, Cr negative — plan 0011) as
+ * "₹1,25,000.00 Dr" / "₹5,000.00 Cr", "Nil" for zero (incl. "-0.00"), "—" when
+ * unreadable. Formatting only: the sign picks the suffix, nothing is computed.
+ */
+export function formatNet(value: string | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  const m = money(value);
+  if (m.paise === null) return "—";
+  if (m.isZero) return "Nil";
+  const negative = m.formatted.startsWith("-");
+  return `${negative ? m.formatted.slice(1) : m.formatted} ${negative ? "Cr" : "Dr"}`;
+}
+
+/** "dr" / "cr" for a signed net (to colour it), null for zero/unreadable. */
+export function netSide(value: string | null | undefined): "dr" | "cr" | null {
+  if (value === null || value === undefined) return null;
+  const m = money(value);
+  if (m.paise === null || m.isZero) return null;
+  return m.formatted.startsWith("-") ? "cr" : "dr";
+}

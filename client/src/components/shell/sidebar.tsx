@@ -4,8 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BookOpen,
+  BookText,
+  Contact,
   FilePlus2,
   Inbox,
+  ListTree,
   LogOut,
   Scale,
   Settings,
@@ -42,8 +45,8 @@ interface NavGroup {
 
 /**
  * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
- * (Chart of accounts, Stock, Parties, GST, Reconciliation, Reports,
- * Audit, Reference) stays HIDDEN until its backend lands — no dead links.
+ * (Stock, GST, Reconciliation, other Reports, Audit, Reference) stays HIDDEN
+ * until its backend lands — no dead links.
  */
 const NAV_GROUPS: NavGroup[] = [
   {
@@ -61,6 +64,8 @@ const NAV_GROUPS: NavGroup[] = [
     // every role holds vouchers:read + reports:read in the engine
     label: "Books",
     items: [
+      // the mockup's report tabs: Ledger before Trial balance
+      { href: "/books/ledger", label: "Ledger", icon: BookText },
       { href: "/books/trial-balance", label: "Trial balance", icon: Scale },
       { href: "/books/vouchers", label: "Vouchers", icon: BookOpen },
       {
@@ -69,6 +74,18 @@ const NAV_GROUPS: NavGroup[] = [
         icon: FilePlus2,
         writeOnly: true,
       },
+    ],
+  },
+  {
+    // every role reads Masters (reports:read); edits are gated by masters:write
+    label: "Masters",
+    items: [
+      {
+        href: "/masters/chart-of-accounts",
+        label: "Chart of accounts",
+        icon: ListTree,
+      },
+      { href: "/masters/parties", label: "Parties", icon: Contact },
     ],
   },
   {
