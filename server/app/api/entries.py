@@ -73,7 +73,9 @@ def _fact(repos: _Repos, led) -> manual_entry.LedgerFact:
         kind=ledger_kind.ledger_kind(
             led, group, party,
             ledger_kind.group_lineage(group, repos.groups.get)),
-        state_code=(party.state_code or "") if party else "")
+        state_code=(party.state_code or "") if party else "",
+        is_control=led.code in (coa.CODE_SUNDRY_DEBTORS,
+                                coa.CODE_SUNDRY_CREDITORS))
 
 
 def _parse(body: EntryIntentIn) -> manual_entry.EntryIntent:

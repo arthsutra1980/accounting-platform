@@ -121,6 +121,7 @@ class LedgerFact:
     name: str
     kind: str
     state_code: str = ""          # the linked party's state code, if any
+    is_control: bool = False      # SUNDRY_DEBTORS / SUNDRY_CREDITORS: never a party
 
 
 @dataclass(frozen=True)
@@ -274,6 +275,10 @@ def _require_kind(facts: EntryFacts, slot: str, field_name: str,
         raise EntryError(
             f"{field_name} must be a {' or '.join(allowed)} ledger "
             f"({fact.name!r} is {fact.kind})")
+    if slot == "party" and fact.is_control:
+        raise EntryError(
+            f"{field_name} must be a party ledger "
+            f"({fact.name!r} is a control ledger; pick a party)")
     return fact
 
 

@@ -56,12 +56,14 @@ def test_create_kind_from_group_and_audit(client, engine):
                               "party_id": None, "source": "masters"}
 
 
-@pytest.mark.parametrize("name", ["hdfc", "CASH", "acme"])
-def test_create_duplicate_any_case_is_409(client, name):
+@pytest.mark.parametrize("name,detail", [
+    ("hdfc", "a ledger named 'HDFC' already exists"),
+    ("CASH", "a ledger named 'Cash' already exists"),
+    ("acme", "a party named 'Acme' already exists")])
+def test_create_duplicate_any_case_is_409(client, name, detail):
     env = _env(client)
     r = _create(client, name, env["groups"]["Fixed Assets"])
-    assert r.status_code == 409
-    assert r.json()["detail"].startswith("a ledger named '")
+    assert (r.status_code, r.json()["detail"]) == (409, detail)
 
 
 @pytest.mark.parametrize("name", ["Purchase GST 18%", "sales gst 5%",

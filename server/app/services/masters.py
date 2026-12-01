@@ -268,10 +268,13 @@ def _name_free(ledgers: LedgerRepo, parties: PartyRepo,
     """409 when another ledger or party already holds ``name`` (any case)."""
     led = ledgers.find_by_name(company_id, name)
     if led is not None and led.id != ledger_id:
-        raise _ledger_taken(name)
+        # Name the holder as stored, and say "party" when it is one.
+        if led.party_id is not None:
+            raise MastersConflict(f"a party named '{led.name}' already exists")
+        raise _ledger_taken(led.name)
     par = parties.find_by_name(company_id, name)
     if par is not None and par.id != party_id:
-        raise MastersConflict(f"a party named '{name}' already exists")
+        raise MastersConflict(f"a party named '{par.name}' already exists")
 
 
 def ledger_out(led: dto.Ledger, groups: AccountGroupRepo,

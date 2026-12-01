@@ -166,7 +166,14 @@ def test_refusal_strings(client, world, engine):
                                "booked from the inbox")
     dup = client.post("/api/v1/masters/ledgers", json={
         "name": "hdfc", "account_group_id": world["groups"]["Fixed Assets"]})
-    assert detail(dup) == "a ledger named 'hdfc' already exists"
+    # the holder is named as stored, and a party is called a party
+    assert detail(dup) == "a ledger named 'HDFC' already exists"
+    dup_party = client.post("/api/v1/parties", json={
+        "party_type": "supplier", "name": "acme", "state_code": "27"})
+    assert detail(dup_party) == "a party named 'Acme' already exists"
+    assert detail(client.post("/api/v1/masters/ledgers", json={
+        "name": "ACME", "account_group_id": world["groups"]["Fixed Assets"]})
+    ) == "a party named 'Acme' already exists"
 
     assert detail(patch(ids["cash"], {"name": "x"})) == MSG["system"]
     assert detail(patch(ids["acme"], {"name": "x"})) == MSG["party_edit"]
