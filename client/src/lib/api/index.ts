@@ -1,6 +1,4 @@
 import { apiDownload, apiFetch, apiPost, apiUpload } from "./client";
-import { ApiError } from "./errors";
-import { financialYearsFromVouchers } from "@/lib/books";
 import type {
   AccountGroup,
   BridgeItem,
@@ -8,16 +6,22 @@ import type {
   Client,
   ClientList,
   CompanyConfig,
+  CompanyPatch,
+  CompanyView,
+  CreatedFinancialYear,
   CreateLedgerInput,
   DocumentDetail,
   EntryIntent,
   EntryPreview,
   ExportKind,
+  FinancialPeriod,
   FinancialYear,
   FinancialYearInput,
   Invoice,
   Ledger,
   LedgerView,
+  OpeningBalances,
+  OpeningBalancesInput,
   ReconSummary,
   ReverseVoucherInput,
   ReviewedInvoice,
@@ -32,10 +36,19 @@ import type {
 export * from "./types";
 export { ApiError } from "./errors";
 
-// ——— active company / config ————————————————————————————————————————
-export const getConfig = () => apiFetch<CompanyConfig>("/api/v1/config");
-export const saveConfig = (c: CompanyConfig) =>
-  apiPost<CompanyConfig>("/api/v1/config", c);
+// ——— active company (plan 0010 K1/K2) ————————————————————————————————
+export const getCompany = () => apiFetch<CompanyView>("/api/v1/company");
+/** K2 — 409 (GSTIN taken, state change after posting) / 422 shown inline. */
+export const updateCompany = (patch: CompanyPatch) =>
+  apiFetch<{ company: CompanyView["company"] }>(
+    "/api/v1/company",
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    [409, 422]
+  ).then((r) => r.company);
 
 // ——— stored clients (the one persisted surface) ——————————————————————
 export const listClients = (q = "") =>
@@ -180,32 +193,75 @@ export const getLedgerEntries = (ledgerId: string, fyId?: string) =>
     }`
   ).then((r) => r.ledger);
 
-/**
- * The engine has POST /financial-years but (as of plan 0005) no list route, so a
- * 404/405 falls back to the years the company's vouchers sit in. A year with no
- * voucher yet has nothing to report, so nothing on screen is lost.
- */
-export async function listFinancialYears(): Promise<FinancialYear[]> {
-  const noRoute = [404, 405];
-  try {
-    const r = await apiFetch<{ financial_years: FinancialYear[] }>(
-      "/api/v1/financial-years",
-      undefined,
-      noRoute
-    );
-    return r.financial_years;
-  } catch (err) {
-    if (err instanceof ApiError && noRoute.includes(err.status))
-      return financialYearsFromVouchers(await listVouchers());
-    throw err;
-  }
-}
-/** Creates the year + its months, and seeds the chart of accounts if needed. */
+/** K4 */
+export const listFinancialYears = () =>
+  apiFetch<{ financial_years: FinancialYear[] }>(
+    "/api/v1/financial-years"
+  ).then((r) => r.financial_years);
+/** K5: creates the year + its months, and seeds the chart of accounts if needed. */
 export const createFinancialYear = (input: FinancialYearInput) =>
-  apiPost<{ financial_year: FinancialYear }>(
+  apiPost<{ financial_year: CreatedFinancialYear }>(
     "/api/v1/financial-years",
-    input
+    input,
+    [409, 422]
   ).then((r) => r.financial_year);
+
+/** Period/FY refusals (already locked, not the next year…) are shown inline. */
+const PERIOD_REFUSALS = [404, 409, 422];
+const fyPath = (fyId: string) => `/api/v1/financial-years/${id_(fyId)}`;
+
+/** K6 */
+export const listPeriods = (fyId: string) =>
+  apiFetch<{ periods: FinancialPeriod[] }>(`${fyPath(fyId)}/periods`).then(
+    (r) => r.periods
+  );
+/** Returns the bare period dict (no dates/label) — refetch K6 for those. */
+export const lockPeriod = (fyId: string, month: number, reason?: string) =>
+  apiPost<{ period: Pick<FinancialPeriod, "id" | "fy_id" | "month" | "status"> }>(
+    `${fyPath(fyId)}/periods/${month}/lock`,
+    reason ? { reason } : {},
+    PERIOD_REFUSALS
+  ).then((r) => r.period);
+export const unlockPeriod = (fyId: string, month: number, reason?: string) =>
+  apiPost<{ period: Pick<FinancialPeriod, "id" | "fy_id" | "month" | "status"> }>(
+    `${fyPath(fyId)}/periods/${month}/unlock`,
+    reason ? { reason } : {},
+    PERIOD_REFUSALS
+  ).then((r) => r.period);
+/** Close `fyId` and carry its balances into `newFyId` (the next year). */
+export const closeFinancialYear = (fyId: string, newFyId: string) =>
+  apiPost<{ opening_voucher: Voucher | null }>(
+    `${fyPath(fyId)}/close`,
+    { new_fy_id: newFyId },
+    PERIOD_REFUSALS
+  ).then((r) => r.opening_voucher);
+/** Final, irreversible lock of a closed year (`fy:finalize`). */
+export const lockFinancialYear = (
+  fyId: string,
+  input: { confirm_label: string; reason: string }
+) =>
+  apiPost<{ financial_year: CreatedFinancialYear }>(
+    `${fyPath(fyId)}/lock`,
+    input,
+    PERIOD_REFUSALS
+  ).then((r) => r.financial_year);
+
+/** K7 */
+export const getOpeningBalances = (fyId: string) =>
+  apiFetch<{ opening: OpeningBalances }>(
+    `${fyPath(fyId)}/opening-balances`
+  ).then((r) => r.opening);
+/** K8 — the full desired set; 409 (not editable) / 422 shown inline. */
+export const setOpeningBalances = (fyId: string, input: OpeningBalancesInput) =>
+  apiFetch<{ opening: OpeningBalances }>(
+    `${fyPath(fyId)}/opening-balances`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    [409, 422]
+  ).then((r) => r.opening);
 
 // ——— exports ————————————————————————————————————————————————————————
 export async function downloadExport(kind: ExportKind, invoices: Invoice[]) {

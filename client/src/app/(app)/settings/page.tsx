@@ -1,7 +1,8 @@
 "use client";
 
 import { Skeleton } from "@/components/ui/skeleton";
-import { useActiveConfig } from "@/lib/queries";
+import { useCompany } from "@/lib/books-queries";
+import { STATE_CODES } from "@/lib/states";
 
 function Row({ label, value }: { label: string; value?: string }) {
   return (
@@ -13,7 +14,8 @@ function Row({ label, value }: { label: string; value?: string }) {
 }
 
 export default function SettingsPage() {
-  const { data, isLoading, isError } = useActiveConfig();
+  const { data: view, isLoading, isError } = useCompany();
+  const data = view?.company;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -37,7 +39,7 @@ export default function SettingsPage() {
           <>
             <Row label="Name" value={data.name} />
             <Row label="GSTIN" value={data.gstin} />
-            <Row label="State" value={data.state} />
+            <Row label="State" value={STATE_CODES[data.state_code] ?? data.state_code} />
             <Row label="PAN" value={data.pan} />
             <Row label="Registration" value={data.registration_type} />
             <Row label="Address" value={data.address} />

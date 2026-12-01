@@ -17,6 +17,7 @@ import type {
   AuthMe,
   CompanyRef,
   CreateCompanyInput,
+  CreateCompanyResult,
   CreateOrgResult,
   DocumentRow,
   InviteInput,
@@ -27,6 +28,7 @@ import type {
   Role,
   SessionUser,
 } from "./auth-types";
+import type { CreatedFinancialYear } from "./types";
 
 /**
  * Mock is on when NEXT_PUBLIC_AUTH_MOCK=1, or in development unless it is "0".
@@ -157,17 +159,39 @@ export function createOrg(
   }));
 }
 
-export function createCompany(
+/** The mock's first FY (dev only): what K3 would create from `fy_start`. */
+function mockFirstYear(fyStart: string): CreatedFinancialYear {
+  const y = Number(fyStart.slice(0, 4));
+  const end = new Date(Date.UTC(y + 1, Number(fyStart.slice(5, 7)) - 1, 0));
+  return {
+    id: `fy_${fyStart}`,
+    start_date: fyStart,
+    end_date: end.toISOString().slice(0, 10),
+    label: `FY ${y}-${String((y + 1) % 100).padStart(2, "0")}`,
+    status: "open",
+  };
+}
+
+export async function createCompany(
   orgId: string,
   input: CreateCompanyInput
-): Promise<AuthMe> {
-  if (authMockEnabled()) return authMock.createCompany(orgId, input);
-  // returns {company, active_company_id}; refetch /me for the full model
-  return apiFetch<unknown>(`/api/v1/orgs/${orgId}/companies`, {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify(input),
-  }).then(getMe);
+): Promise<CreateCompanyResult> {
+  if (authMockEnabled())
+    return {
+      me: await authMock.createCompany(orgId, input),
+      financial_year: mockFirstYear(input.fy_start),
+    };
+  // K3 returns {company, active_company_id, financial_year}; refetch /me for
+  // the full session model
+  const res = await apiFetch<{ financial_year?: CreatedFinancialYear }>(
+    `/api/v1/orgs/${orgId}/companies`,
+    {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    }
+  );
+  return { me: await getMe(), financial_year: res.financial_year ?? null };
 }
 
 export function listMembers(orgId: string): Promise<Member[]> {

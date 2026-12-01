@@ -312,15 +312,21 @@ export type LedgerNature =
   | "income"
   | "expense";
 
-/** C1: decided server-side (group, code, party type, nature — in that order). */
+/**
+ * C1 as amended by plan 0010 K11: decided server-side (group, code, party type,
+ * nature — in that order). Purchase/Sales Accounts nominals are `purchase` /
+ * `sales`, never `expense` / `income`.
+ */
 export type LedgerKind =
   | "cash"
   | "bank"
   | "customer"
   | "supplier"
+  | "tax"
+  | "purchase"
+  | "sales"
   | "expense"
   | "income"
-  | "tax"
   | "other";
 
 /** C1 `GET /ledgers` item. */
@@ -427,7 +433,24 @@ export interface EntryPreviewTax {
   invoice_total: string;
 }
 
-/** C4 response `preview`. */
+/** K9 (plan 0010): the server's cash/bank projection for one ledger. */
+export type BalanceCheckStatus = "ok" | "warn" | "block";
+
+export interface BalanceCheck {
+  ledger_id: string;
+  ledger_name: string;
+  kind: "cash" | "bank";
+  /** posted balance (Dr − Cr, opening included) as of the voucher date */
+  balance_before: string;
+  balance_after: string;
+  /** minimum running balance from the voucher date to the FY end */
+  lowest_after: string;
+  lowest_on: string;
+  status: BalanceCheckStatus;
+  message: string;
+}
+
+/** C4 response `preview` (+ K9 `balance_checks`). */
 export interface EntryPreview {
   type: EntryType;
   voucher_type_id: string;
@@ -440,6 +463,8 @@ export interface EntryPreview {
   /** null for receipt/payment */
   tax: EntryPreviewTax | null;
   note: string;
+  /** K9: empty when the entry has no cash/bank line */
+  balance_checks: BalanceCheck[];
 }
 
 export interface TrialBalanceLine {
@@ -482,13 +507,120 @@ export interface LedgerView {
   entries: LedgerEntry[];
 }
 
+export type FinancialYearStatus = "open" | "closed" | "locked";
+
+/** `financial_year_dict` + K4's `is_earliest` and `opening`. */
 export interface FinancialYear {
   id: string;
+  start_date: string;
+  end_date: string;
+  /** e.g. "FY 2026-27" — shown as is */
   label: string;
-  /** null when the year was inferred from vouchers (see listFinancialYears) */
-  start_date: string | null;
-  end_date: string | null;
-  status: string | null;
+  status: FinancialYearStatus;
+  is_earliest: boolean;
+  opening: { status: "none" | "posted"; voucher_id: string | null };
+}
+
+/** K3 `financial_year` / K5 response: the plain FY dict (no K4 additions). */
+export type CreatedFinancialYear = Pick<
+  FinancialYear,
+  "id" | "start_date" | "end_date" | "label" | "status"
+>;
+
+/** K6 */
+export interface FinancialPeriod {
+  id: string;
+  fy_id: string;
+  /** 1..12 counted from the FY start */
+  month: number;
+  status: "open" | "locked";
+  locked_by: string | null;
+  locked_at: string | null;
+  start_date: string;
+  end_date: string;
+  /** e.g. "Apr 2026" */
+  label: string;
+}
+
+// ——— plan 0010 contract (contract_version 1) — copied field-for-field ———
+
+export type RegistrationType = "Regular" | "Composition" | "Unregistered";
+
+/** K1 `company`. */
+export interface CompanyProfile {
+  id: string;
+  org_id: string;
+  name: string;
+  gstin: string;
+  state_code: string;
+  pan: string;
+  registration_type: RegistrationType | (string & {});
+  address: string;
+  pincode: string;
+  stock_enabled: boolean;
+  fy_start: string;
+  has_posted_vouchers: boolean;
+}
+
+/** K1 `books`. */
+export interface BooksStatus {
+  /** the company has ≥ 1 financial year */
+  ready: boolean;
+  current_fy_id: string | null;
+  earliest_fy_id: string | null;
+}
+
+/** K1 response. */
+export interface CompanyView {
+  company: CompanyProfile;
+  books: BooksStatus;
+}
+
+/** K2 body: any subset; only changed keys are sent. */
+export type CompanyPatch = Partial<
+  Pick<
+    CompanyProfile,
+    | "name"
+    | "gstin"
+    | "state_code"
+    | "pan"
+    | "registration_type"
+    | "address"
+    | "pincode"
+  >
+>;
+
+/** K7 line (the difference ledger is never one of them). */
+export interface OpeningLine {
+  ledger_id: string;
+  ledger_name: string;
+  kind: LedgerKind;
+  nature: LedgerNature;
+  debit: string;
+  credit: string;
+}
+
+/** K7 `opening` (also K8's response). */
+export interface OpeningBalances {
+  fy_id: string;
+  editable: boolean;
+  reason_not_editable: string | null;
+  voucher_id: string | null;
+  lines: OpeningLine[];
+  total_debit: string;
+  total_credit: string;
+  /** what the Opening Balance Difference ledger carries; both "0.00" when balanced */
+  difference: {
+    ledger_id: string;
+    ledger_name: string;
+    debit: string;
+    credit: string;
+  };
+}
+
+/** K8 body: the FULL desired set (replaces). Exactly one side > 0 per line. */
+export interface OpeningBalancesInput {
+  lines: { ledger_id: string; debit: string; credit: string }[];
 }
 
 export interface FinancialYearInput {

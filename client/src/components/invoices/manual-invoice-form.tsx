@@ -10,7 +10,7 @@ import { Button, Kbd } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import * as api from "@/lib/api";
 import type { Invoice, LineItem } from "@/lib/api";
-import { useActiveConfig } from "@/lib/queries";
+import { useCompany } from "@/lib/books-queries";
 import { STATE_CODES, STATE_OPTIONS } from "@/lib/states";
 import { useBatch } from "@/lib/store/batch";
 import { cn, formatDisplayDate, formatInr, todayIso } from "@/lib/utils";
@@ -40,7 +40,7 @@ function lineTaxable(it: LineItem): number {
 export function ManualInvoiceForm() {
   const router = useRouter();
   const add = useBatch((s) => s.add);
-  const { data: company } = useActiveConfig();
+  const company = useCompany().data?.company;
 
   const [direction, setDirection] = useState<"sale" | "purchase">("sale");
   const [partyName, setPartyName] = useState("");

@@ -185,6 +185,20 @@ export async function previewOrReason(
   }
 }
 
+export type Outcome<T> =
+  { kind: "done"; value: T } | { kind: "refused"; message: string };
+
+/** A 404/409/422 with a text `detail` comes back as a reason to show inline. */
+export async function withReason<T>(call: Promise<T>): Promise<Outcome<T>> {
+  try {
+    return { kind: "done", value: await call };
+  } catch (err) {
+    const message = entryRefusal(err);
+    if (message === null) throw err;
+    return { kind: "refused", message };
+  }
+}
+
 export type LedgerOutcome =
   { kind: "created"; ledger: Ledger } | { kind: "refused"; message: string };
 

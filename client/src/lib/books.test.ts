@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { can } from "./auth/permissions";
 import {
   defaultFinancialYear,
-  financialYearsFromVouchers,
   groupByNature,
   indianFinancialYear,
+  nextFinancialYear,
   ledgerMap,
   partyName,
   voucherTotals,
@@ -15,24 +15,26 @@ import { LEDGERS, TRIAL_BALANCE, VOUCHER } from "@/test/fixtures/books";
 describe("financial years", () => {
   it("splits at 1 April", () => {
     expect(indianFinancialYear("2027-03-31")).toEqual({
-      label: "2026-27",
+      label: "FY 2026-27",
       start_date: "2026-04-01",
       end_date: "2027-03-31",
     });
-    expect(indianFinancialYear("2027-04-01")?.label).toBe("2027-28");
+    expect(indianFinancialYear("2027-04-01")?.label).toBe("FY 2027-28");
     expect(indianFinancialYear("")).toBeNull();
   });
 
-  it("infers one year per fy_id from vouchers, newest first", () => {
-    const years = financialYearsFromVouchers([
-      { fy_id: "a", date: "2025-06-01" },
-      { fy_id: "b", date: "2027-01-10" },
-      { fy_id: "b", date: "2026-05-02" },
-    ]);
-    expect(years.map((y) => [y.id, y.label])).toEqual([
-      ["b", "2026-27"],
-      ["a", "2025-26"],
-    ]);
+  it("suggests the year after the latest one (a form default)", () => {
+    expect(nextFinancialYear("2027-03-31")).toEqual({
+      label: "FY 2027-28",
+      start_date: "2027-04-01",
+      end_date: "2028-03-31",
+    });
+    expect(nextFinancialYear("2026-12-31")).toEqual({
+      label: "FY 2027-28",
+      start_date: "2027-01-01",
+      end_date: "2027-12-31",
+    });
+    expect(nextFinancialYear("")).toBeNull();
   });
 
   it("defaults to the year containing today, else the latest", () => {
@@ -41,7 +43,9 @@ describe("financial years", () => {
       label: id,
       start_date: start,
       end_date: end,
-      status: "open",
+      status: "open" as const,
+      is_earliest: false,
+      opening: { status: "none" as const, voucher_id: null },
     });
     const years = [
       y("old", "2025-04-01", "2026-03-31"),

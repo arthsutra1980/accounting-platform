@@ -185,23 +185,13 @@ describe("postWithReason", () => {
 });
 
 describe("listFinancialYears", () => {
-  it("uses the list route when the engine has it", async () => {
-    const years = [{ id: "fy-1", label: "2026-27" }];
+  it("reads the K4 list route", async () => {
+    const years = [{ id: "fy-1", label: "FY 2026-27" }];
     serve({
       "GET /api/v1/financial-years": { body: { financial_years: years } },
     });
     await expect(listFinancialYears()).resolves.toEqual(years);
     expect(calls).toHaveLength(1);
-  });
-
-  it("falls back to the vouchers' years on 405", async () => {
-    serve({
-      "GET /api/v1/financial-years": { status: 405, body: {} },
-      "GET /api/v1/vouchers": { body: { vouchers: [VOUCHER] } },
-    });
-    await expect(listFinancialYears()).resolves.toMatchObject([
-      { id: "fy-1", label: "2026-27" },
-    ]);
   });
 
   it("does not hide a real failure", async () => {

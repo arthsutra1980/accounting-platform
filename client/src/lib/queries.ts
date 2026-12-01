@@ -18,10 +18,6 @@ export function useClients(q = "") {
   });
 }
 
-export function useActiveConfig() {
-  return useQuery({ queryKey: clientKeys.config, queryFn: api.getConfig });
-}
-
 export function useActivateClient() {
   const qc = useQueryClient();
   return useMutation({

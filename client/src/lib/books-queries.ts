@@ -11,16 +11,19 @@ import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import type {
+  CompanyPatch,
   CreateLedgerInput,
   EntryIntent,
   FinancialYearInput,
   Ledger,
+  OpeningBalancesInput,
   VoucherStatus,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { bridgeWithReview, postWithReason } from "@/lib/bridge";
 import {
   createLedgerOrReason,
+  withReason,
   previewOrReason,
   saveEntry,
   type SaveMode,
@@ -181,6 +184,98 @@ export function useSaveEntry() {
       else if (!outcome.postError) toast.success("Draft saved");
     },
     // vouchers, trial balance, and a nominal ledger the server may have created
+    onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
+  });
+}
+
+// ——— company setup (plan 0010) ——————————————————————————————————————
+
+/** K1: the active company's profile + whether its books are set up. */
+export const useCompany = () => useCompanyQuery(["company"], api.getCompany);
+
+export function useUpdateCompany() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: CompanyPatch) => withReason(api.updateCompany(patch)),
+    onSuccess: (outcome) => {
+      if (outcome.kind === "done") toast.success("Company saved");
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
+  });
+}
+
+/** K6 — only fetched once a year is expanded. */
+export const usePeriods = (fyId: string | null) =>
+  useCompanyQuery(["periods", fyId], () => api.listPeriods(fyId!), !!fyId);
+
+/** Any FY/period change: years, periods, opening and the books' status. */
+function usePeriodMutation<I, T>(
+  fn: (input: I) => Promise<T>,
+  success?: (input: I) => string
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: I) => withReason(fn(input)),
+    onSuccess: (outcome, input) => {
+      if (outcome.kind === "done" && success) toast.success(success(input));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
+  });
+}
+
+export const useSetUpYear = () =>
+  usePeriodMutation(
+    (input: FinancialYearInput) => api.createFinancialYear(input),
+    (input) => `${input.label} created`
+  );
+
+export const usePeriodLock = () =>
+  usePeriodMutation(
+    (i: { fyId: string; month: number; lock: boolean; reason?: string }) =>
+      (i.lock ? api.lockPeriod : api.unlockPeriod)(i.fyId, i.month, i.reason),
+    (i) => (i.lock ? "Month locked" : "Month unlocked")
+  );
+
+export const useCloseYear = () =>
+  usePeriodMutation(
+    (i: { fyId: string; newFyId: string }) =>
+      api.closeFinancialYear(i.fyId, i.newFyId),
+    () => "Year closed; opening balances carried forward"
+  );
+
+export const useFinalLockYear = () =>
+  usePeriodMutation(
+    (i: { fyId: string; confirm_label: string; reason: string }) =>
+      api.lockFinancialYear(i.fyId, {
+        confirm_label: i.confirm_label,
+        reason: i.reason,
+      }),
+    () => "Year finally locked"
+  );
+
+/** K7 */
+export const useOpeningBalances = (fyId: string | null) =>
+  useCompanyQuery(
+    ["opening-balances", fyId],
+    () => api.getOpeningBalances(fyId!),
+    !!fyId
+  );
+
+/** K8 — the response (with the server's difference) replaces the cached K7. */
+export function useSetOpeningBalances(fyId: string | null) {
+  const qc = useQueryClient();
+  const { activeCompany } = useAuth();
+  return useMutation({
+    mutationFn: (input: OpeningBalancesInput) =>
+      withReason(api.setOpeningBalances(fyId!, input)),
+    onSuccess: (outcome) => {
+      if (outcome.kind !== "done") return;
+      qc.setQueryData(
+        [...bookKeys.company(activeCompany?.id ?? null), "opening-balances", fyId],
+        outcome.value
+      );
+      toast.success("Opening balances saved");
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
   });
 }

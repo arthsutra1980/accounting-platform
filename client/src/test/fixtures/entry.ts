@@ -100,6 +100,8 @@ export const FY: FinancialYear = {
   start_date: "2026-04-01",
   end_date: "2027-03-31",
   status: "open",
+  is_earliest: true,
+  opening: { status: "none", voucher_id: null },
 };
 
 /** C4 response example, verbatim (ids filled in) — also C6 fixture 1. */
@@ -147,6 +149,7 @@ export const C4_RESPONSE: { preview: EntryPreview } = {
       invoice_total: "11800.00",
     },
     note: "Customer owes the full value incl. GST. Sales credited with taxable only; GST is a liability.",
+    balance_checks: [],
   },
 };
 export const SALES_PREVIEW = C4_RESPONSE.preview;
@@ -211,6 +214,7 @@ export const PURCHASE_PREVIEW: EntryPreview = {
     invoice_total: "1180.00",
   },
   note: "Purchase debited with taxable; GST paid goes to Input ledgers (ITC); supplier credited with the full amount.",
+  balance_checks: [],
 };
 
 /** C6 fixture 3: Sales, T=1000.00, r=0 → no tax lines. */
@@ -249,6 +253,7 @@ export const EXEMPT_SALES_PREVIEW: EntryPreview = {
     invoice_total: "1000.00",
   },
   note: "Customer owes the full value incl. GST. Sales credited with taxable only; GST is a liability.",
+  balance_checks: [],
 };
 
 export const RECEIPT_PREVIEW: EntryPreview = {
@@ -279,6 +284,7 @@ export const RECEIPT_PREVIEW: EntryPreview = {
   balanced: true,
   tax: null,
   note: "Bank/cash debited (asset up), customer credited (what they owe goes down). No GST on a receipt.",
+  balance_checks: [],
 };
 
 export const PAYMENT_PREVIEW: EntryPreview = {
@@ -309,6 +315,7 @@ export const PAYMENT_PREVIEW: EntryPreview = {
   balanced: true,
   tax: null,
   note: "Payee/expense debited, bank/cash credited. GST (if any) was handled on the purchase invoice.",
+  balance_checks: [],
 };
 
 /** C5 response `voucher`: the existing voucher_dict shape, status draft. */

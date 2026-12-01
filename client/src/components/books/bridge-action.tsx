@@ -73,7 +73,7 @@ export function CreateYear({
       onClick={() => create.mutate(year, { onSuccess: onCreated })}
     >
       {create.isPending && <Loader2 className="size-4 animate-spin" />}
-      Create FY {year.label} (Apr–Mar) and retry
+      Create {year.label} (Apr–Mar) and retry
     </Button>
   );
 }
