@@ -12,11 +12,13 @@ import {
   Sparkles,
   Trash2,
   Users,
+  Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { useCan } from "@/lib/auth/use-can";
 import { SAMPLE_INVOICES } from "@/lib/sample-data";
 import { useBatch } from "@/lib/store/batch";
 import { useUI } from "@/lib/store/ui";
@@ -34,6 +36,7 @@ export function CommandPalette() {
   const setOpen = useUI((s) => s.setPaletteOpen);
   const router = useRouter();
   const { logout, isAdmin } = useAuth();
+  const canWrite = useCan("vouchers:write");
   const clearBatch = useBatch((s) => s.clear);
   const addBatch = useBatch((s) => s.add);
 
@@ -68,6 +71,22 @@ export function CommandPalette() {
         run: () => router.push("/books/vouchers"),
       },
     ];
+    if (canWrite) {
+      cmds.push(
+        {
+          id: "new-entry",
+          label: "New entry (F7)",
+          icon: FilePlus2,
+          run: () => router.push("/books/new-entry"),
+        },
+        {
+          id: "quick-voucher",
+          label: "Quick voucher (F8)",
+          icon: Zap,
+          run: () => useUI.getState().openQuickVoucher(),
+        }
+      );
+    }
     if (isAdmin) {
       cmds.push({
         id: "users",
@@ -102,7 +121,7 @@ export function CommandPalette() {
       }
     );
     return cmds;
-  }, [router, logout, isAdmin, clearBatch, addBatch]);
+  }, [router, logout, isAdmin, canWrite, clearBatch, addBatch]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

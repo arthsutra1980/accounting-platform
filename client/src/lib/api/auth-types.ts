@@ -6,6 +6,7 @@
  * Full contract (incl. the dev mock) is recorded in the shared session notes:
  * side-session-notes/.../frontend-auth-contract.md
  */
+import type { CreatedFinancialYear } from "./types";
 
 /** The 8 SRS roles, slugged. `null` membership role = plain member. */
 export type Role =
@@ -63,6 +64,13 @@ export interface AuthMe {
 export interface CreateOrgResult {
   org: { id: string; name: string };
   active: ActiveContext;
+}
+
+/** K3: the onboarding result — the refreshed session and the first FY. */
+export interface CreateCompanyResult {
+  me: AuthMe;
+  /** null only from an older backend that doesn't create it */
+  financial_year: CreatedFinancialYear | null;
 }
 
 export interface CreateCompanyInput {

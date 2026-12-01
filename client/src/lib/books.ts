@@ -12,39 +12,39 @@ import type {
 
 // ——— financial years ————————————————————————————————————————————————
 
+/** "FY 2026-27" for a year starting in 2026 (the K3 label format). */
+export const fyLabel = (startYear: number) =>
+  `FY ${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`;
+
 /** The Indian (April–March) financial year containing an ISO date. */
 export function indianFinancialYear(iso: string): FinancialYearInput | null {
   const m = /^(\d{4})-(\d{2})-\d{2}/.exec(iso);
   if (!m) return null;
   const start = Number(m[2]) >= 4 ? Number(m[1]) : Number(m[1]) - 1;
   return {
-    label: `${start}-${String((start + 1) % 100).padStart(2, "0")}`,
+    label: fyLabel(start),
     start_date: `${start}-04-01`,
     end_date: `${start + 1}-03-31`,
   };
 }
 
 /**
- * Years inferred from voucher `fy_id`s, newest first. The id is authoritative;
- * the label is read off the year's earliest voucher date assuming April–March.
+ * Suggested dates for the year after `latestEnd` (a form default only — the
+ * server checks contiguity, K5): the next day, for 12 months.
  */
-export function financialYearsFromVouchers(
-  vouchers: Pick<Voucher, "fy_id" | "date">[]
-): FinancialYear[] {
-  const earliest = new Map<string, string>();
-  for (const v of vouchers) {
-    const seen = earliest.get(v.fy_id);
-    if (!seen || v.date < seen) earliest.set(v.fy_id, v.date);
-  }
-  return [...earliest.entries()]
-    .sort((a, b) => b[1].localeCompare(a[1]))
-    .map(([id, date]) => ({
-      id,
-      label: indianFinancialYear(date)?.label ?? date,
-      start_date: null,
-      end_date: null,
-      status: null,
-    }));
+export function nextFinancialYear(latestEnd: string): FinancialYearInput | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(latestEnd);
+  if (!m) return null;
+  const start = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + 1));
+  const end = new Date(
+    Date.UTC(start.getUTCFullYear() + 1, start.getUTCMonth(), start.getUTCDate() - 1)
+  );
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  return {
+    label: fyLabel(start.getUTCFullYear()),
+    start_date: iso(start),
+    end_date: iso(end),
+  };
 }
 
 /** The year to show first: the one containing today, else the latest. */
@@ -53,14 +53,12 @@ export function defaultFinancialYear(
   today: string
 ): FinancialYear | null {
   const current = years.find(
-    (y) =>
-      y.start_date && y.end_date && y.start_date <= today && today <= y.end_date
+    (y) => y.start_date <= today && today <= y.end_date
   );
   if (current) return current;
   return (
-    [...years].sort((a, b) =>
-      (b.start_date ?? b.label).localeCompare(a.start_date ?? a.label)
-    )[0] ?? null
+    [...years].sort((a, b) => b.start_date.localeCompare(a.start_date))[0] ??
+    null
   );
 }
 

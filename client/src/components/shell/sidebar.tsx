@@ -4,9 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BookOpen,
+  FilePlus2,
   Inbox,
   LogOut,
   Scale,
+  Settings,
   Users,
   Zap,
 } from "lucide-react";
@@ -15,6 +17,7 @@ import type { LucideIcon } from "lucide-react";
 import { CompanySwitcher } from "@/components/shell/company-switcher";
 import { OrgSwitcher } from "@/components/shell/org-switcher";
 import { useAuth } from "@/lib/auth/auth-context";
+import { useCan } from "@/lib/auth/use-can";
 import { ROLE_LABELS } from "@/lib/api/auth-types";
 import { inboxBadgeCount } from "@/lib/inbox";
 import { useInboxDocuments } from "@/lib/inbox-queries";
@@ -26,6 +29,8 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   adminOnly?: boolean;
+  /** needs vouchers:write (hidden for the auditor) */
+  writeOnly?: boolean;
   /** shows the Document inbox count badge */
   inboxBadge?: boolean;
 }
@@ -58,12 +63,20 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/books/trial-balance", label: "Trial balance", icon: Scale },
       { href: "/books/vouchers", label: "Vouchers", icon: BookOpen },
+      {
+        href: "/books/new-entry",
+        label: "New entry",
+        icon: FilePlus2,
+        writeOnly: true,
+      },
     ],
   },
   {
     label: "Administration",
     items: [
       { href: "/users", label: "Users & access", icon: Users, adminOnly: true },
+      // every role holds company:read; edit controls are hidden by permission
+      { href: "/settings", label: "Settings", icon: Settings },
     ],
   },
 ];
@@ -74,6 +87,7 @@ export function Sidebar() {
   // the inbox's own query (same key): no extra request or polling of its own
   const { data: inboxDocs } = useInboxDocuments(activeCompany?.id ?? null);
   const badge = inboxBadgeCount(inboxDocs);
+  const canWrite = useCan("vouchers:write");
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
 
@@ -125,15 +139,20 @@ export function Sidebar() {
           </span>
         </div>
 
-        {/* quick voucher — placeholder until manual voucher entry ships */}
-        <button
-          type="button"
-          disabled
-          title="Coming soon — manual voucher entry"
-          className="mx-1.5 mt-2 flex cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-brand py-2.5 text-[13px] font-semibold text-brand-fg opacity-60 shadow-[var(--shadow-card)]"
-        >
-          <Zap className="size-4" /> Quick voucher
-        </button>
+        {/* ⚡ Quick voucher — the New entry builder in a modal (F8/F9/F6/F5) */}
+        {canWrite && (
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              useUI.getState().openQuickVoucher();
+            }}
+            title="Quick voucher (F8 Sale · F9 Purchase · F6 Receipt · F5 Payment)"
+            className="mx-1.5 mt-2 flex items-center justify-center gap-2 rounded-lg bg-brand py-2.5 text-[13px] font-semibold text-brand-fg shadow-[var(--shadow-card)] transition-colors hover:bg-brand-hover"
+          >
+            <Zap className="size-4" /> Quick voucher
+          </button>
+        )}
 
         {/* org + company context */}
         <div className="mt-3 space-y-2 px-1.5">
@@ -144,7 +163,9 @@ export function Sidebar() {
         {/* nav */}
         <nav className="mt-3 flex-1 space-y-0.5">
           {NAV_GROUPS.map((group) => {
-            const items = group.items.filter((i) => !i.adminOnly || isAdmin);
+            const items = group.items.filter(
+              (i) => (!i.adminOnly || isAdmin) && (!i.writeOnly || canWrite)
+            );
             if (items.length === 0) return null;
             return (
               <div key={group.label}>

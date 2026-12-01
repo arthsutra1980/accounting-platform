@@ -41,6 +41,22 @@ export const STATE_CODES: Record<string, string> = {
   "97": "Other Territory",
 };
 
-export const STATE_OPTIONS = Object.entries(STATE_CODES).map(
-  ([code, name]) => ({ code, name })
-);
+/**
+ * By code, 01 → 38 then 97. (Object key order puts integer-like keys such as
+ * "10" before "01", so the entries are sorted explicitly.)
+ */
+export const STATE_OPTIONS = Object.entries(STATE_CODES)
+  .map(([code, name]) => ({ code, name }))
+  .sort((a, b) => a.code.localeCompare(b.code));
+
+/** For a `<Select>`: "29 · Karnataka". */
+export const STATE_SELECT_OPTIONS = STATE_OPTIONS.map((s) => ({
+  value: s.code,
+  label: `${s.code} · ${s.name}`,
+}));
+
+/** The state a GSTIN names (its first two digits), when that is a known code. */
+export function stateFromGstin(gstin: string): string | null {
+  const code = gstin.trim().slice(0, 2);
+  return /^\d{2}$/.test(code) && code in STATE_CODES ? code : null;
+}

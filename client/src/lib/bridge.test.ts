@@ -184,24 +184,27 @@ describe("postWithReason", () => {
   });
 });
 
+describe("posting a draft refused by the cash rule (K10)", () => {
+  it("says why, with the server's message", async () => {
+    const message =
+      "Cash would go ₹1,000.00 below zero on 1-Dec-2026. Record the cash coming in first.";
+    serve({
+      "POST /api/v1/vouchers/v-1/post": { status: 409, body: { detail: message } },
+    });
+    await expect(postWithReason("v-1")).rejects.toThrow(
+      `Couldn't post this voucher: ${message}`
+    );
+  });
+});
+
 describe("listFinancialYears", () => {
-  it("uses the list route when the engine has it", async () => {
-    const years = [{ id: "fy-1", label: "2026-27" }];
+  it("reads the K4 list route", async () => {
+    const years = [{ id: "fy-1", label: "FY 2026-27" }];
     serve({
       "GET /api/v1/financial-years": { body: { financial_years: years } },
     });
     await expect(listFinancialYears()).resolves.toEqual(years);
     expect(calls).toHaveLength(1);
-  });
-
-  it("falls back to the vouchers' years on 405", async () => {
-    serve({
-      "GET /api/v1/financial-years": { status: 405, body: {} },
-      "GET /api/v1/vouchers": { body: { vouchers: [VOUCHER] } },
-    });
-    await expect(listFinancialYears()).resolves.toMatchObject([
-      { id: "fy-1", label: "2026-27" },
-    ]);
   });
 
   it("does not hide a real failure", async () => {

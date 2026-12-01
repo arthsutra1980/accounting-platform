@@ -9,16 +9,20 @@ export type EngineAction =
   | "documents:write"
   | "vouchers:write"
   | "vouchers:post"
-  | "periods:manage";
+  | "periods:manage"
+  | "fy:finalize"
+  | "org:manage";
 
 // every role but the auditor may change documents (discard, re-queue, edit)
 const MAKER: EngineAction[] = ["documents:write", "vouchers:write"];
 const CHECKER: EngineAction[] = [...MAKER, "vouchers:post", "periods:manage"];
+// fy:finalize sits outside CHECKER (ADR-0025 #6: CA/Admin only)
+const ADMIN: EngineAction[] = [...CHECKER, "fy:finalize", "org:manage"];
 
 const ALLOWED: Record<Role, EngineAction[]> = {
-  platform_admin: CHECKER,
-  org_admin: CHECKER,
-  ca_professional: CHECKER,
+  platform_admin: ADMIN,
+  org_admin: ADMIN,
+  ca_professional: [...CHECKER, "fy:finalize"],
   business_owner: CHECKER,
   finance_manager: CHECKER,
   accountant: MAKER,
