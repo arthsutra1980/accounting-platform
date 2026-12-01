@@ -32,7 +32,8 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_ledger_entry_repo, get_ledger_repo,
                       get_numbering_repo, get_voucher_repo,
                       get_voucher_type_repo)
-from app.domain import ledger_kind
+from app.domain import coa, ledger_kind
+from app.domain import periods as domain_periods
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
@@ -170,11 +171,47 @@ def list_voucher_types(session: WriteCtx,
 @router.get("/financial-years")
 def list_financial_years(session: WriteCtx,
                          _perm=Depends(require_permission(authz.VOUCHERS_READ)),
-                         fy_repo=Depends(get_financial_year_repo)):
+                         fy_repo=Depends(get_financial_year_repo),
+                         voucher_repo=Depends(get_voucher_repo),
+                         voucher_type_repo=Depends(get_voucher_type_repo)):
     """Financial years for the active company (RLS-scoped). Clients use this to
-    pick the FY for the trial balance / vouchers views."""
-    rows = fy_repo.list_for_company(session.active_company_id)
-    return {"financial_years": [financial_year_dict(f) for f in rows]}
+    pick the FY for the trial balance / vouchers views. Each carries
+    ``is_earliest`` and its live ``opening`` voucher (plan 0010 K4)."""
+    company_id = session.active_company_id
+    rows = fy_repo.list_for_company(company_id)
+    earliest = min(rows, key=lambda f: f.start_date).id if rows else None
+    vtype = voucher_type_repo.find_by_code(company_id, coa.CODE_OPENING_BALANCE)
+    openings = (fy_close.live_openings(
+        voucher_repo.list_for_company(company_id), vtype.id)
+        if vtype is not None and rows else {})
+
+    def _row(f):
+        live = openings.get(f.id)
+        return {**financial_year_dict(f), "is_earliest": f.id == earliest,
+                "opening": {"status": "posted" if live else "none",
+                            "voucher_id": str(live.id) if live else None}}
+    return {"financial_years": [_row(f) for f in rows]}
+
+
+@router.get("/financial-years/{fy_id}/periods")
+def list_periods(fy_id: uuid.UUID, session: WriteCtx,
+                 _perm=Depends(require_permission(authz.VOUCHERS_READ)),
+                 fy_repo=Depends(get_financial_year_repo),
+                 period_repo=Depends(get_financial_period_repo)):
+    """The FY's 12 monthly periods, month 1..12, with dates + labels (K6)."""
+    fy = fy_repo.get(fy_id)
+    if fy is None or fy.company_id != session.active_company_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Financial year not found")
+    rows = sorted(period_repo.list_for_fy(fy.id), key=lambda p: p.month)
+    out = []
+    for p in rows:
+        start, end, label = domain_periods.period_bounds(
+            fy.start_date, fy.end_date, p.month)
+        out.append({**financial_period_dict(p),
+                    "start_date": start.isoformat(),
+                    "end_date": end.isoformat(), "label": label})
+    return {"periods": out}
 
 
 # ---------------------------------------------------------------------------

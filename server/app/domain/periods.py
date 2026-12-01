@@ -13,7 +13,7 @@ earnings) at FY close.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 # Period / FY statuses (mirror the DB string columns).
 PERIOD_OPEN = "open"
@@ -58,3 +58,21 @@ def date_in_range(start: date, end: date, entry_date: date) -> bool:
 def is_balance_sheet(nature: str) -> bool:
     """True for an asset/liability/equity ledger (carried forward at FY close)."""
     return nature in BALANCE_SHEET_NATURES
+
+
+_MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
+               "Oct", "Nov", "Dec")
+
+
+def period_bounds(fy_start: date, fy_end: date, month: int
+                  ) -> tuple[date, date, str]:
+    """``(start, end, label)`` of period ``month`` (1..12) of the FY starting
+    ``fy_start`` — e.g. ``(2026-04-01, 2026-04-30, "Apr 2026")`` for month 1 of
+    an April FY. The last period never runs past ``fy_end``."""
+    if not 1 <= month <= MONTHS_IN_FY:
+        raise ValueError(f"month must be 1..{MONTHS_IN_FY}, got {month}")
+    k = fy_start.month - 1 + (month - 1)
+    start = date(fy_start.year + k // 12, k % 12 + 1, 1)
+    k += 1
+    end = date(fy_start.year + k // 12, k % 12 + 1, 1) - timedelta(days=1)
+    return start, min(end, fy_end), f"{_MONTH_ABBR[start.month - 1]} {start.year}"
