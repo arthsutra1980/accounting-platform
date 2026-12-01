@@ -147,6 +147,7 @@ describe("Sidebar role hiding", () => {
       "Trial balance",
       "Vouchers",
       "New entry",
+      "Settings",
     ]);
     expect(quick()!.disabled).toBe(false);
     act(() => quick()!.click());
@@ -158,5 +159,7 @@ describe("Sidebar role hiding", () => {
     act(() => root.render(<Sidebar />));
     expect(links()).not.toContain("New entry");
     expect(quick()).toBeUndefined();
+    // Settings is readable by every role (company:read)
+    expect(links()).toContain("Settings");
   });
 });

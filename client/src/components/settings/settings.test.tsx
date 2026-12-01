@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "@/lib/api";
-import { K1_COMPANY } from "@/test/fixtures/company";
+import {
+  FY_CLOSED,
+  FY_NEXT,
+  FY_OPEN,
+  K1_COMPANY,
+  K6_PERIODS,
+  NO_BOOKS,
+} from "@/test/fixtures/company";
 import { STATE_OPTIONS } from "@/lib/states";
 import {
   button,
@@ -11,6 +18,7 @@ import {
   mount,
   submit,
   type,
+  $,
   unmount,
 } from "@/test/dom";
 
@@ -22,6 +30,11 @@ vi.mock("@/lib/api", async (original) => ({
   updateCompany: vi.fn(),
   listFinancialYears: vi.fn(),
   listPeriods: vi.fn(),
+  createFinancialYear: vi.fn(),
+  lockPeriod: vi.fn(),
+  unlockPeriod: vi.fn(),
+  closeFinancialYear: vi.fn(),
+  lockFinancialYear: vi.fn(),
   getOpeningBalances: vi.fn(),
   setOpeningBalances: vi.fn(),
   listLedgers: vi.fn(),
@@ -40,6 +53,11 @@ beforeEach(() => {
   vi.mocked(api.getCompany).mockReset().mockResolvedValue(K1_COMPANY);
   vi.mocked(api.listFinancialYears).mockReset().mockResolvedValue([]);
   vi.mocked(api.updateCompany).mockReset();
+  vi.mocked(api.listPeriods).mockReset().mockResolvedValue(K6_PERIODS);
+  vi.mocked(api.createFinancialYear).mockReset();
+  vi.mocked(api.lockPeriod).mockReset();
+  vi.mocked(api.closeFinancialYear).mockReset();
+  vi.mocked(api.lockFinancialYear).mockReset();
 });
 afterEach(() => unmount());
 
@@ -144,5 +162,127 @@ describe("Company tab (FE3)", () => {
     expect(codes.at(-2)).toBe("38");
     expect(codes.at(-1)).toBe("97");
     expect([...codes].sort()).toEqual(codes);
+  });
+});
+
+describe("Financial years tab (FE4)", () => {
+  const dialog = () => $<HTMLElement>('[role="dialog"]');
+  const yearsTab = () =>
+    mount(<SettingsView tab="financial-years" onTab={vi.fn()} />);
+
+  it("no books: Set up books posts the suggested Apr–Mar year", async () => {
+    vi.mocked(api.getCompany).mockResolvedValue(NO_BOOKS);
+    vi.mocked(api.createFinancialYear).mockResolvedValue({
+      id: "fy-1",
+      start_date: "2026-04-01",
+      end_date: "2027-03-31",
+      label: "FY 2026-27",
+      status: "open",
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:00:00"));
+    await yearsTab();
+    await click(button("Set up books"));
+    await submit(dialog()!.querySelector("form"));
+    vi.useRealTimers();
+    expect(api.createFinancialYear).toHaveBeenCalledWith({
+      label: "FY 2026-27",
+      start_date: "2026-04-01",
+      end_date: "2027-03-31",
+    });
+    expect(dialog()).toBeNull();
+  });
+
+  it("no books, no periods:manage: asks for the admin", async () => {
+    auth.role = "accountant";
+    vi.mocked(api.getCompany).mockResolvedValue(NO_BOOKS);
+    await yearsTab();
+    expect(button("Set up books")).toBeUndefined();
+    expect(host.textContent).toContain("Ask your admin to set up the books");
+  });
+
+  it("lists years with status and earliest tag; next year suggested after the latest", async () => {
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_NEXT, FY_OPEN]);
+    vi.mocked(api.createFinancialYear).mockRejectedValue(
+      new api.ApiError("x", 422, "start must be the day after FY 2027-28 ends")
+    );
+    await yearsTab();
+    const rows = [...host.querySelectorAll("[data-fy]")].map((r) =>
+      r.getAttribute("data-fy")
+    );
+    expect(rows).toEqual(["fy-1", "fy-2"]);
+    expect($("[data-fy=fy-1]")!.textContent).toContain("earliest");
+    await click(button("Create next year"));
+    expect((field<HTMLInputElement>("fyStart")).value).toBe("2028-04-01");
+    expect((field<HTMLInputElement>("fyLabel")).value).toBe("FY 2028-29");
+    await submit(dialog()!.querySelector("form"));
+    expect(dialog()!.textContent).toContain(
+      "start must be the day after FY 2027-28 ends"
+    );
+  });
+
+  it("auditor: no create / close / lock / month controls", async () => {
+    auth.role = "auditor";
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_OPEN]);
+    await yearsTab();
+    expect(button("Create next year")).toBeUndefined();
+    expect(button("Close year")).toBeUndefined();
+    await click(button("FY 2026-27"));
+    expect(host.querySelectorAll("[data-month]")).toHaveLength(12);
+    expect(button("Lock")).toBeUndefined();
+  });
+
+  it("locks a month with a reason", async () => {
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_OPEN]);
+    vi.mocked(api.lockPeriod).mockResolvedValue(K6_PERIODS[0]);
+    await yearsTab();
+    await click(button("FY 2026-27"));
+    const apr = $("[data-month='1']")!;
+    expect($("[data-month='9']")!.textContent).toContain("Unlock");
+    await click(button("Lock", apr));
+    await type("periodReason", "GST filed");
+    await submit(dialog()!.querySelector("form"));
+    expect(api.lockPeriod).toHaveBeenCalledWith("fy-1", 1, "GST filed");
+  });
+
+  it("Close year needs the next year, then closes into it", async () => {
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_OPEN]);
+    await yearsTab();
+    await click(button("Close year"));
+    expect(dialog()!.textContent).toContain("Create the next year first");
+    expect(button("Close year", dialog()!)!.disabled).toBe(true);
+
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_OPEN, FY_NEXT]);
+    vi.mocked(api.closeFinancialYear).mockResolvedValue(null);
+    await yearsTab();
+    await click(button("Close year"));
+    await submit(dialog()!.querySelector("form"));
+    expect(api.closeFinancialYear).toHaveBeenCalledWith("fy-1", "fy-2");
+  });
+
+  it("Final lock: fy:finalize only, on a closed year, typed label + reason", async () => {
+    vi.mocked(api.listFinancialYears).mockResolvedValue([FY_CLOSED, FY_NEXT]);
+    auth.role = "finance_manager";
+    await yearsTab();
+    expect(button("Final lock")).toBeUndefined();
+
+    auth.role = "ca_professional";
+    vi.mocked(api.lockFinancialYear).mockResolvedValue({
+      ...FY_CLOSED,
+      status: "locked",
+    });
+    await yearsTab();
+    await click(button("Final lock"));
+    const confirm = () => button("Lock for good", dialog()!)!;
+    expect(confirm().disabled).toBe(true);
+    await type("confirmLabel", "FY 2026-27");
+    expect(confirm().disabled).toBe(true); // reason still missing
+    await type("lockReason", "Audit signed off");
+    expect(confirm().disabled).toBe(false);
+    await submit(dialog()!.querySelector("form"));
+    expect(api.lockFinancialYear).toHaveBeenCalledWith("fy-1", {
+      confirm_label: "FY 2026-27",
+      reason: "Audit signed off",
+    });
   });
 });

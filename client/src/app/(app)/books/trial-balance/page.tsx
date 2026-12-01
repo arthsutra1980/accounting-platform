@@ -81,7 +81,7 @@ export default function TrialBalancePage() {
             >
               {years.data.map((y) => (
                 <option key={y.id} value={y.id}>
-                  FY {y.label}
+                  {y.label}
                 </option>
               ))}
             </select>

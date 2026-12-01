@@ -1,3 +1,6 @@
+import { Loader2 } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /** A white settings card with an optional title row. */
@@ -62,6 +65,70 @@ export function ReadRow({ label, value }: { label: string; value?: string }) {
       <span className="text-right text-[13.5px] font-medium text-fg">
         {value || "—"}
       </span>
+    </div>
+  );
+}
+
+/**
+ * A small modal for a confirm step (reason prompt, close, final lock). The
+ * server's refusal is shown inside it and the dialog stays open.
+ */
+export function Dialog({
+  title,
+  children,
+  confirmLabel,
+  confirmTone = "primary",
+  onConfirm,
+  onClose,
+  busy,
+  disabled,
+  error,
+}: {
+  title: string;
+  children?: React.ReactNode;
+  confirmLabel: string;
+  confirmTone?: "primary" | "danger";
+  onConfirm: () => void;
+  onClose: () => void;
+  busy?: boolean;
+  disabled?: boolean;
+  error?: string | null;
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-[60] grid place-items-center bg-black/30 p-4"
+      onMouseDown={onClose}
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!disabled && !busy) onConfirm();
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="w-full max-w-md space-y-3 rounded-[16px] border border-border bg-surface p-5 shadow-2xl"
+      >
+        <h2 className="font-display text-[17px] font-semibold">{title}</h2>
+        {children}
+        {error && <Notice tone="bad">{error}</Notice>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            variant={confirmTone}
+            disabled={disabled || busy}
+          >
+            {busy && <Loader2 className="size-4 animate-spin" />}
+            {confirmLabel}
+          </Button>
+        </div>
+      </form>
     </div>
   );
 }
