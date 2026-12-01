@@ -20,6 +20,7 @@ _ASYNC = "e5d2a9c14f73"
 _DEDUPE = "a8c4e1f6b250"
 _DISCARD = "b3f7a9d21c84"
 _CASH_BANK = "d4e8b1c7a920"     # plan 0009 BE2 data backfill
+_OPENING_DIFF = "f1a6c3d8e297"  # plan 0010 BE2 data backfill
 
 
 def _tenant_ids():
@@ -68,7 +69,8 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_CASH_BANK]
+    assert scripts.get_heads() == [_OPENING_DIFF]
+    assert scripts.get_revision(_OPENING_DIFF).down_revision == _CASH_BANK
     assert scripts.get_revision(_CASH_BANK).down_revision == _DISCARD
     assert scripts.get_revision(_DISCARD).down_revision == _DEDUPE
     assert scripts.get_revision(_DEDUPE).down_revision == _ASYNC
