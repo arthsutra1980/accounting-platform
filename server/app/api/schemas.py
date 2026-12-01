@@ -245,3 +245,15 @@ class RegenerateOpeningIn(FYCloseIn):
     """Re-derive the opening balances this (closed) FY carried into
     ``new_fy_id``."""
     reason: AuditReason
+
+
+# --- plan 0009: New entry (contract C3 / C4) ---------------------------------
+class LedgerCreateIn(BaseModel):
+    """``POST /ledgers`` (contract C3). Every field is a plain optional string so
+    the service owns validation and every 422 carries a string ``detail``;
+    fields irrelevant to ``kind`` are ignored (extra keys too)."""
+    kind: Optional[str] = None
+    name: Optional[str] = None
+    account_group_id: Optional[str] = None
+    gstin: Optional[str] = None
+    state_code: Optional[str] = None

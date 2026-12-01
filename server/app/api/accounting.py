@@ -37,9 +37,11 @@ from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 from app.services import authz, corrections, fy_close
+from app.services import ledgers as ledger_service
 from app.services import masters_seed, periods, posting, trial_balance, vouchers
 
 from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
+                      LedgerCreateIn,
                       PeriodActionIn, RegenerateOpeningIn, ReverseVoucherIn,
                       VoucherDraftEditIn, VoucherDraftIn, VoucherLineIn)
 from .security import require_permission, tenant_context
@@ -113,6 +115,38 @@ def list_ledgers(session: WriteCtx,
     return {"ledgers": [
         ledger_dict(x, ledger_kind.ledger_facts(x, groups, parties))
         for x in rows]}
+
+
+@router.post("/ledgers", status_code=201)
+def create_ledger(body: LedgerCreateIn, session: WriteCtx,
+                  _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
+                  ledger_repo=Depends(get_ledger_repo),
+                  group_repo=Depends(get_account_group_repo),
+                  party_repo=Depends(get_party_repo),
+                  audit_repo=Depends(get_audit_log_repo)):
+    """Create a bank / expense / customer / supplier ledger (contract C3).
+    Audited as ``ledger.create``; the response is the C1 ledger object."""
+    company_id = session.active_company_id
+    try:
+        led = ledger_service.create_ledger(
+            ledger_service.NewLedger(
+                kind=body.kind, name=body.name,
+                account_group_id=body.account_group_id, gstin=body.gstin,
+                state_code=body.state_code),
+            org_id=session.active_org_id, company_id=company_id,
+            actor_user_id=session.user_id, groups=group_repo,
+            ledgers=ledger_repo, parties=party_repo, audit_repo=audit_repo)
+    except ledger_service.LedgerInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except ledger_service.LedgerNameTaken as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except ledger_service.GroupNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    group = group_repo.get(led.account_group_id)
+    party = party_repo.get(led.party_id) if led.party_id else None
+    facts = ledger_kind.ledger_facts(
+        led, {group.id: group}, {party.id: party} if party else {})
+    return {"ledger": ledger_dict(led, facts)}
 
 
 @router.get("/account-groups")
