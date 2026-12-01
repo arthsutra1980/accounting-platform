@@ -24,6 +24,7 @@ Account-group names used as parents below MUST exist in ``DEFAULT_GROUPS``.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -198,3 +199,17 @@ def sales_nominal(rate: float) -> NominalSpec:
     """The sales nominal ledger for a GST rate (0 ⇒ exempted). Name mirrors
     ``config.sales_ledger`` exactly."""
     return NominalSpec(config.sales_ledger(rate), GRP_SALES)
+
+
+# Every name ``config.purchase_ledger`` / ``config.sales_ledger`` can produce
+# ("Purchase GST 18%", "Sales GST 0.25%", "Purchase exempted", …), compared
+# case-insensitively like the DB's unique ledger names (plan 0011).
+_INBOX_NOMINAL_RE = re.compile(
+    r"^(purchase|sales) (gst (0\.[0-9]*[1-9]|[1-9][0-9]*(\.[0-9]*[1-9])?)%"
+    r"|exempted)$")
+
+
+def is_inbox_nominal(name: Optional[str]) -> bool:
+    """True for a per-rate nominal name the inbox bridge resolves BY NAME —
+    such a ledger can't be renamed or moved, and the name is reserved."""
+    return bool(_INBOX_NOMINAL_RE.match((name or "").strip().casefold()))
