@@ -14,6 +14,7 @@ import {
   defaultEntryDate,
   emptyEntryForm,
   ENTRY_TYPES,
+  ledgersForSlot,
   toEntryIntent,
   type EntryForm,
 } from "@/lib/entry";
@@ -108,10 +109,22 @@ export function EntryBuilder({
         ))}
       </div>
 
+      {ledgers.isSuccess && noParties(form, all) && (
+        <p className="rounded-lg border border-border bg-brand-tint px-4 py-3 text-[13px] text-fg">
+          <b>Heads up:</b> this business has no{" "}
+          {form.type === "sales" || form.type === "receipt"
+            ? "customers"
+            : "suppliers"}{" "}
+          yet. Add one with <b>＋ New ledger</b> under the picker.
+        </p>
+      )}
+
       <div
         className={cn(
           "grid gap-5",
-          compact ? "md:grid-cols-2" : "lg:grid-cols-[minmax(300px,1fr)_minmax(320px,1fr)]"
+          compact
+            ? "md:grid-cols-2"
+            : "lg:grid-cols-[minmax(300px,1fr)_minmax(320px,1fr)]"
         )}
       >
         <div className="space-y-3 rounded-[var(--radius)] border border-border bg-surface p-4">
@@ -144,6 +157,11 @@ export function EntryBuilder({
     </div>
   );
 }
+
+/** The type's party picker would be empty (paying an expense needs no party). */
+const noParties = (form: EntryForm, ledgers: Ledger[]) =>
+  !(form.type === "payment" && form.payTo === "expense") &&
+  ledgersForSlot(ledgers, form.type, "party").length === 0;
 
 function TypeFields({
   form,

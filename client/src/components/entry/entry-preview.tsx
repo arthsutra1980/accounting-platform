@@ -14,8 +14,7 @@ export function EntryPreviewTable({ preview }: { preview: EntryPreview }) {
   return (
     <div className="space-y-3">
       <p className="text-[12.5px] text-muted">
-        Will post as{" "}
-        <b className="text-fg">{preview.voucher_type_name}</b> ·{" "}
+        Will post as <b className="text-fg">{preview.voucher_type_name}</b> ·{" "}
         {formatDisplayDate(preview.date) || preview.date} · number assigned on
         posting
       </p>

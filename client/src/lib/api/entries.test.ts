@@ -52,7 +52,8 @@ describe("entry API (plan 0009 contract v1)", () => {
   });
 
   it("previewEntry keeps a 422 detail for inline display", async () => {
-    const detail = "place_of_supply: party has no state code; pick intra or inter";
+    const detail =
+      "place_of_supply: party has no state code; pick intra or inter";
     mockFetch(422, { detail });
     const err = await previewEntry(INTENT).catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
@@ -81,7 +82,9 @@ describe("entry API (plan 0009 contract v1)", () => {
       name: "Cash",
     });
     mockFetch(409, { detail: "A ledger named Cash already exists" });
-    const err = await createLedger({ kind: "bank", name: "cash" }).catch((e) => e);
+    const err = await createLedger({ kind: "bank", name: "cash" }).catch(
+      (e) => e
+    );
     expect(err.status).toBe(409);
     expect(err.message).toBe("A ledger named Cash already exists");
   });

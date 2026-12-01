@@ -66,7 +66,10 @@ export function emptyEntryForm(type: EntryType, date: string): EntryForm {
  * positive amount. Text formatting only ("10000" → "10000.00"); no maths.
  */
 export function toMoneyString(raw: string): string | null {
-  const m = raw.trim().replace(/,/g, "").match(/^(\d+)(?:\.(\d{0,2}))?$/);
+  const m = raw
+    .trim()
+    .replace(/,/g, "")
+    .match(/^(\d+)(?:\.(\d{0,2}))?$/);
   if (!m) return null;
   const whole = m[1].replace(/^0+(?=\d)/, "");
   const frac = (m[2] ?? "").padEnd(2, "0");
@@ -183,8 +186,7 @@ export async function previewOrReason(
 }
 
 export type LedgerOutcome =
-  | { kind: "created"; ledger: Ledger }
-  | { kind: "refused"; message: string };
+  { kind: "created"; ledger: Ledger } | { kind: "refused"; message: string };
 
 export async function createLedgerOrReason(
   input: CreateLedgerInput
@@ -226,9 +228,18 @@ export async function saveEntry(
   if (mode !== "post" || !can(role, "vouchers:post"))
     return { kind: "saved", voucher: draft, posted: false };
   try {
-    return { kind: "saved", voucher: await postWithReason(draft.id), posted: true };
+    return {
+      kind: "saved",
+      voucher: await postWithReason(draft.id),
+      posted: true,
+    };
   } catch (err) {
     if (!(err instanceof ApiError)) throw err;
-    return { kind: "saved", voucher: draft, posted: false, postError: err.message };
+    return {
+      kind: "saved",
+      voucher: draft,
+      posted: false,
+      postError: err.message,
+    };
   }
 }

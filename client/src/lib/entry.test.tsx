@@ -36,8 +36,9 @@ vi.mock("@/lib/auth/auth-context", () => ({
   }),
 }));
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
-  true;
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
 
 const form = (patch: Partial<EntryForm>): EntryForm => ({
   ...emptyEntryForm("sales", "2026-04-30"),
@@ -49,17 +50,32 @@ describe("toEntryIntent", () => {
     expect(toEntryIntent(form({}), "fy-1")).toBeNull();
     expect(toEntryIntent(form({ partyLedgerId: "l-acme" }), "fy-1")).toBeNull();
     expect(
-      toEntryIntent(form({ partyLedgerId: "l-acme", taxableValue: "0" }), "fy-1")
+      toEntryIntent(
+        form({ partyLedgerId: "l-acme", taxableValue: "0" }),
+        "fy-1"
+      )
     ).toBeNull();
     expect(
-      toEntryIntent(form({ partyLedgerId: "l-acme", taxableValue: "100" }), null)
+      toEntryIntent(
+        form({ partyLedgerId: "l-acme", taxableValue: "100" }),
+        null
+      )
     ).toBeNull();
     expect(
-      toEntryIntent(form({ type: "receipt", partyLedgerId: "l-acme", amount: "5" }), "fy-1")
+      toEntryIntent(
+        form({ type: "receipt", partyLedgerId: "l-acme", amount: "5" }),
+        "fy-1"
+      )
     ).toBeNull(); // no cash/bank
     expect(
       toEntryIntent(
-        form({ type: "payment", payTo: "expense", partyLedgerId: "l-sun", amount: "5", cashBankLedgerId: "l-cash" }),
+        form({
+          type: "payment",
+          payTo: "expense",
+          partyLedgerId: "l-sun",
+          amount: "5",
+          cashBankLedgerId: "l-cash",
+        }),
         "fy-1"
       )
     ).toBeNull(); // paying an expense needs the expense ledger
@@ -68,7 +84,13 @@ describe("toEntryIntent", () => {
   it("sends only the fields of its type, money as 2-dp strings", () => {
     expect(
       toEntryIntent(
-        form({ partyLedgerId: "l-acme", taxableValue: "10000", placeOfSupply: "inter", amount: "9", narration: "  " }),
+        form({
+          partyLedgerId: "l-acme",
+          taxableValue: "10000",
+          placeOfSupply: "inter",
+          amount: "9",
+          narration: "  ",
+        }),
         "fy-1"
       )
     ).toEqual({
@@ -82,7 +104,15 @@ describe("toEntryIntent", () => {
     });
     expect(
       toEntryIntent(
-        form({ type: "payment", payTo: "expense", expenseLedgerId: "l-rent", partyLedgerId: "l-sun", amount: "2500.5", cashBankLedgerId: "l-cash", narration: "April rent" }),
+        form({
+          type: "payment",
+          payTo: "expense",
+          expenseLedgerId: "l-rent",
+          partyLedgerId: "l-sun",
+          amount: "2500.5",
+          cashBankLedgerId: "l-cash",
+          narration: "April rent",
+        }),
         "fy-1"
       )
     ).toEqual({
@@ -107,9 +137,15 @@ describe("toEntryIntent", () => {
   });
 
   it("pickers filter by kind; the date is clamped into the FY", () => {
-    expect(ledgersForSlot(ENTRY_LEDGERS, "receipt", "party").map((l) => l.id)).toEqual(["l-acme"]);
-    expect(ledgersForSlot(ENTRY_LEDGERS, "payment", "party").map((l) => l.id)).toEqual(["l-sun"]);
-    expect(ledgersForSlot(ENTRY_LEDGERS, "payment", "cashBank").map((l) => l.id)).toEqual(["l-cash", "l-hdfc"]);
+    expect(
+      ledgersForSlot(ENTRY_LEDGERS, "receipt", "party").map((l) => l.id)
+    ).toEqual(["l-acme"]);
+    expect(
+      ledgersForSlot(ENTRY_LEDGERS, "payment", "party").map((l) => l.id)
+    ).toEqual(["l-sun"]);
+    expect(
+      ledgersForSlot(ENTRY_LEDGERS, "payment", "cashBank").map((l) => l.id)
+    ).toEqual(["l-cash", "l-hdfc"]);
     expect(defaultEntryDate(FY, "2026-12-01")).toBe("2026-12-01");
     expect(defaultEntryDate(FY, "2027-06-01")).toBe("2027-03-31");
     expect(defaultEntryDate(FY, "2025-06-01")).toBe("2026-04-01");
@@ -117,7 +153,11 @@ describe("toEntryIntent", () => {
 });
 
 const INTENT: EntryIntent = toEntryIntent(
-  form({ partyLedgerId: "l-acme", taxableValue: "10000", placeOfSupply: "inter" }),
+  form({
+    partyLedgerId: "l-acme",
+    taxableValue: "10000",
+    placeOfSupply: "inter",
+  }),
   "fy-1"
 )!;
 
@@ -139,14 +179,18 @@ describe("saveEntry (save → post sequencing)", () => {
   });
 
   it("a checker's Save & post creates the draft first, then posts it", async () => {
-    const posted = { ...ENTRY_DRAFT, status: "posted" as const, number: "SAL/0001" };
+    const posted = {
+      ...ENTRY_DRAFT,
+      status: "posted" as const,
+      number: "SAL/0001",
+    };
     vi.mocked(api.postVoucher).mockResolvedValue(posted);
     const out = await saveEntry(INTENT, "post", "finance_manager");
     expect(api.createEntry).toHaveBeenCalledWith(INTENT);
     expect(api.postVoucher).toHaveBeenCalledWith("v-new");
-    expect(
-      vi.mocked(api.createEntry).mock.invocationCallOrder[0]
-    ).toBeLessThan(vi.mocked(api.postVoucher).mock.invocationCallOrder[0]);
+    expect(vi.mocked(api.createEntry).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(api.postVoucher).mock.invocationCallOrder[0]
+    );
     expect(out).toEqual({ kind: "saved", voucher: posted, posted: true });
   });
 

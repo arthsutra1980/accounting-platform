@@ -7,6 +7,7 @@ import * as api from "@/lib/api";
 import type { EntryPreview, EntryType } from "@/lib/api/types";
 import { PREVIEW_DEBOUNCE_MS } from "@/lib/books-queries";
 import {
+  ACCOUNT_GROUPS,
   ENTRY_LEDGERS,
   EXEMPT_SALES_PREVIEW,
   FY,
@@ -38,8 +39,9 @@ vi.mock("@/lib/auth/auth-context", () => ({
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
-  true;
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
 let host: HTMLDivElement;
@@ -69,14 +71,20 @@ const field = <T extends HTMLElement>(name: string) =>
 async function choose(name: string, value: string) {
   const el = field<HTMLSelectElement>(name);
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, value);
+    Object.getOwnPropertyDescriptor(
+      HTMLSelectElement.prototype,
+      "value"
+    )!.set!.call(el, value);
     el.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
 async function type(name: string, value: string) {
   const el = field<HTMLInputElement>(name);
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value"
+    )!.set!.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -122,7 +130,9 @@ async function fillSales(taxable = "10000") {
 describe("EntryBuilder — server-rendered preview (FE3)", () => {
   it("sends nothing until the entry is complete, and offers only customers for a Sale", async () => {
     await mount("sales");
-    const parties = [...field<HTMLSelectElement>("party").options].map((o) => o.value);
+    const parties = [...field<HTMLSelectElement>("party").options].map(
+      (o) => o.value
+    );
     expect(parties).toEqual(["", "l-acme"]);
     await type("taxableValue", "10000");
     await settlePreview();
@@ -155,27 +165,43 @@ describe("EntryBuilder — server-rendered preview (FE3)", () => {
 
   it("each type renders its preview lines as the server ordered them", async () => {
     const cases: [EntryType, EntryPreview, () => Promise<void>][] = [
-      ["purchase", PURCHASE_PREVIEW, async () => {
-        await choose("party", "l-sun");
-        await type("taxableValue", "999.99");
-        await choose("placeOfSupply", "intra");
-      }],
-      ["sales", EXEMPT_SALES_PREVIEW, async () => {
-        await choose("party", "l-acme");
-        await type("taxableValue", "1000");
-        await choose("gstRate", "0");
-      }],
-      ["receipt", RECEIPT_PREVIEW, async () => {
-        await choose("party", "l-acme");
-        await choose("cashBank", "l-hdfc");
-        await type("amount", "5000");
-      }],
-      ["payment", PAYMENT_PREVIEW, async () => {
-        await choose("payTo", "expense");
-        await choose("expense", "l-rent");
-        await choose("cashBank", "l-cash");
-        await type("amount", "2500");
-      }],
+      [
+        "purchase",
+        PURCHASE_PREVIEW,
+        async () => {
+          await choose("party", "l-sun");
+          await type("taxableValue", "999.99");
+          await choose("placeOfSupply", "intra");
+        },
+      ],
+      [
+        "sales",
+        EXEMPT_SALES_PREVIEW,
+        async () => {
+          await choose("party", "l-acme");
+          await type("taxableValue", "1000");
+          await choose("gstRate", "0");
+        },
+      ],
+      [
+        "receipt",
+        RECEIPT_PREVIEW,
+        async () => {
+          await choose("party", "l-acme");
+          await choose("cashBank", "l-hdfc");
+          await type("amount", "5000");
+        },
+      ],
+      [
+        "payment",
+        PAYMENT_PREVIEW,
+        async () => {
+          await choose("payTo", "expense");
+          await choose("expense", "l-rent");
+          await choose("cashBank", "l-cash");
+          await type("amount", "2500");
+        },
+      ],
     ];
     for (const [t, preview, fill] of cases) {
       vi.mocked(api.previewEntry).mockResolvedValue(preview);
@@ -187,8 +213,12 @@ describe("EntryBuilder — server-rendered preview (FE3)", () => {
       );
       expect(previewRows().map((r) => r.slice(1))).toEqual(
         preview.lines.map((l) => [
-          l.debit === "0.00" ? "—" : expect.stringContaining(l.debit.split(".")[1]),
-          l.credit === "0.00" ? "—" : expect.stringContaining(l.credit.split(".")[1]),
+          l.debit === "0.00"
+            ? "—"
+            : expect.stringContaining(l.debit.split(".")[1]),
+          l.credit === "0.00"
+            ? "—"
+            : expect.stringContaining(l.credit.split(".")[1]),
         ])
       );
       if (preview === PURCHASE_PREVIEW)
@@ -196,13 +226,21 @@ describe("EntryBuilder — server-rendered preview (FE3)", () => {
         expect(previewRows()).toContainEqual(["Round Off", "₹0.01", "—"]);
     }
     expect(api.previewEntry).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "payment", pay_to: "expense", expense_ledger_id: "l-rent" })
+      expect.objectContaining({
+        type: "payment",
+        pay_to: "expense",
+        expense_ledger_id: "l-rent",
+      })
     );
   });
 
   it("a 422 detail shows inline under the form", async () => {
     vi.mocked(api.previewEntry).mockRejectedValue(
-      new api.ApiError("generic", 422, "place_of_supply: party has no state code; pick intra or inter")
+      new api.ApiError(
+        "generic",
+        422,
+        "place_of_supply: party has no state code; pick intra or inter"
+      )
     );
     await mount("sales");
     await choose("party", "l-acme");
@@ -212,5 +250,104 @@ describe("EntryBuilder — server-rendered preview (FE3)", () => {
     expect(alert?.textContent).toBe(
       "place_of_supply: party has no state code; pick intra or inter"
     );
+  });
+});
+
+describe("EntryBuilder — ＋ New ledger (FE4)", () => {
+  const newLedgerButton = (slot: string) =>
+    host.querySelector<HTMLButtonElement>(`[data-new-ledger="${slot}"]`)!;
+  const dialog = () => host.querySelector('[role="dialog"]');
+  async function submitDialog() {
+    await act(async () => {
+      dialog()!
+        .querySelector("form")!
+        .dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true })
+        );
+    });
+    await flush();
+  }
+
+  it("creating a supplier sends C3 and selects the new ledger", async () => {
+    const created = {
+      ...ENTRY_LEDGERS[3],
+      id: "l-new",
+      name: "Nova Metals",
+      party_id: "p-new",
+    };
+    vi.mocked(api.createLedger)
+      .mockReset()
+      .mockImplementation(async () => {
+        // the server now lists it too
+        vi.mocked(api.listLedgers).mockResolvedValue([
+          ...ENTRY_LEDGERS,
+          created,
+        ]);
+        return created;
+      });
+    await mount("purchase");
+    act(() => newLedgerButton("party").click());
+    expect(dialog()?.getAttribute("aria-label")).toBe("New supplier");
+    await type("ledgerName", "  Nova Metals ");
+    await type("gstin", "27aaaaa0000a1z2");
+    await submitDialog();
+    expect(api.createLedger).toHaveBeenCalledWith({
+      kind: "supplier",
+      name: "Nova Metals",
+      gstin: "27AAAAA0000A1Z2",
+    });
+    expect(dialog()).toBeNull();
+    expect(field<HTMLSelectElement>("party").value).toBe("l-new");
+  });
+
+  it("a 409 shows the server's message and keeps the dialog open", async () => {
+    vi.mocked(api.createLedger)
+      .mockReset()
+      .mockRejectedValue(
+        new api.ApiError(
+          "x",
+          409,
+          "A ledger named HDFC Current A/c already exists"
+        )
+      );
+    await mount("receipt");
+    act(() => newLedgerButton("cashBank").click());
+    expect(dialog()?.getAttribute("aria-label")).toBe("New bank account");
+    await type("ledgerName", "hdfc current a/c");
+    await submitDialog();
+    expect(api.createLedger).toHaveBeenCalledWith({
+      kind: "bank",
+      name: "hdfc current a/c",
+    });
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe(
+      "A ledger named HDFC Current A/c already exists"
+    );
+  });
+
+  it("an expense ledger offers only expense groups", async () => {
+    vi.mocked(api.listAccountGroups)
+      .mockReset()
+      .mockResolvedValue(ACCOUNT_GROUPS);
+    await mount("payment");
+    await choose("payTo", "expense");
+    act(() => newLedgerButton("expense").click());
+    await flush();
+    const groups = [...field<HTMLSelectElement>("groupId").options].map(
+      (o) => o.textContent
+    );
+    expect(groups).toEqual([
+      "Indirect Expenses (default)",
+      "Indirect Expenses",
+      "Direct Expenses",
+    ]);
+  });
+
+  it("shows the heads-up note when the type has no parties yet", async () => {
+    vi.mocked(api.listLedgers).mockResolvedValue(
+      ENTRY_LEDGERS.filter((l) => l.kind !== "customer")
+    );
+    await mount("sales");
+    expect(host.textContent).toContain("this business has no customers yet");
   });
 });

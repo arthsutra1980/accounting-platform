@@ -14,6 +14,7 @@ import type {
   CreateLedgerInput,
   EntryIntent,
   FinancialYearInput,
+  Ledger,
   VoucherStatus,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -154,10 +155,13 @@ export function useCreateLedger() {
   return useMutation({
     mutationFn: (input: CreateLedgerInput) => createLedgerOrReason(input),
     onSuccess: (outcome) => {
-      if (outcome.kind === "created")
-        return qc.invalidateQueries({
-          queryKey: [...bookKeys.company(activeCompany?.id ?? null), "ledgers"],
-        });
+      if (outcome.kind !== "created") return;
+      const key = [...bookKeys.company(activeCompany?.id ?? null), "ledgers"];
+      // in the list at once, so the picker can select it before the refetch
+      qc.setQueryData<Ledger[]>(key, (old) =>
+        old ? [...old, outcome.ledger] : [outcome.ledger]
+      );
+      return qc.invalidateQueries({ queryKey: key });
     },
   });
 }
