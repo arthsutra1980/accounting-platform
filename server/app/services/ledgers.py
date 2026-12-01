@@ -29,7 +29,8 @@ from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerRepo
-from app.ports.party_repo import DuplicatePartyName, PartyRepo
+from app.ports.party_repo import (DuplicatePartyGstin, DuplicatePartyName,
+                                  PartyRepo)
 
 ENTITY_LEDGER = "ledger"
 ACTION_LEDGER_CREATE = "ledger.create"
@@ -159,6 +160,8 @@ def create_ledger(body: NewLedger, *, org_id: uuid.UUID,
         except DuplicatePartyName as exc:
             raise LedgerNameTaken(
                 f"a party named {name!r} already exists") from exc
+        except DuplicatePartyGstin as exc:
+            raise LedgerNameTaken(str(exc)) from exc
 
     try:
         led = ledgers.create(

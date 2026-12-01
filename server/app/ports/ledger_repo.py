@@ -3,8 +3,8 @@
 Tenant-data under RLS. A ledger belongs to one account group; a system ledger
 carries a stable ``code`` (the resolution key used by the C5 bridge + reports);
 a per-party AR/AP control ledger carries ``party_id`` (→ its ``parties`` row).
-Ledger names are unique within a company — a duplicate raises
-``DuplicateLedgerName``. ``find_by_code`` / ``find_by_name`` make seeding +
+Ledger names are unique within a company case-insensitively (DB index on
+``lower(name)``, plan 0011 BE2) — a duplicate raises ``DuplicateLedgerName``. ``find_by_code`` / ``find_by_name`` make seeding +
 per-rate-nominal resolution idempotent (find-or-create).
 """
 from __future__ import annotations
@@ -28,7 +28,13 @@ class LedgerRepo(Protocol):
         ...
 
     def find_by_name(self, company_id: uuid.UUID,
-                     name: str) -> Optional[Ledger]: ...
+                     name: str) -> Optional[Ledger]:
+        """The ledger with this name, compared case-insensitively."""
+        ...
+
+    def find_by_party(self, party_id: uuid.UUID) -> Optional[Ledger]:
+        """The party's control ledger (``ledgers.party_id``), if any."""
+        ...
 
     def find_by_code(self, company_id: uuid.UUID,
                      code: str) -> Optional[Ledger]:

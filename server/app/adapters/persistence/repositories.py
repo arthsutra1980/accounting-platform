@@ -28,10 +28,17 @@ from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.ledger_entry_repo import LedgerBalance, LedgerEntryInput
 from app.ports.ledger_repo import DuplicateLedgerName
-from app.ports.party_repo import DuplicatePartyName
+from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 
 from . import models as m
+
+
+def _violated(exc: IntegrityError) -> str:
+    """The name of the constraint/index an IntegrityError violated ('' if the
+    driver does not say)."""
+    diag = getattr(getattr(exc, "orig", None), "diag", None)
+    return getattr(diag, "constraint_name", None) or ""
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +861,15 @@ class SqlAccountGroupRepo:
         return _account_group(g)
 
 
+def _party_clash(exc: IntegrityError, *, name: str,
+                 gstin: Optional[str]) -> ValueError:
+    if _violated(exc) == "uq_parties_company_gstin":
+        return DuplicatePartyGstin(
+            f"A party with GSTIN {gstin} already exists in this company.")
+    return DuplicatePartyName(
+        f"A party named {name!r} already exists in this company.")
+
+
 class SqlPartyRepo:
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -864,8 +880,18 @@ class SqlPartyRepo:
 
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[dto.Party]:
+        # case-insensitive; served by uq_parties_company_lower_name
         p = self._s.scalar(select(m.Party).where(
-            m.Party.company_id == company_id, m.Party.name == name))
+            m.Party.company_id == company_id,
+            func.lower(m.Party.name) == func.lower(name)))
+        return _party(p) if p else None
+
+    def find_by_gstin(self, company_id: uuid.UUID,
+                      gstin: str) -> Optional[dto.Party]:
+        if not gstin:
+            return None
+        p = self._s.scalar(select(m.Party).where(
+            m.Party.company_id == company_id, m.Party.gstin == gstin))
         return _party(p) if p else None
 
     def list_for_company(self, company_id: uuid.UUID) -> List[dto.Party]:
@@ -895,8 +921,7 @@ class SqlPartyRepo:
                 self._s.add(p)
                 self._s.flush()
         except IntegrityError as exc:
-            raise DuplicatePartyName(
-                f"A party named {name!r} already exists in this company.") from exc
+            raise _party_clash(exc, name=name, gstin=gstin) from exc
         self._s.refresh(p)
         return _party(p)
 
@@ -917,8 +942,14 @@ class SqlLedgerRepo:
 
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[dto.Ledger]:
+        # case-insensitive; served by uq_ledgers_company_lower_name
         x = self._s.scalar(select(m.Ledger).where(
-            m.Ledger.company_id == company_id, m.Ledger.name == name))
+            m.Ledger.company_id == company_id,
+            func.lower(m.Ledger.name) == func.lower(name)))
+        return _ledger(x) if x else None
+
+    def find_by_party(self, party_id: uuid.UUID) -> Optional[dto.Ledger]:
+        x = self._s.scalar(select(m.Ledger).where(m.Ledger.party_id == party_id))
         return _ledger(x) if x else None
 
     def find_by_code(self, company_id: uuid.UUID,
