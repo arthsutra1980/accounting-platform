@@ -64,7 +64,7 @@ def _regen(client, prior, new, reason=WHY):
                        json={"new_fy_id": new, "reason": reason})
 
 
-def _lock(client, fy_id, reason=WHY, label="2026-27"):
+def _lock(client, fy_id, reason=WHY, label="FY 2026-27"):
     return client.post(f"/api/v1/financial-years/{fy_id}/lock",
                        json={"confirm_label": label, "reason": reason})
 
@@ -131,10 +131,10 @@ def _net(client, fy_id, code=coa.CODE_SUNDRY_DEBTORS):
 
 # --- D2.1: final lock --------------------------------------------------------
 @pytest.mark.parametrize("payload", [
-    {"confirm_label": "2026-27", "reason": ""},
-    {"confirm_label": "2026-27", "reason": "          "},
-    {"confirm_label": "2026-27", "reason": "  ok  "},
-    {"confirm_label": "2026-27"},
+    {"confirm_label": "FY 2026-27", "reason": ""},
+    {"confirm_label": "FY 2026-27", "reason": "          "},
+    {"confirm_label": "FY 2026-27", "reason": "  ok  "},
+    {"confirm_label": "FY 2026-27"},
     {"reason": WHY},
     {"confirm_label": "2025-26", "reason": WHY},
 ])

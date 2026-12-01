@@ -169,6 +169,11 @@ def client(engine, monkeypatch, tmp_path):
     main.app.dependency_overrides[deps.get_identity_provider] = lambda: idp
     main.app.dependency_overrides[deps.get_email_sender] = lambda: emails
     main.app.dependency_overrides[deps.get_extractor] = lambda: _FakeExtractor()
+    # Plan 0010 K3: a new company's first FY defaults to the Indian FY of
+    # "today" — pin the clock so API tests always get FY 2026-27.
+    import datetime as _dt
+    from app.services import company_setup
+    monkeypatch.setattr(company_setup, "today", lambda: _dt.date(2026, 12, 1))
     # jobs run outside FastAPI's injection: hand them the same override
     monkeypatch.setattr(
         deps, "get_job_extractor",

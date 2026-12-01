@@ -596,7 +596,7 @@ def test_every_engine_route_refuses_another_companys_ids(client):
             ("POST", f"financial-years/{fy_b}/close",
              {"new_fy_id": fy_a}, 404),
             ("POST", f"financial-years/{fy_a}/lock",
-             {"confirm_label": "2026-27", **reason_long}, 404),
+             {"confirm_label": "FY 2026-27", **reason_long}, 404),
             ("POST", f"financial-years/{fy_a}/regenerate-opening",
              {"new_fy_id": fy_b, **reason_long}, 404),
             ("POST", f"financial-years/{fy_b}/regenerate-opening",
@@ -630,7 +630,7 @@ _PROBES = {
     "discard": ("DELETE", "documents/{b_doc}", None),
     "requeue": ("POST", "documents/{b_doc}/requeue", None),
     "fy-lock": ("POST", "financial-years/{b_prior}/lock",
-                {"confirm_label": "2026-27", "reason": _WHY}),
+                {"confirm_label": "FY 2026-27", "reason": _WHY}),
     "regenerate": ("POST", "financial-years/{b_prior}/regenerate-opening",
                    {"new_fy_id": "{b_new}", "reason": _WHY}),
     "regenerate-foreign-prior": (

@@ -36,7 +36,7 @@ from app.domain import ledger_kind
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
-from app.services import authz, corrections, fy_close
+from app.services import authz, company_setup, corrections, fy_close
 from app.services import ledgers as ledger_service
 from app.services import masters_seed, periods, posting, trial_balance, vouchers
 
@@ -384,6 +384,14 @@ def create_financial_year(body: FinancialYearIn, session: WriteCtx,
     if fy_repo.find_by_label(session.active_company_id, body.label) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"Financial year {body.label!r} already exists")
+    start_date = _parse_date(body.start_date, "start_date")
+    end_date = _parse_date(body.end_date, "end_date")
+    # K5 (plan 0010): years are contiguous — no gap, no overlap.
+    try:
+        company_setup.check_contiguous(
+            fy_repo.list_for_company(session.active_company_id), start_date)
+    except company_setup.FYInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     # Masters-lite seed (idempotent) so ledgers + voucher types exist (C0.4).
     masters_seed.seed_company_masters(
         org_id=session.active_org_id, company_id=session.active_company_id,
@@ -391,8 +399,7 @@ def create_financial_year(body: FinancialYearIn, session: WriteCtx,
     fy = periods.create_financial_year(
         fy_repo=fy_repo, period_repo=period_repo,
         org_id=session.active_org_id, company_id=session.active_company_id,
-        start_date=_parse_date(body.start_date, "start_date"),
-        end_date=_parse_date(body.end_date, "end_date"), label=body.label)
+        start_date=start_date, end_date=end_date, label=body.label)
     return {"financial_year": financial_year_dict(fy)}
 
 
