@@ -27,7 +27,8 @@ from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
-from app.ports.ledger_entry_repo import LedgerBalance, LedgerEntryInput
+from app.ports.ledger_entry_repo import (LedgerBalance, LedgerEntryInput,
+                                         NamedEntry, StatementLine)
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
@@ -1451,6 +1452,43 @@ class SqlLedgerEntryRepo:
         return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
                               credit_total=Decimal(c))
                 for lid, d, c in self._s.execute(stmt)]
+
+
+    def statement_lines(self, ledger_id: uuid.UUID, fy_id: uuid.UUID, *,
+                        date_from: date, date_to: date,
+                        limit: int) -> List[StatementLine]:
+        le, v, vt = m.LedgerEntry, m.Voucher, m.VoucherType
+        stmt = (select(le.entry_date, le.voucher_id, le.line_no, le.debit,
+                       le.credit, le.narration, v.number, v.status,
+                       v.narration, vt.name, v.posted_at)
+                .join(v, v.id == le.voucher_id)
+                .join(vt, vt.id == v.voucher_type_id)
+                .where(le.ledger_id == ledger_id, le.fy_id == fy_id,
+                       le.entry_date >= date_from, le.entry_date <= date_to,
+                       vt.code != CODE_OPENING_BALANCE)
+                .order_by(le.entry_date, v.posted_at, le.voucher_id,
+                          le.line_no)
+                .limit(limit))
+        return [StatementLine(
+            entry_date=r[0], voucher_id=r[1], line_no=r[2], debit=r[3],
+            credit=r[4], narration=r[5], voucher_number=r[6],
+            voucher_status=r[7], voucher_narration=r[8],
+            voucher_type_name=r[9], posted_at=r[10])
+            for r in self._s.execute(stmt)]
+
+    def named_entries(self, voucher_ids: Collection[uuid.UUID]
+                      ) -> List[NamedEntry]:
+        if not voucher_ids:
+            return []
+        le = m.LedgerEntry
+        stmt = (select(le.voucher_id, le.line_no, le.ledger_id, m.Ledger.name,
+                       le.debit, le.credit)
+                .join(m.Ledger, m.Ledger.id == le.ledger_id)
+                .where(le.voucher_id.in_(list(voucher_ids)))
+                .order_by(le.voucher_id, le.line_no))
+        return [NamedEntry(voucher_id=a, line_no=b, ledger_id=c, ledger_name=d,
+                           debit=e, credit=f)
+                for a, b, c, d, e, f in self._s.execute(stmt)]
 
 
 # ---------------------------------------------------------------------------

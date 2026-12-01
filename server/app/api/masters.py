@@ -9,8 +9,10 @@ return nothing, and the service checks the company).
 """
 from __future__ import annotations
 
+import re
 import uuid
 from contextlib import contextmanager
+from datetime import date
 from typing import Annotated, Any, Optional
 
 from fastapi import (APIRouter, Body, Depends, HTTPException, Query, Response,
@@ -20,9 +22,11 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_financial_year_repo, get_ledger_entry_repo,
                       get_ledger_repo, get_party_repo)
 from app.ports.session_store import SessionData
+from app.domain import ledger_kind
 from app.services import authz
 from app.services import ledger_balances as lb
 from app.services import masters as masters_service
+from app.services import trial_balance
 
 from .security import require_permission, tenant_context
 from .serializers import ledger_dict
@@ -225,3 +229,56 @@ def delete_party(party_id: str, session: Ctx,
             pid, company_id=company_id, actor_user_id=session.user_id,
             ledgers=ledger_repo, parties=party_repo, audit_repo=audit_repo)
     return Response(status_code=204)
+
+
+# --- M7 statement ----------------------------------------------------------------------
+_ISO_DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+
+def _query_date(value: Optional[str], field: str) -> Optional[date]:
+    if value is None or value == "":
+        return None
+    try:
+        if not _ISO_DATE.match(value):
+            raise ValueError(value)
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"{field} must be a date (YYYY-MM-DD)") from exc
+
+
+@router.get("/ledgers/{ledger_id}/statement")
+def get_ledger_statement(
+        ledger_id: str, session: Ctx,
+        _perm=Depends(require_permission(authz.REPORTS_READ)),
+        fy_repo=Depends(get_financial_year_repo),
+        ledger_repo=Depends(get_ledger_repo),
+        group_repo=Depends(get_account_group_repo),
+        party_repo=Depends(get_party_repo),
+        entry_repo=Depends(get_ledger_entry_repo),
+        fy_id: Optional[str] = Query(None),
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None)):
+    """M7: one ledger's statement for a FY / date range — opening row,
+    rows with running balance + particulars, totals and closing."""
+    company_id = _company(session)
+    lid = _uuid_or_404(ledger_id, "Ledger")
+    with _write_errors():
+        led = masters_service.company_ledger(ledger_repo, company_id, lid)
+    fy = _fy(fy_repo, company_id, fy_id)
+    start, end = _query_date(from_, "from"), _query_date(to, "to")
+    try:
+        body = trial_balance.ledger_statement(
+            entry_repo=entry_repo, ledger_id=led.id, fy=fy, date_from=start,
+            date_to=end)
+    except trial_balance.StatementInputError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    groups = ledger_kind.by_id(group_repo.list_for_company(company_id))
+    party = party_repo.get(led.party_id) if led.party_id else None
+    facts = ledger_kind.ledger_facts(led, groups,
+                                     {party.id: party} if party else {})
+    return {"statement": {
+        "ledger": {"id": str(led.id), "name": led.name,
+                   "group_name": facts["group_name"],
+                   "nature": facts["nature"], "kind": facts["kind"]},
+        **body}}

@@ -37,6 +37,37 @@ class LedgerBalance:
 
 
 @dataclass(frozen=True)
+class StatementLine:
+    """One posted line of a ledger with its voucher's header facts (the
+    ledger statement, plan 0011 M7)."""
+
+    entry_date: date_t
+    voucher_id: uuid.UUID
+    line_no: int
+    debit: Decimal
+    credit: Decimal
+    narration: Optional[str]            # the line's own
+    voucher_number: Optional[str]
+    voucher_status: str
+    voucher_narration: Optional[str]
+    voucher_type_name: str
+    posted_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
+class NamedEntry:
+    """A posted line of some voucher with its ledger's name (statement
+    particulars)."""
+
+    voucher_id: uuid.UUID
+    line_no: int
+    ledger_id: uuid.UUID
+    ledger_name: str
+    debit: Decimal
+    credit: Decimal
+
+
+@dataclass(frozen=True)
 class LedgerEntryInput:
     """One posted journal line to append (already Decimal-quantized). ``line_no``
     mirrors the source draft line; ``period_id`` is NULL until C3 wires periods."""
@@ -98,4 +129,18 @@ class LedgerEntryRepo(Protocol):
         those, None = all. ``before`` keeps entries dated strictly before it;
         ``ledger_ids`` limits the ledgers. Ledgers with no matching entry are
         absent."""
+        ...
+
+    def statement_lines(self, ledger_id: uuid.UUID, fy_id: uuid.UUID, *,
+                        date_from: date_t, date_to: date_t,
+                        limit: int) -> List[StatementLine]:
+        """The ledger's posted lines in the FY dated ``date_from..date_to``,
+        EXCLUDING ``OPENING_BALANCE``-type vouchers, ordered by date, voucher
+        ``posted_at``, line_no; at most ``limit`` rows (one query)."""
+        ...
+
+    def named_entries(self, voucher_ids: Collection[uuid.UUID]
+                      ) -> List[NamedEntry]:
+        """Every posted line of these vouchers with its ledger name, ordered
+        by voucher then line_no (one query)."""
         ...
