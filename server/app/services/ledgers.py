@@ -22,9 +22,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.domain import coa
-from app.domain.config import STATE_CODES
+from app.domain import party_fields as pf
 from app.domain.ledger_kind import group_lineage
-from app.domain.validate import validate_gstin
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
@@ -36,7 +35,7 @@ ENTITY_LEDGER = "ledger"
 ACTION_LEDGER_CREATE = "ledger.create"
 
 CREATABLE_KINDS = ("bank", "expense", "customer", "supplier")
-MAX_NAME_LEN = 120
+MAX_NAME_LEN = pf.NAME_MAX_LEN
 
 
 class LedgerInputError(ValueError):
@@ -61,33 +60,27 @@ class NewLedger:
 
 
 def _clean_name(name: Optional[str]) -> str:
-    cleaned = (name or "").strip()
-    if not cleaned:
-        raise LedgerInputError("name must not be blank")
-    if len(cleaned) > MAX_NAME_LEN:
-        raise LedgerInputError(
-            f"name must be at most {MAX_NAME_LEN} characters")
-    return cleaned
+    try:
+        return pf.clean_name(name, max_len=MAX_NAME_LEN)
+    except pf.FieldError as exc:
+        raise LedgerInputError(str(exc)) from exc
 
 
 def _party_identity(gstin: Optional[str],
                     state_code: Optional[str]) -> tuple[Optional[str], str]:
     """(normalised gstin or None, state_code) for a customer/supplier."""
-    raw = (gstin or "").strip()
-    if raw:
-        g = raw.upper().replace(" ", "")
-        ok, reason = validate_gstin(g)
-        if not ok:
-            raise LedgerInputError(f"gstin: {reason}")
-        return g, g[:2]
-    sc = (state_code or "").strip()
-    if not sc:
-        raise LedgerInputError(
-            "state_code is required for a party without a gstin")
-    if len(sc) != 2 or not sc.isdigit() or sc not in STATE_CODES:
-        raise LedgerInputError(
-            f"state_code {sc!r} is not a valid 2-digit GST state code")
-    return None, sc
+    try:
+        g = pf.normalise_gstin(gstin)
+        if g:
+            pf.check_gstin(g)
+            return g, pf.gstin_state(g)
+        sc = (state_code or "").strip()
+        if not sc:
+            raise LedgerInputError(
+                "state_code is required for a party without a gstin")
+        return None, pf.check_state_code(sc)
+    except pf.FieldError as exc:
+        raise LedgerInputError(str(exc)) from exc
 
 
 def _require_group(groups: AccountGroupRepo, company_id: uuid.UUID,
