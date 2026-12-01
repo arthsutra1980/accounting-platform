@@ -85,6 +85,21 @@ export const ACCOUNT_GROUPS: AccountGroup[] = [
     nature: "expense",
     is_system: true,
   },
+  // K11 (plan 0010): expense nature, but never offered for an expense ledger
+  {
+    id: "g-pur",
+    parent_id: null,
+    name: "Purchase Accounts",
+    nature: "expense",
+    is_system: true,
+  },
+  {
+    id: "g-pur-imp",
+    parent_id: "g-pur",
+    name: "Import Purchases",
+    nature: "expense",
+    is_system: false,
+  },
   {
     id: "g-bank",
     parent_id: "g-ca",

@@ -184,6 +184,19 @@ describe("postWithReason", () => {
   });
 });
 
+describe("posting a draft refused by the cash rule (K10)", () => {
+  it("says why, with the server's message", async () => {
+    const message =
+      "Cash would go ₹1,000.00 below zero on 1-Dec-2026. Record the cash coming in first.";
+    serve({
+      "POST /api/v1/vouchers/v-1/post": { status: 409, body: { detail: message } },
+    });
+    await expect(postWithReason("v-1")).rejects.toThrow(
+      `Couldn't post this voucher: ${message}`
+    );
+  });
+});
+
 describe("listFinancialYears", () => {
   it("reads the K4 list route", async () => {
     const years = [{ id: "fy-1", label: "FY 2026-27" }];

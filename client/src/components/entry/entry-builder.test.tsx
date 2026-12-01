@@ -8,6 +8,12 @@ import * as api from "@/lib/api";
 import type { EntryPreview, EntryType } from "@/lib/api/types";
 import { PREVIEW_DEBOUNCE_MS } from "@/lib/books-queries";
 import {
+  BANK_WARN,
+  CASH_OK,
+  K9_BLOCK,
+  paymentWith,
+} from "@/test/fixtures/company";
+import {
   ACCOUNT_GROUPS,
   ENTRY_DRAFT,
   ENTRY_LEDGERS,
@@ -329,7 +335,7 @@ describe("EntryBuilder — ＋ New ledger (FE4)", () => {
     );
   });
 
-  it("an expense ledger offers only expense groups", async () => {
+  it("an expense ledger offers only expense groups, never Purchase Accounts (K11)", async () => {
     vi.mocked(api.listAccountGroups)
       .mockReset()
       .mockResolvedValue(ACCOUNT_GROUPS);
@@ -435,5 +441,65 @@ describe("EntryBuilder — save actions (FE5)", () => {
     expect(
       [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent)
     ).toContain("date: outside FY 2026-27");
+  });
+});
+
+describe("EntryBuilder — cash controls (plan 0010 FE6)", () => {
+  async function payRent(preview: EntryPreview) {
+    vi.mocked(api.previewEntry).mockResolvedValue(preview);
+    await mount("payment");
+    await choose("payTo", "expense");
+    await choose("expense", "l-rent");
+    await choose("cashBank", "l-cash");
+    await type("amount", "2500");
+    await settlePreview();
+  }
+  const check = () => host.querySelector("[data-balance-check]");
+
+  beforeEach(() => {
+    auth.role = "finance_manager";
+  });
+
+  it("ok: a muted line with the server's balance after", async () => {
+    await payRent(paymentWith(CASH_OK));
+    expect(check()!.getAttribute("data-balance-check")).toBe("ok");
+    expect(check()!.textContent).toBe("Cash after this: ₹47,500.00");
+    expect(button("Save & post")!.disabled).toBe(false);
+  });
+
+  it("warn: the bank overdraft note, posting still allowed", async () => {
+    await payRent(paymentWith(BANK_WARN));
+    expect(check()!.getAttribute("data-balance-check")).toBe("warn");
+    expect(check()!.textContent).toBe(BANK_WARN.message);
+    expect(button("Save & post")!.disabled).toBe(false);
+  });
+
+  it("block: the red message; Save & post disabled, Save draft enabled", async () => {
+    await payRent(paymentWith(K9_BLOCK));
+    expect(check()!.getAttribute("data-balance-check")).toBe("block");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe(
+      K9_BLOCK.message
+    );
+    expect(button("Save & post")!.disabled).toBe(true);
+    expect(button("Save draft")!.disabled).toBe(false);
+  });
+
+  it("Pay an expense offers only kind=expense (not purchase/sales nominals)", async () => {
+    vi.mocked(api.listLedgers).mockResolvedValue([
+      ...ENTRY_LEDGERS,
+      {
+        ...ENTRY_LEDGERS[4],
+        id: "l-pur",
+        name: "Purchase GST 18%",
+        kind: "purchase",
+        group_name: "Purchase Accounts",
+      },
+    ]);
+    await mount("payment");
+    await choose("payTo", "expense");
+    const options = [...field<HTMLSelectElement>("expense").options].map(
+      (o) => o.value
+    );
+    expect(options).toEqual(["", "l-rent"]);
   });
 });

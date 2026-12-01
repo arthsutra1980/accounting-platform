@@ -20,7 +20,7 @@ import {
 } from "@/lib/entry";
 import { cn, todayIso } from "@/lib/utils";
 
-import { EntryPreviewPanel } from "./entry-preview";
+import { EntryPreviewPanel, postBlocked } from "./entry-preview";
 import { Field, FIELD, Select } from "./fields";
 import { LedgerPicker } from "./ledger-picker";
 import { SaveActions } from "./save-actions";
@@ -163,6 +163,10 @@ export function EntryBuilder({
                 !preview.settling &&
                 preview.data?.kind === "preview" &&
                 preview.data.preview.balanced
+              }
+              postBlocked={
+                preview.data?.kind === "preview" &&
+                postBlocked(preview.data.preview)
               }
               onSaved={onSaved}
             />

@@ -1,8 +1,9 @@
-import { Loader2 } from "lucide-react";
+import { Loader2, OctagonAlert, TriangleAlert } from "lucide-react";
 
 import { Amount } from "@/components/books/amount";
 import { BalancedBadge } from "@/components/books/pills";
-import type { EntryPreview } from "@/lib/api/types";
+import type { BalanceCheck, EntryPreview } from "@/lib/api/types";
+import { money } from "@/lib/money";
 import type { PreviewOutcome } from "@/lib/entry";
 import { formatDisplayDate } from "@/lib/utils";
 
@@ -68,9 +69,54 @@ export function EntryPreviewTable({ preview }: { preview: EntryPreview }) {
       {preview.note && (
         <p className="text-[12.5px] text-muted">{preview.note}</p>
       )}
+      <BalanceChecks checks={preview.balance_checks ?? []} />
     </div>
   );
 }
+
+/**
+ * K9: the server's cash/bank projection, as it says it. `block` (cash below
+ * zero) also disables Save & post; `warn` (bank overdraft) only informs.
+ */
+export function BalanceChecks({ checks }: { checks: BalanceCheck[] }) {
+  if (checks.length === 0) return null;
+  return (
+    <ul className="space-y-1.5">
+      {checks.map((c) => (
+        <li key={c.ledger_id} data-balance-check={c.status}>
+          {c.status === "ok" ? (
+            <p className="text-[12.5px] text-muted">
+              {c.ledger_name} after this:{" "}
+              <span className="tabular text-fg">
+                {money(c.balance_after).formatted}
+              </span>
+            </p>
+          ) : (
+            <p
+              role={c.status === "block" ? "alert" : undefined}
+              className={
+                c.status === "block"
+                  ? "flex gap-2 rounded-lg bg-danger-bg px-3 py-2 text-[13px] text-danger-fg"
+                  : "flex gap-2 rounded-lg bg-warning-bg px-3 py-2 text-[13px] text-warning-fg"
+              }
+            >
+              {c.status === "block" ? (
+                <OctagonAlert className="mt-0.5 size-4 shrink-0" />
+              ) : (
+                <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+              )}
+              <span>{c.message}</span>
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Some cash ledger would go below zero: the entry may be saved, not posted. */
+export const postBlocked = (preview: EntryPreview | undefined) =>
+  !!preview?.balance_checks?.some((c) => c.status === "block");
 
 /** The right-hand "Entry preview" panel for whatever state the intent is in. */
 export function EntryPreviewPanel({

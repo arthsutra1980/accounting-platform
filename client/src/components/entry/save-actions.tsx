@@ -20,11 +20,14 @@ import type { SaveMode } from "@/lib/entry";
 export function SaveActions({
   intent,
   ready,
+  postBlocked = false,
   onSaved,
 }: {
   intent: EntryIntent | null;
   /** the on-screen preview is for this intent and balanced */
   ready: boolean;
+  /** K9 `block`: cash would go below zero — Save draft stays available */
+  postBlocked?: boolean;
   onSaved?: () => void;
 }) {
   const router = useRouter();
@@ -69,7 +72,15 @@ export function SaveActions({
           Save draft
         </Button>
         {canPost && (
-          <Button disabled={disabled} onClick={() => run("post")}>
+          <Button
+            disabled={disabled || postBlocked}
+            title={
+              postBlocked
+                ? "Cash would go below zero — record the cash coming in first"
+                : undefined
+            }
+            onClick={() => run("post")}
+          >
             {save.isPending && mode === "post" ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (

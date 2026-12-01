@@ -4,7 +4,11 @@ import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import type { CreateLedgerInput, Ledger } from "@/lib/api/types";
+import type {
+  AccountGroup,
+  CreateLedgerInput,
+  Ledger,
+} from "@/lib/api/types";
 import { useAccountGroups, useCreateLedger } from "@/lib/books-queries";
 import { STATE_SELECT_OPTIONS } from "@/lib/states";
 
@@ -18,6 +22,22 @@ const TITLES: Record<Kind, string> = {
   bank: "New bank account",
   expense: "New expense ledger",
 };
+
+/**
+ * Groups an expense ledger may go in: expense nature, but not Purchase
+ * Accounts or anything under it (K11 — those are `purchase` ledgers).
+ */
+export function expenseLedgerGroups(groups: AccountGroup[]): AccountGroup[] {
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const underPurchase = (g: AccountGroup | undefined): boolean => {
+    for (let at = g, hops = 0; at && hops < 20; hops++) {
+      if (at.name === "Purchase Accounts") return true;
+      at = at.parent_id ? byId.get(at.parent_id) : undefined;
+    }
+    return false;
+  };
+  return groups.filter((g) => g.nature === "expense" && !underPurchase(g));
+}
 
 /** The C3 body for what was typed — only the fields `kind` uses. */
 export function toCreateLedgerInput(
@@ -58,9 +78,10 @@ export function NewLedgerDialog({
   });
   const [error, setError] = useState<string | null>(null);
   const isParty = kind === "customer" || kind === "supplier";
-  const expenseGroups = (groups.data ?? [])
-    .filter((g) => g.nature === "expense")
-    .map((g) => ({ value: g.id, label: g.name }));
+  const expenseGroups = expenseLedgerGroups(groups.data ?? []).map((g) => ({
+    value: g.id,
+    label: g.name,
+  }));
   const set = (patch: Partial<typeof values>) =>
     setValues((v) => ({ ...v, ...patch }));
 
