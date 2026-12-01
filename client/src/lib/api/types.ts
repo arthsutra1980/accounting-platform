@@ -302,6 +302,28 @@ export interface VoucherType {
   is_system: boolean;
 }
 
+// ——— plan 0009 contract (contract_version 1) — copied field-for-field ———
+
+/** C1: the ledger's group nature. */
+export type LedgerNature =
+  | "asset"
+  | "liability"
+  | "equity"
+  | "income"
+  | "expense";
+
+/** C1: decided server-side (group, code, party type, nature — in that order). */
+export type LedgerKind =
+  | "cash"
+  | "bank"
+  | "customer"
+  | "supplier"
+  | "expense"
+  | "income"
+  | "tax"
+  | "other";
+
+/** C1 `GET /ledgers` item. */
 export interface Ledger {
   id: string;
   account_group_id: string;
@@ -309,6 +331,115 @@ export interface Ledger {
   name: string;
   code: string | null;
   is_system: boolean;
+  group_name: string;
+  nature: LedgerNature;
+  kind: LedgerKind;
+}
+
+/** C2 `GET /account-groups` item. */
+export interface AccountGroup {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  nature: LedgerNature;
+  is_system: boolean;
+}
+
+/** C3 `POST /ledgers`: the kinds a user may create. */
+export type CreatableLedgerKind = "bank" | "expense" | "customer" | "supplier";
+
+/** C3 request; `kind` decides which optional fields apply. */
+export interface CreateLedgerInput {
+  kind: CreatableLedgerKind;
+  name: string;
+  /** kind=expense only; an expense-nature group (default Indirect Expenses) */
+  account_group_id?: string;
+  /** customer/supplier only */
+  gstin?: string;
+  /** customer/supplier: required when gstin is absent; 2 digits */
+  state_code?: string;
+}
+
+/** C4 */
+export type EntryType = "sales" | "purchase" | "receipt" | "payment";
+export type PlaceOfSupply = "auto" | "intra" | "inter";
+export type PayTo = "party" | "expense";
+export const GST_RATES = [
+  "0",
+  "0.25",
+  "3",
+  "5",
+  "12",
+  "18",
+  "28",
+  "40",
+] as const;
+export type GstRate = (typeof GST_RATES)[number];
+
+/** C4/C5 request body — the EntryIntent. Money as 2-dp strings. */
+export interface EntryIntent {
+  type: EntryType;
+  fy_id: string;
+  date: string;
+  narration?: string;
+  /** sales: customer · purchase: supplier · receipt: customer · payment(pay_to=party): supplier */
+  party_ledger_id?: string;
+  /** sales/purchase only, > 0 */
+  taxable_value?: string;
+  /** sales/purchase only */
+  gst_rate?: GstRate;
+  /** sales/purchase only; default "auto" */
+  place_of_supply?: PlaceOfSupply;
+  /** receipt/payment only, > 0 */
+  amount?: string;
+  /** receipt/payment only; a kind=cash|bank ledger */
+  cash_bank_ledger_id?: string;
+  /** payment only */
+  pay_to?: PayTo;
+  /** payment with pay_to=expense; a kind=expense ledger */
+  expense_ledger_id?: string;
+}
+
+export type EntryLineRole =
+  | "party"
+  | "nominal"
+  | "tax"
+  | "round_off"
+  | "cash_bank"
+  | "expense";
+
+/** One server-composed line. `will_create` ⇔ `ledger_id === null`. */
+export interface EntryPreviewLine {
+  ledger_id: string | null;
+  ledger_name: string;
+  role: EntryLineRole;
+  debit: string;
+  credit: string;
+  will_create: boolean;
+}
+
+export interface EntryPreviewTax {
+  split: "cgst_sgst" | "igst";
+  cgst: string;
+  sgst: string;
+  igst: string;
+  round_off: string;
+  invoice_total: string;
+}
+
+/** C4 response `preview`. */
+export interface EntryPreview {
+  type: EntryType;
+  voucher_type_id: string;
+  voucher_type_name: string;
+  date: string;
+  lines: EntryPreviewLine[];
+  total_debit: string;
+  total_credit: string;
+  balanced: boolean;
+  /** null for receipt/payment */
+  tax: EntryPreviewTax | null;
+  note: string;
 }
 
 export interface TrialBalanceLine {

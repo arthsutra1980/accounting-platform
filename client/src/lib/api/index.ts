@@ -2,12 +2,16 @@ import { apiDownload, apiFetch, apiPost, apiUpload } from "./client";
 import { ApiError } from "./errors";
 import { financialYearsFromVouchers } from "@/lib/books";
 import type {
+  AccountGroup,
   BridgeItem,
   CancelVoucherInput,
   Client,
   ClientList,
   CompanyConfig,
+  CreateLedgerInput,
   DocumentDetail,
+  EntryIntent,
+  EntryPreview,
   ExportKind,
   FinancialYear,
   FinancialYearInput,
@@ -135,6 +139,32 @@ export const reverseVoucher = (id: string, input: ReverseVoucherInput) =>
 // ——— masters + reports ——————————————————————————————————————————————
 export const listLedgers = () =>
   apiFetch<{ ledgers: Ledger[] }>("/api/v1/ledgers").then((r) => r.ledgers);
+/** C2 */
+export const listAccountGroups = () =>
+  apiFetch<{ account_groups: AccountGroup[] }>("/api/v1/account-groups").then(
+    (r) => r.account_groups
+  );
+/** C3 — 409 (name taken) / 422 (bad name, gstin, state…) are shown inline. */
+export const createLedger = (input: CreateLedgerInput) =>
+  apiPost<{ ledger: Ledger }>("/api/v1/ledgers", input, [409, 422]).then(
+    (r) => r.ledger
+  );
+
+// ——— manual entry (plan 0009, ADR-0027) ————————————————————————————
+/** Refusals the builder explains inline (`entryFailure`): a normal answer. */
+const ENTRY_REFUSALS = [404, 422];
+/** C4 — the server composes the lines; writes nothing. */
+export const previewEntry = (intent: EntryIntent) =>
+  apiPost<{ preview: EntryPreview }>(
+    "/api/v1/entries/preview",
+    intent,
+    ENTRY_REFUSALS
+  ).then((r) => r.preview);
+/** C5 — creates a draft only; posting is `postVoucher`. */
+export const createEntry = (intent: EntryIntent) =>
+  apiPost<OneVoucher>("/api/v1/entries", intent, ENTRY_REFUSALS).then(
+    unwrapVoucher
+  );
 export const listVoucherTypes = () =>
   apiFetch<{ voucher_types: VoucherType[] }>("/api/v1/voucher-types").then(
     (r) => r.voucher_types

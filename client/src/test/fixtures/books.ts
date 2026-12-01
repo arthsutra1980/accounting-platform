@@ -11,6 +11,9 @@ const ledger = (id: string, name: string, party = false): Ledger => ({
   account_group_id: "g1",
   party_id: party ? `party-${id}` : null,
   is_system: !party,
+  group_name: party ? "Sundry Creditors" : "Purchase Accounts",
+  nature: party ? "liability" : "expense",
+  kind: party ? "supplier" : "expense",
 });
 
 export const LEDGERS: Ledger[] = [
