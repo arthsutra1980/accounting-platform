@@ -4,11 +4,7 @@ import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import type {
-  AccountGroup,
-  CreateLedgerInput,
-  Ledger,
-} from "@/lib/api/types";
+import type { AccountGroup, CreateLedgerInput, Ledger } from "@/lib/api/types";
 import { useAccountGroups, useCreateLedger } from "@/lib/books-queries";
 import { STATE_SELECT_OPTIONS } from "@/lib/states";
 

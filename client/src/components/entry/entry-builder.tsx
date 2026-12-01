@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 
+import { SetUpBooksHint } from "@/components/settings/books-hints";
 import { GST_RATES, type EntryType, type Ledger } from "@/lib/api/types";
 import { defaultFinancialYear } from "@/lib/books";
 import {
@@ -70,16 +70,7 @@ export function EntryBuilder({
       cashBankLedgerId: f.cashBankLedgerId,
     }));
 
-  if (years.isSuccess && !fy)
-    return (
-      <p className="rounded-lg bg-surface-muted px-4 py-3 text-[13px] text-muted">
-        This company has no financial year yet. Create one on the{" "}
-        <Link href="/books/trial-balance" className="font-medium text-brand">
-          Trial balance
-        </Link>{" "}
-        page, then come back to record an entry.
-      </p>
-    );
+  if (years.isSuccess && !fy) return <SetUpBooksHint what="yet" />;
 
   const all: Ledger[] = ledgers.data ?? [];
   const refusal =

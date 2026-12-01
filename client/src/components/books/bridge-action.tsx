@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { BookPlus, Loader2 } from "lucide-react";
 
 import { BridgeResults } from "@/components/books/bridge-results";
+import { SET_UP_BOOKS_HREF } from "@/components/settings/books-hints";
 import { Button } from "@/components/ui/button";
 import type { BridgeItem } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -100,12 +102,24 @@ export function BridgeOutcomePanel({ state }: { state: BridgeState }) {
       <BridgeResults
         items={outcome.items}
         errorAction={(item) =>
-          item.error_code === "NO_FY" && canManagePeriods ? (
-            <CreateYear
-              item={item}
-              onCreated={() => bridge.mutate(documentId)}
-            />
-          ) : null
+          item.error_code !== "NO_FY" ? null : canManagePeriods ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <CreateYear
+                item={item}
+                onCreated={() => bridge.mutate(documentId)}
+              />
+              <Link
+                href={SET_UP_BOOKS_HREF}
+                className="text-[12.5px] font-medium text-brand hover:underline"
+              >
+                Set up books
+              </Link>
+            </span>
+          ) : (
+            <span className="text-[12.5px] text-muted">
+              Ask your admin to set up the books.
+            </span>
+          )
         }
       />
     </div>

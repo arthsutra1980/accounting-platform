@@ -5,8 +5,11 @@ import { useEffect, useState } from "react";
 import { Building2, Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { BooksReady } from "@/components/settings/books-hints";
 import * as auth from "@/lib/api/auth";
+import { ApiError } from "@/lib/api/errors";
 import type { OrgType } from "@/lib/api/auth-types";
+import type { CreatedFinancialYear } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +20,7 @@ function defaultFyStart(): string {
   return `${year}-04-01`;
 }
 
-type Step = "org" | "company";
+type Step = "org" | "company" | "done";
 
 export default function OnboardingPage() {
   const { isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();
@@ -28,6 +31,7 @@ export default function OnboardingPage() {
   const [orgType, setOrgType] = useState<OrgType>("business");
   const [orgId, setOrgId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [year, setYear] = useState<CreatedFinancialYear | null>(null);
 
   const [company, setCompany] = useState({
     name: "",
@@ -36,12 +40,14 @@ export default function OnboardingPage() {
     fy_start: defaultFyStart(),
   });
 
-  // guard: not signed in → login; already has an org → into the app
+  // guard: not signed in → login; already has an org → into the app (except
+  // on the done step, which is shown once this setup has created one)
+  const done = step === "done";
   useEffect(() => {
     if (isLoading) return;
     if (!isAuthenticated) router.replace("/login");
-    else if (hasActiveOrg) router.replace("/invoices");
-  }, [isLoading, isAuthenticated, hasActiveOrg, router]);
+    else if (hasActiveOrg && !done) router.replace("/invoices");
+  }, [isLoading, isAuthenticated, hasActiveOrg, done, router]);
 
   async function submitOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -63,22 +69,30 @@ export default function OnboardingPage() {
     if (!orgId || !company.name.trim()) return;
     setBusy(true);
     try {
-      await auth.createCompany(orgId, {
+      const res = await auth.createCompany(orgId, {
         name: company.name.trim(),
         gstin: company.gstin.trim().toUpperCase(),
         pan: company.pan.trim().toUpperCase(),
         fy_start: company.fy_start,
       });
+      // K3 created the first financial year with the company
+      setYear(res.financial_year);
+      setStep("done");
+      setBusy(false);
       await refetchMe();
       toast.success("You're all set up.");
-      router.replace("/invoices");
-    } catch {
-      toast.error("Couldn't create the company. Please check the details.");
+    } catch (err) {
+      // a curated 409/422 detail (e.g. the FY must start on the 1st) says why
+      toast.error(
+        err instanceof ApiError && typeof err.detail === "string"
+          ? err.detail
+          : "Couldn't create the company. Please check the details."
+      );
       setBusy(false);
     }
   }
 
-  if (isLoading || !isAuthenticated || hasActiveOrg) {
+  if (isLoading || !isAuthenticated || (hasActiveOrg && !done)) {
     return (
       <div className="grid min-h-dvh place-items-center text-sm text-muted">
         Loading…
@@ -92,7 +106,9 @@ export default function OnboardingPage() {
         <div className="mb-6 flex items-center gap-3">
           <span
             className="grid size-9 place-items-center rounded-[9px] font-display text-[19px] font-semibold text-white shadow-[var(--shadow-card)]"
-            style={{ backgroundImage: "linear-gradient(135deg,#b85c38,#d68a5c)" }}
+            style={{
+              backgroundImage: "linear-gradient(135deg,#b85c38,#d68a5c)",
+            }}
           >
             L
           </span>
@@ -104,7 +120,12 @@ export default function OnboardingPage() {
         <Steps step={step} />
 
         <div className="rounded-[18px] border border-border bg-surface p-7 shadow-[var(--shadow-card)]">
-          {step === "org" ? (
+          {done ? (
+            <BooksReady
+              year={year}
+              onContinue={() => router.replace("/invoices")}
+            />
+          ) : step === "org" ? (
             <form onSubmit={submitOrg} className="space-y-4">
               <div>
                 <h2 className="font-display text-[17px] font-semibold">
@@ -262,6 +283,7 @@ function Steps({ step }: { step: Step }) {
   const items: { key: Step; label: string }[] = [
     { key: "org", label: "Organization" },
     { key: "company", label: "First company" },
+    { key: "done", label: "Books" },
   ];
   const activeIdx = items.findIndex((i) => i.key === step);
   return (

@@ -308,7 +308,11 @@ describe("Opening balances tab (FE5)", () => {
     vi.mocked(api.listLedgers).mockReset().mockResolvedValue(OPENING_LEDGERS);
     vi.mocked(api.getOpeningBalances)
       .mockReset()
-      .mockResolvedValue({ ...K7_OPENING.opening, voucher_id: null, lines: [] });
+      .mockResolvedValue({
+        ...K7_OPENING.opening,
+        voucher_id: null,
+        lines: [],
+      });
     vi.mocked(api.setOpeningBalances).mockReset();
   });
 
