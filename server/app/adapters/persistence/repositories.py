@@ -904,9 +904,19 @@ class SqlPartyRepo:
                        names: Collection[str]) -> set[str]:
         if not names:
             return set()
-        return set(self._s.scalars(select(m.Party.name).where(
+        # case-insensitive, like the bridge's name match (plan 0011)
+        found = {n.lower() for n in self._s.scalars(select(m.Party.name).where(
             m.Party.company_id == company_id,
-            m.Party.name.in_(sorted(set(names))))))
+            func.lower(m.Party.name).in_(sorted({n.lower() for n in names}))))}
+        return {n for n in names if n.lower() in found}
+
+    def existing_gstins(self, company_id: uuid.UUID,
+                        gstins: Collection[str]) -> set[str]:
+        if not gstins:
+            return set()
+        return set(self._s.scalars(select(m.Party.gstin).where(
+            m.Party.company_id == company_id,
+            m.Party.gstin.in_(sorted(set(gstins))))))
 
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
                party_type: str = "both", gstin: Optional[str] = None,

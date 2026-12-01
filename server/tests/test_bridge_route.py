@@ -37,6 +37,11 @@ def _gstin(first14):
 GSTIN_A = _gstin("27AAAAA0000A1Z")
 GSTIN_B = _gstin("29BBBBB0000B1Z")
 SELLER_GSTIN = _gstin("07AAAAA0000A1Z")
+# The clashing invoice carries its own GSTIN: since plan 0011 the bridge
+# matches a party by GSTIN first, so sharing SELLER_GSTIN would reuse
+# "Seller One" instead of clashing.
+CLASH_GSTIN = _gstin("07CCCCC0000C1Z")
+THIRD_GSTIN = _gstin("07DDDDD0000D1Z")
 
 ITEM_KEYS = {"invoice_index", "status", "voucher_id", "voucher_status",
              "error_code", "message"}
@@ -63,8 +68,8 @@ def _reading(party="Seller One", *, rate=18.0, number="INV-1",
 
 def _good_bad_good():
     return [_reading("Seller One", number="A"),
-            _reading(CLASH, rate=5.0, number="B"),
-            _reading("Seller Three", number="C")]
+            _reading(CLASH, rate=5.0, number="B", party_gstin=CLASH_GSTIN),
+            _reading("Seller Three", number="C", party_gstin=THIRD_GSTIN)]
 
 
 def _extractor(invoices):
@@ -305,8 +310,9 @@ def test_a_database_error_is_isolated_and_not_echoed(client, engine, env):
     doc = _document(client, _reading("Seller One"),
                     # longer than parties.pincode allows
                     _reading("Long Pincode", rate=5.0,
-                             party_pincode="1234567890"),
-                    _reading("Seller Three"))
+                             party_pincode="1234567890",
+                             party_gstin=CLASH_GSTIN),
+                    _reading("Seller Three", party_gstin=THIRD_GSTIN))
     items = _items(client, doc)
     assert [i["status"] for i in items] == ["created", "error", "created"]
     assert items[1]["error_code"] == "INTERNAL_ERROR"

@@ -24,8 +24,8 @@ from app.domain import document_status as ds
 from app.services.extraction_job import STALE_AFTER
 from test_accounting_api import _create_fy
 from test_async_extract import _hold, _Reader, _use
-from test_bridge_route import (_extractor, _items, _org_two_companies,
-                               _reading)
+from test_bridge_route import (CLASH_GSTIN, _extractor, _items,
+                               _org_two_companies, _reading)
 from test_discard_requeue import _discard, _listed, _requeue, _row
 from test_invoice_dedupe import _send, _setup
 from test_upload_security import PDF
@@ -76,7 +76,8 @@ def test_list_rows_carry_party_is_new_in_one_query(client, engine):
     _reads(client, _reading("Seller One", number="INV-2"))
     old_party = _send(client, "same-party.pdf")["id"]
     _reads(client, _reading("Seller One", number="M1"),
-           _reading("Brand New Co", number="M2"))
+           _reading("Brand New Co", number="M2",
+                    party_gstin=CLASH_GSTIN))     # its own GSTIN: new party
     mixed = _send(client, "multi.pdf")["id"]
     _reads(client, _reading("", number="INV-3"))
     nameless = _send(client, "nameless.pdf")["id"]

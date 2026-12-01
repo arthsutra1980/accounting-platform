@@ -21,8 +21,10 @@ from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.ledger_entry_repo import LedgerEntryRepo
 from app.ports.ledger_repo import (DuplicateLedgerName, LedgerInUse,
                                    LedgerRepo, LedgerUsage)
-from app.ports.party_repo import PartyRepo
+from app.ports.party_repo import (DuplicatePartyGstin, DuplicatePartyName,
+                                  PartyRepo)
 from app.services import ledger_balances as lb
+from app.services import ledgers as ledger_service
 
 NATURE_ORDER = (coa.NATURE_ASSET, coa.NATURE_LIABILITY, coa.NATURE_EQUITY,
                 coa.NATURE_INCOME, coa.NATURE_EXPENSE)
@@ -387,3 +389,233 @@ def delete_ledger(ledger_id: uuid.UUID, *, company_id: uuid.UUID,
         before={"id": str(led.id), "name": led.name, "code": led.code,
                 "account_group_id": str(led.account_group_id),
                 "party_id": None})
+
+
+# =====================================================================================
+# Parties (M5 / M6 / M9)
+# =====================================================================================
+ACTION_PARTY_CREATE = "party.create"
+ACTION_PARTY_UPDATE = "party.update"
+ACTION_PARTY_DELETE = "party.delete"
+
+PARTY_TYPES = (SIDE_CUSTOMER, SIDE_SUPPLIER)
+PARTY_FIELDS = ("name", "gstin", "state_code", "pan", "address", "pincode",
+                "registration_type")
+MSG_PARTY_IN_USE = "This party is in use, so it can't be deleted"
+
+
+def _snapshot(p: dto.Party, ledger: Optional[dto.Ledger]) -> dict:
+    out = {k: getattr(p, k) for k in PARTY_FIELDS}
+    out["party_type"] = p.party_type
+    out["ledger_id"] = str(ledger.id) if ledger else None
+    return out
+
+
+def company_party(parties: PartyRepo, company_id: uuid.UUID,
+                  party_id: uuid.UUID) -> dto.Party:
+    p = parties.get(party_id)
+    if p is None or p.company_id != company_id:
+        raise MastersNotFound("Party not found")
+    return p
+
+
+def _row_for(party: dto.Party, ledger: dto.Ledger, *, ledgers: LedgerRepo,
+             entries: LedgerEntryRepo, fy: Optional[dto.FinancialYear],
+             company_id: uuid.UUID) -> dict:
+    """One M2 row for ``party`` (closing balance in ``fy``; 0 without one)."""
+    figs = (lb.figures(entries, fy.id, ledger_ids=[ledger.id])
+            if fy is not None else {})
+    use = lb.usage(ledgers, company_id, ledger_ids=[ledger.id])
+    side = _ControlGroups(ledgers, company_id).side(ledger, party)
+    return party_row(party, ledger, side=side,
+                     closing_net=figs.get(ledger.id, lb.LedgerFigures()).closing_net,
+                     usage=use.get(ledger.id, _UNUSED))
+
+
+def _gstin_holder_conflict(parties: PartyRepo, company_id: uuid.UUID,
+                           gstin: str, party_id: Optional[uuid.UUID] = None):
+    holder = parties.find_by_gstin(company_id, gstin)
+    if holder is not None and holder.id != party_id:
+        raise MastersConflict(
+            ledger_service.gstin_taken_message(gstin, holder.name))
+
+
+# --- M5 --------------------------------------------------------------------------------
+def create_party(body, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                 actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
+                 groups: AccountGroupRepo, parties: PartyRepo,
+                 entries: LedgerEntryRepo, audit_repo,
+                 fy: Optional[dto.FinancialYear]) -> dict:
+    """M5: a customer/supplier party + its ledger (via the C3 service).
+    Returns the M2 row. Audited once as ``party.create``."""
+    fields = parse_body(body, ("party_type",) + PARTY_FIELDS)
+    party_type = fields.get("party_type", "").strip()
+    if party_type not in PARTY_TYPES:
+        raise MastersInputError(
+            f"party_type must be one of {', '.join(PARTY_TYPES)}")
+    name = _clean_name(fields.get("name", ""))
+    gstin = pf.normalise_gstin(fields.get("gstin"))
+    state = fields.get("state_code", "").strip()
+    try:
+        if gstin:
+            pf.check_gstin(gstin)
+            if state and state != pf.gstin_state(gstin):
+                raise pf.gstin_state_conflict(state, gstin)
+    except pf.FieldError as exc:
+        raise MastersInputError(str(exc)) from exc
+    if coa.is_inbox_nominal(name):
+        raise _reserved(name)
+    _name_free(ledgers, parties, company_id, name)
+    if gstin:
+        _gstin_holder_conflict(parties, company_id, gstin)
+
+    try:
+        led = ledger_service.create_ledger(
+            ledger_service.NewLedger(
+                kind=party_type, name=name, gstin=gstin, state_code=state,
+                pan=fields.get("pan"), address=fields.get("address"),
+                pincode=fields.get("pincode"),
+                registration_type=fields.get("registration_type")),
+            org_id=org_id, company_id=company_id, actor_user_id=actor_user_id,
+            groups=groups, ledgers=ledgers, parties=parties,
+            audit_repo=audit_repo, audit=False)
+    except ledger_service.LedgerInputError as exc:
+        raise MastersInputError(str(exc)) from exc
+    except ledger_service.LedgerNameTaken as exc:
+        raise MastersConflict(str(exc)) from exc
+    party = parties.get(led.party_id)
+    audit_repo.record(
+        org_id=org_id, company_id=company_id, actor_user_id=actor_user_id,
+        entity_type=ENTITY_PARTY, entity_id=party.id,
+        action=ACTION_PARTY_CREATE, after=_snapshot(party, led))
+    return _row_for(party, led, ledgers=ledgers, entries=entries, fy=fy,
+                    company_id=company_id)
+
+
+# --- M6 --------------------------------------------------------------------------------
+def _norm(value: Optional[str]) -> Optional[str]:
+    return value if value else None
+
+
+def _identity_changes(party: dto.Party, fields: Dict[str, str]) -> dict:
+    """GSTIN / state / registration, checked together only when any of the
+    three is in the patch."""
+    out: dict = {}
+    gstin = (pf.normalise_gstin(fields["gstin"]) if "gstin" in fields
+             else pf.normalise_gstin(party.gstin))
+    if "gstin" in fields:
+        if gstin:
+            pf.check_gstin(gstin)
+        out["gstin"] = gstin or None
+    if gstin:
+        patched = fields.get("state_code", "").strip()
+        if patched and patched != pf.gstin_state(gstin):
+            raise pf.gstin_state_conflict(patched, gstin)
+        out["state_code"] = pf.gstin_state(gstin)
+    else:
+        patched = fields.get("state_code", "").strip()
+        out["state_code"] = pf.check_state_code(patched or party.state_code or "")
+    if "registration_type" in fields and fields["registration_type"].strip():
+        out["registration_type"] = pf.party_registration(
+            gstin, fields["registration_type"])
+    else:
+        try:
+            out["registration_type"] = pf.party_registration(
+                gstin, party.registration_type)
+        except pf.FieldError:             # e.g. GSTIN cleared on a Regular
+            out["registration_type"] = pf.party_registration(gstin, None)
+    return out
+
+
+def update_party(party_id: uuid.UUID, body, *, company_id: uuid.UUID,
+                 actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
+                 parties: PartyRepo, entries: LedgerEntryRepo, audit_repo,
+                 fy: Optional[dto.FinancialYear]) -> dict:
+    """M6: edit a party; a rename renames its ledger in the same
+    transaction. Validates only what the patch touches. Returns the M2 row."""
+    party = company_party(parties, company_id, party_id)
+    if isinstance(body, dict) and "party_type" in body:
+        raise MastersInputError("party_type can't be changed")
+    fields = parse_body(body, PARTY_FIELDS)
+    ledger = ledgers.find_by_party(party.id)
+    if ledger is None:                # not listed by M2, so not editable here
+        raise MastersNotFound("Party not found")
+
+    wanted: dict = {}
+    try:
+        if "name" in fields and fields["name"].strip() != party.name:
+            wanted["name"] = pf.clean_name(fields["name"])
+        if {"gstin", "state_code", "registration_type"} & set(fields):
+            wanted.update(_identity_changes(party, fields))
+        if "pan" in fields:
+            wanted["pan"] = pf.clean_pan(fields["pan"]) or None
+        if "pincode" in fields:
+            wanted["pincode"] = pf.clean_pincode(fields["pincode"]) or None
+        if "address" in fields:
+            wanted["address"] = fields["address"].strip() or None
+    except pf.FieldError as exc:
+        raise MastersInputError(str(exc)) from exc
+
+    changes = {k: v for k, v in wanted.items()
+               if _norm(getattr(party, k)) != _norm(v)}
+    if not changes:
+        return _row_for(party, ledger, ledgers=ledgers, entries=entries,
+                        fy=fy, company_id=company_id)
+
+    if "name" in changes:
+        name = changes["name"]
+        if coa.is_inbox_nominal(name):
+            raise _reserved(name)
+        _name_free(ledgers, parties, company_id, name, ledger_id=ledger.id,
+                   party_id=party.id)
+    if changes.get("gstin"):
+        _gstin_holder_conflict(parties, company_id, changes["gstin"], party.id)
+
+    # lock order: ledger, then party (ADR-0029)
+    ledgers.lock(ledger.id)
+    parties.lock(party.id)
+    try:
+        updated = parties.update(party.id, changes)
+        if "name" in changes:
+            ledger = ledgers.update(ledger.id, name=changes["name"])
+    except (DuplicatePartyName, DuplicateLedgerName) as exc:
+        raise MastersConflict(
+            f"a ledger named '{changes['name']}' already exists") from exc
+    except DuplicatePartyGstin as exc:
+        raise MastersConflict(ledger_service.gstin_taken_message(
+            changes["gstin"], "another party")) from exc
+    audit_repo.record(
+        org_id=party.org_id, company_id=company_id,
+        actor_user_id=actor_user_id, entity_type=ENTITY_PARTY,
+        entity_id=party.id, action=ACTION_PARTY_UPDATE,
+        before={k: getattr(party, k) for k in changes},
+        after={k: getattr(updated, k) for k in changes})
+    return _row_for(updated, ledger, ledgers=ledgers, entries=entries, fy=fy,
+                    company_id=company_id)
+
+
+# --- M9 --------------------------------------------------------------------------------
+def delete_party(party_id: uuid.UUID, *, company_id: uuid.UUID,
+                 actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
+                 parties: PartyRepo, audit_repo) -> None:
+    """M9: delete a party and its ledger while the ledger is unused."""
+    party = company_party(parties, company_id, party_id)
+    ledger = ledgers.find_by_party(party.id)
+    if ledger is not None:
+        ledgers.lock(ledger.id)
+        use = lb.usage(ledgers, company_id, ledger_ids=[ledger.id]).get(
+            ledger.id, _UNUSED)
+        if use.has_entries or use.has_lines:
+            raise MastersConflict(MSG_PARTY_IN_USE)
+    parties.lock(party.id)
+    before = _snapshot(party, ledger)
+    try:
+        if ledger is not None:
+            ledgers.delete(ledger.id)
+        parties.delete(party.id)
+    except LedgerInUse as exc:
+        raise MastersConflict(MSG_PARTY_IN_USE) from exc
+    audit_repo.record(
+        org_id=party.org_id, company_id=company_id,
+        actor_user_id=actor_user_id, entity_type=ENTITY_PARTY,
+        entity_id=party.id, action=ACTION_PARTY_DELETE, before=before)

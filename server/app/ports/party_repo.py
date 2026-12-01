@@ -46,6 +46,12 @@ class PartyRepo(Protocol):
         query; the inbox list asks this for a whole page at once."""
         ...
 
+    def existing_gstins(self, company_id: uuid.UUID,
+                        gstins: Collection[str]) -> set[str]:
+        """Which of ``gstins`` (normalised) a party of the company holds, in
+        one query."""
+        ...
+
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID, name: str,
                party_type: str = "both", gstin: Optional[str] = None,
                state_code: str = "", pan: Optional[str] = None,

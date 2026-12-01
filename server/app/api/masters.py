@@ -157,3 +157,71 @@ def delete_masters_ledger(
             lid, company_id=company_id, actor_user_id=session.user_id,
             ledgers=ledger_repo, audit_repo=audit_repo)
     return Response(status_code=204)
+
+
+def _current_fy_or_none(fy_repo, company_id: uuid.UUID):
+    """The FY a party row's balance is shown for after a write (the current
+    one); none yet → the row shows 0."""
+    try:
+        return lb.resolve_fy(fy_repo, company_id, None)
+    except lb.NoFinancialYear:
+        return None
+
+
+@router.post("/parties", status_code=201)
+def create_party(session: Ctx, body: Any = Body(None),
+                 _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                 fy_repo=Depends(get_financial_year_repo),
+                 ledger_repo=Depends(get_ledger_repo),
+                 group_repo=Depends(get_account_group_repo),
+                 party_repo=Depends(get_party_repo),
+                 entry_repo=Depends(get_ledger_entry_repo),
+                 audit_repo=Depends(get_audit_log_repo)):
+    """M5: a customer or supplier + its ledger. Audited as ``party.create``."""
+    company_id = _company(session)
+    with _write_errors():
+        row = masters_service.create_party(
+            body, org_id=session.active_org_id, company_id=company_id,
+            actor_user_id=session.user_id, ledgers=ledger_repo,
+            groups=group_repo, parties=party_repo, entries=entry_repo,
+            audit_repo=audit_repo,
+            fy=_current_fy_or_none(fy_repo, company_id))
+    return {"party": row}
+
+
+@router.patch("/parties/{party_id}")
+def update_party(party_id: str, session: Ctx, body: Any = Body(None),
+                 _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                 fy_repo=Depends(get_financial_year_repo),
+                 ledger_repo=Depends(get_ledger_repo),
+                 party_repo=Depends(get_party_repo),
+                 entry_repo=Depends(get_ledger_entry_repo),
+                 audit_repo=Depends(get_audit_log_repo)):
+    """M6: edit a party (a rename renames its ledger). Audited as
+    ``party.update``."""
+    company_id = _company(session)
+    pid = _uuid_or_404(party_id, "Party")
+    with _write_errors():
+        row = masters_service.update_party(
+            pid, body, company_id=company_id, actor_user_id=session.user_id,
+            ledgers=ledger_repo, parties=party_repo, entries=entry_repo,
+            audit_repo=audit_repo,
+            fy=_current_fy_or_none(fy_repo, company_id))
+    return {"party": row}
+
+
+@router.delete("/parties/{party_id}", status_code=204)
+def delete_party(party_id: str, session: Ctx,
+                 _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                 ledger_repo=Depends(get_ledger_repo),
+                 party_repo=Depends(get_party_repo),
+                 audit_repo=Depends(get_audit_log_repo)):
+    """M9: delete an unused party and its ledger. Audited as
+    ``party.delete``."""
+    company_id = _company(session)
+    pid = _uuid_or_404(party_id, "Party")
+    with _write_errors():
+        masters_service.delete_party(
+            pid, company_id=company_id, actor_user_id=session.user_id,
+            ledgers=ledger_repo, parties=party_repo, audit_repo=audit_repo)
+    return Response(status_code=204)
