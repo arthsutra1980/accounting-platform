@@ -99,6 +99,12 @@ class EntryIntent:
             slots["expense"] = self.expense_ledger_id
         return slots
 
+    @property
+    def nominal_rate(self):
+        """The GST rate as ``coa`` / ``masters_seed`` nominal resolvers expect
+        (``18`` or ``Decimal("0.25")``)."""
+        return _rate_for_name(self.gst_rate)
+
     def nominal_spec(self) -> Optional[coa.NominalSpec]:
         """The per-rate nominal ledger spec (sales/purchase), else None."""
         if self.type == "sales":

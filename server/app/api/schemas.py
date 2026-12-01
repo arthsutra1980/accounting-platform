@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, Any, List, Literal, Optional
 
 from pydantic import (BaseModel, ConfigDict, Field, StringConstraints,
                       model_validator)
@@ -257,3 +257,24 @@ class LedgerCreateIn(BaseModel):
     account_group_id: Optional[str] = None
     gstin: Optional[str] = None
     state_code: Optional[str] = None
+
+
+class EntryIntentIn(BaseModel):
+    """``POST /entries/preview`` and ``POST /entries`` (contract C4/C5). Values
+    are taken as sent (``Any``) and validated by type in
+    ``app.domain.manual_entry.parse_intent`` so every 422 has a string
+    ``detail``; fields irrelevant to the type — and unknown keys — are ignored."""
+    model_config = ConfigDict(extra="ignore")
+
+    type: Any = None
+    fy_id: Any = None
+    date: Any = None
+    narration: Any = None
+    party_ledger_id: Any = None
+    taxable_value: Any = None
+    gst_rate: Any = None
+    place_of_supply: Any = None
+    amount: Any = None
+    cash_bank_ledger_id: Any = None
+    pay_to: Any = None
+    expense_ledger_id: Any = None
