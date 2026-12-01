@@ -82,6 +82,13 @@ describe("Ledger actions (FE3)", () => {
     }
   );
 
+  it("labels the Name input for screen readers", async () => {
+    await mount(<ChartOfAccountsScreen />);
+    await click(button("New ledger"));
+    const input = dialog()!.querySelector<HTMLInputElement>('input[name="ledgerName"]')!;
+    expect([...input.labels!].map((l) => l.textContent)).toEqual(["Name"]);
+  });
+
   it("creates a ledger under a chosen group, warning for Cash-in-Hand", async () => {
     vi.mocked(api.createMasterLedger).mockResolvedValue({
       id: "l-petty",

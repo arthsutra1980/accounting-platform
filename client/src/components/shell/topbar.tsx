@@ -19,7 +19,7 @@ interface Crumb {
  * links and the current page is a plain label. Nested document routes append a
  * leaf under "Document inbox" rather than replacing it.
  */
-function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
+export function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
   const inbox: Crumb = { label: "Document inbox", href: "/invoices" };
   if (pathname === "/invoices")
     return { group: "Workspace", crumbs: [{ label: "Document inbox" }] };
@@ -38,10 +38,14 @@ function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
     return { group: "Books", crumbs: [{ label: "Trial balance" }] };
   if (pathname === "/books/vouchers")
     return { group: "Books", crumbs: [{ label: "Vouchers" }] };
+  if (pathname === "/books/new-entry")
+    return { group: "Books", crumbs: [{ label: "New entry" }] };
   if (pathname.startsWith("/books/vouchers/"))
     return { group: "Books", crumbs: [vouchers, { label: "Voucher" }] };
   if (pathname === "/users")
     return { group: "Administration", crumbs: [{ label: "Users & access" }] };
+  if (pathname === "/settings")
+    return { group: "Administration", crumbs: [{ label: "Settings" }] };
   return { group: "Workspace", crumbs: [] };
 }
 

@@ -95,6 +95,13 @@ describe("Parties (FE4)", () => {
     expect(button("Edit", row("p-acme"))).toBeDefined();
   });
 
+  it("labels the Name input for screen readers", async () => {
+    await mount(<PartiesView />);
+    await click(button("New party"));
+    const input = dialog()!.querySelector<HTMLInputElement>('input[name="name"]')!;
+    expect([...input.labels!].map((l) => l.textContent)).toEqual(["Name"]);
+  });
+
   it("adds a supplier with a GSTIN: State fills and locks, is not sent", async () => {
     vi.mocked(api.createParty).mockResolvedValue(M2_STEEL);
     await mount(<PartiesView />);
