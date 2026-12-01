@@ -202,3 +202,24 @@ def test_permissions_and_404(client):
     assert other.get(f"/api/v1/financial-years/{fy}/opening-balances"
                      ).status_code == 200
     assert _put(other, fy, _lines(ids)).status_code == 403
+
+
+def test_capital_can_open_in_credit(client):
+    """Plan 0010 BE10: the seeded Capital ledger (kind other, equity) takes
+    the owner's capital as a credit opening."""
+    _o, _c, fy, ids = _books(client)
+    led = {x["code"]: x for x in client.get("/api/v1/ledgers").json()["ledgers"]
+           if x["code"]}
+    cap = led["CAPITAL"]
+    assert (cap["name"], cap["kind"], cap["nature"], cap["is_system"]) == (
+        "Capital", "other", "equity", True)
+    op = _put(client, fy, [
+        {"ledger_id": ids["cash"], "debit": "50000.00"},
+        {"ledger_id": ids["hdfc"], "debit": "20000.00"},
+        {"ledger_id": ids["acme"], "debit": "10000.00"},
+        {"ledger_id": cap["id"], "credit": "75000.00"}]).json()["opening"]
+    assert {ln["ledger_name"]: ln["credit"] for ln in op["lines"]}[
+        "Capital"] == "75000.00"
+    assert op["difference"]["credit"] == "5000.00"
+    tb, rows = _tb(client, fy)
+    assert tb["balanced"] and rows[cap["id"]] == ("0.00", "75000.00")

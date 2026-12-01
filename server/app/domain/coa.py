@@ -120,6 +120,9 @@ CODE_CASH = "CASH"
 # Account: carries any Dr/Cr gap in a company's opening balances so a partial
 # opening can be saved without fabricating capital (Tally convention).
 CODE_OPENING_DIFF = "OPENING_DIFF"
+# The owner's Capital ledger (plan 0010 BE10), equity under Capital Account, so
+# opening balances can credit capital without creating ledgers by hand.
+CODE_CAPITAL = "CAPITAL"
 
 # The system ledgers seeded into every company. Tax heads + Round Off mirror the
 # names in ``config`` so the Tally exporters and the engine never disagree.
@@ -136,6 +139,7 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec(CODE_RETAINED_EARNINGS, "Retained Earnings", GRP_CAPITAL),
     LedgerSpec(CODE_CASH, "Cash", GRP_CASH_IN_HAND),
     LedgerSpec(CODE_OPENING_DIFF, "Opening Balance Difference", GRP_CAPITAL),
+    LedgerSpec(CODE_CAPITAL, "Capital", GRP_CAPITAL),
 )
 
 

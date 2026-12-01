@@ -217,3 +217,19 @@ def test_seed_creates_opening_difference_ledger_once(db, set_tenant):
         assert diff.account_group_id == cap.id and cap.nature == "equity"
         assert [x.code for x in ledgers.list_for_company(cid)].count(
             coa.CODE_OPENING_DIFF) == 1
+
+
+def test_seed_creates_capital_ledger_once(db, set_tenant):
+    """Plan 0010 BE10: a system "Capital" ledger under Capital Account, once
+    per company even after a re-seed."""
+    org_id, a, b = _two_companies(db)
+    groups, ledgers, _vt, _ = _repos(db)
+    for cid in (a, b):
+        set_tenant(org_id, cid)
+        _seed(db, org_id, cid)
+        _seed(db, org_id, cid)
+        cap = ledgers.find_by_code(cid, coa.CODE_CAPITAL)
+        assert cap is not None and cap.is_system and cap.name == "Capital"
+        assert cap.account_group_id == groups.find_by_name(cid, coa.GRP_CAPITAL).id
+        assert [x.code for x in ledgers.list_for_company(cid)].count(
+            coa.CODE_CAPITAL) == 1

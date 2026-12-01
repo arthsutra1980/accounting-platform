@@ -21,6 +21,7 @@ from test_cash_bank_backfill_migration import _cfg
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 _REV_BEFORE = "d4e8b1c7a920"
 _REV = "f1a6c3d8e297"
+_REV_CAPITAL = "a2d7e4b9c013"
 
 
 @pytest.fixture()
@@ -80,6 +81,52 @@ def test_backfill_adds_opening_diff_idempotently(throwaway_db_url):
     command.upgrade(cfg, "head")
     assert tuple(_count(engine, org_id, old_id)) == (1, True)
 
+    with engine.connect() as conn:
+        for t in ("account_groups", "ledgers", "voucher_lines", "ledger_entries"):
+            assert conn.execute(text(
+                "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
+                "WHERE relname = :t"), {"t": t}).scalar(), t
+    engine.dispose()
+
+
+def test_backfill_adds_capital_idempotently(throwaway_db_url):
+    """Plan 0010 BE10: same pattern for the system Capital ledger; a company
+    that already has a ledger named "Capital" keeps it (no clash)."""
+    from alembic import command
+    cfg = _cfg(throwaway_db_url)
+    engine = create_engine(throwaway_db_url)
+    command.upgrade(cfg, _REV)
+
+    with Session(engine) as s, s.begin():
+        org = repo.SqlOrgRepo(s).create(name="Old Firm")
+        old = repo.SqlCompanyRepo(s).create(org.id, {"name": "Old Co", "gstin": ""})
+        own = repo.SqlCompanyRepo(s).create(org.id, {"name": "Own Co", "gstin": ""})
+        for co in (old, own):
+            set_rls_context(s, org.id, co.id)
+            g = repo.SqlAccountGroupRepo(s).create(
+                org_id=org.id, company_id=co.id, name="Capital Account",
+                nature="equity", is_system=True)
+            if co is own:
+                repo.SqlLedgerRepo(s).create(
+                    org_id=org.id, company_id=co.id, account_group_id=g.id,
+                    name="Capital", is_system=False)
+        org_id, old_id, own_id = org.id, old.id, own.id
+
+    def count(cid, system_only=True):
+        with Session(engine) as s, s.begin():
+            set_rls_context(s, org_id, cid)
+            return s.execute(text(
+                "SELECT count(*) FROM ledgers WHERE name = 'Capital'"
+                + (" AND code = 'CAPITAL' AND is_system" if system_only else ""))
+            ).scalar()
+
+    command.upgrade(cfg, _REV_CAPITAL)
+    assert count(old_id) == 1
+    assert (count(own_id), count(own_id, False)) == (0, 1)
+    command.downgrade(cfg, _REV)
+    assert count(old_id) == 0 and count(own_id, False) == 1
+    command.upgrade(cfg, _REV_CAPITAL)
+    assert count(old_id) == 1
     with engine.connect() as conn:
         for t in ("account_groups", "ledgers", "voucher_lines", "ledger_entries"):
             assert conn.execute(text(
