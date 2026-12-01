@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "@/lib/api";
@@ -8,6 +9,7 @@ import type { EntryPreview, EntryType } from "@/lib/api/types";
 import { PREVIEW_DEBOUNCE_MS } from "@/lib/books-queries";
 import {
   ACCOUNT_GROUPS,
+  ENTRY_DRAFT,
   ENTRY_LEDGERS,
   EXEMPT_SALES_PREVIEW,
   FY,
@@ -38,6 +40,7 @@ vi.mock("@/lib/auth/auth-context", () => ({
 }));
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -106,6 +109,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-01T10:00:00"));
   auth.role = "accountant";
   router.push.mockReset();
+  vi.mocked(toast.error).mockReset();
   vi.mocked(api.listFinancialYears).mockReset().mockResolvedValue([FY]);
   vi.mocked(api.listLedgers).mockReset().mockResolvedValue(ENTRY_LEDGERS);
   vi.mocked(api.previewEntry).mockReset();
@@ -349,5 +353,87 @@ describe("EntryBuilder — ＋ New ledger (FE4)", () => {
     );
     await mount("sales");
     expect(host.textContent).toContain("this business has no customers yet");
+  });
+});
+
+describe("EntryBuilder — save actions (FE5)", () => {
+  const ready = async () => {
+    vi.mocked(api.previewEntry).mockResolvedValue(SALES_PREVIEW);
+    await fillSales();
+    await settlePreview();
+  };
+  const click = async (label: string) => {
+    await act(async () => button(label)!.click());
+    await flush();
+  };
+
+  it("a maker sees only Save draft, and it saves without posting", async () => {
+    vi.mocked(api.createEntry).mockResolvedValue(ENTRY_DRAFT);
+    await mount("sales");
+    expect(button("Save draft")!.disabled).toBe(true); // nothing to save yet
+    await ready();
+    expect(button("Save & post")).toBeUndefined();
+    expect(button("Save draft")!.disabled).toBe(false);
+    await click("Save draft");
+    expect(api.createEntry).toHaveBeenCalledTimes(1);
+    expect(api.postVoucher).not.toHaveBeenCalled();
+    expect(router.push).toHaveBeenCalledWith("/books/vouchers/v-new");
+  });
+
+  it("a checker sees both; Save & post creates then posts", async () => {
+    auth.role = "finance_manager";
+    vi.mocked(api.createEntry).mockResolvedValue(ENTRY_DRAFT);
+    vi.mocked(api.postVoucher).mockResolvedValue({
+      ...ENTRY_DRAFT,
+      status: "posted",
+      number: "SAL/0001",
+    });
+    await mount("sales");
+    await ready();
+    expect(button("Save draft")).toBeDefined();
+    await click("Save & post");
+    expect(api.postVoucher).toHaveBeenCalledWith("v-new");
+    expect(router.push).toHaveBeenCalledWith("/books/vouchers/v-new");
+  });
+
+  it("both stay disabled while the preview is not balanced", async () => {
+    auth.role = "finance_manager";
+    vi.mocked(api.previewEntry).mockResolvedValue({
+      ...SALES_PREVIEW,
+      balanced: false,
+    });
+    await mount("sales");
+    await fillSales();
+    await settlePreview();
+    expect(button("Save draft")!.disabled).toBe(true);
+    expect(button("Save & post")!.disabled).toBe(true);
+  });
+
+  it("a refused post still lands on the saved draft and says why", async () => {
+    auth.role = "finance_manager";
+    vi.mocked(api.createEntry).mockResolvedValue(ENTRY_DRAFT);
+    vi.mocked(api.postVoucher).mockRejectedValue(
+      new api.ApiError("x", 409, "period 2026-12 is locked")
+    );
+    await mount("sales");
+    await ready();
+    await click("Save & post");
+    expect(router.push).toHaveBeenCalledWith("/books/vouchers/v-new");
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't post this voucher: period 2026-12 is locked"
+    );
+  });
+
+  it("a 422 on save stays on the form with the server's message", async () => {
+    vi.mocked(api.createEntry).mockRejectedValue(
+      new api.ApiError("x", 422, "date: outside FY 2026-27")
+    );
+    await mount("sales");
+    await ready();
+    await click("Save draft");
+    expect(router.push).not.toHaveBeenCalled();
+    expect(
+      [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent)
+    ).toContain("date: outside FY 2026-27");
   });
 });

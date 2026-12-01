@@ -23,6 +23,7 @@ import { cn, todayIso } from "@/lib/utils";
 import { EntryPreviewPanel } from "./entry-preview";
 import { Field, FIELD, Select } from "./fields";
 import { LedgerPicker } from "./ledger-picker";
+import { SaveActions } from "./save-actions";
 
 const PLACES = [
   { value: "auto", label: "Auto (party state)" },
@@ -39,9 +40,12 @@ const RATES = GST_RATES.map((r) => ({ value: r, label: `${r}%` }));
 export function EntryBuilder({
   compact = false,
   initialType = "sales",
+  onSaved,
 }: {
   compact?: boolean;
   initialType?: EntryType;
+  /** after a save, before navigating to the voucher (the modal closes) */
+  onSaved?: () => void;
 }) {
   const years = useFinancialYears();
   const ledgers = useLedgers();
@@ -150,6 +154,17 @@ export function EntryBuilder({
               outcome={preview.data}
               incomplete={!intent}
               loading={preview.settling}
+            />
+          </div>
+          <div className="mt-3">
+            <SaveActions
+              intent={intent}
+              ready={
+                !preview.settling &&
+                preview.data?.kind === "preview" &&
+                preview.data.preview.balanced
+              }
+              onSaved={onSaved}
             />
           </div>
         </div>
