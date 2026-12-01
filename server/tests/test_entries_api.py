@@ -15,7 +15,8 @@ from test_accounting_api import (GSTIN_B, _create_fy, _new_client,
                                  _org_company, _signin)
 
 PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date", "lines",
-                "total_debit", "total_credit", "balanced", "tax", "note"}
+                "total_debit", "total_credit", "balanced", "tax", "note",
+                "balance_checks"}                     # + K9 (plan 0010)
 LINE_KEYS = {"ledger_id", "ledger_name", "role", "debit", "credit",
              "will_create"}
 TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total"}
@@ -41,6 +42,17 @@ def _books(client):
     ledgers = client.get("/api/v1/ledgers").json()["ledgers"]
     ids["cash"] = next(x["id"] for x in ledgers if x["code"] == "CASH")
     return org_id, company_id, fy, ids
+
+
+def _open_cash(client, fy, ids, amount):
+    """Opening balance Cash Dr ``amount`` / Retained Earnings Cr (plan 0010 K8)
+    — a cash payment posts only if the cash is there (K10)."""
+    retained = next(x["id"] for x in client.get("/api/v1/ledgers").json()[
+        "ledgers"] if x["code"] == "RETAINED_EARNINGS")
+    r = client.put(f"/api/v1/financial-years/{fy}/opening-balances", json={
+        "lines": [{"ledger_id": ids["cash"], "debit": amount},
+                  {"ledger_id": retained, "credit": amount}]})
+    assert r.status_code == 200, r.text
 
 
 def _sales(fy, ids, **kw):
@@ -113,6 +125,8 @@ def test_preview_sales_fixture_inter_igst(client):
 
 def test_entries_create_drafts_that_post_and_balance(client):
     org_id, company_id, fy, ids = _books(client)
+    # Plan 0010 K10: the Payment below spends 1200 from Cash, so open with it.
+    _open_cash(client, fy, ids, "1200.00")
     posted = []
     for body in (_sales(fy, ids), _purchase(fy, ids), _receipt(fy, ids),
                  _payment(fy, ids)):

@@ -909,6 +909,12 @@ class SqlLedgerRepo:
         x = self._s.get(m.Ledger, ledger_id)
         return _ledger(x) if x else None
 
+    def lock(self, ledger_id: uuid.UUID) -> None:
+        """Row-lock the ledger until the transaction ends (serialises the cash
+        balance check of concurrent posts against one ledger, plan 0010 K10)."""
+        self._s.execute(select(m.Ledger.id).where(m.Ledger.id == ledger_id)
+                        .with_for_update())
+
     def find_by_name(self, company_id: uuid.UUID,
                      name: str) -> Optional[dto.Ledger]:
         x = self._s.scalar(select(m.Ledger).where(

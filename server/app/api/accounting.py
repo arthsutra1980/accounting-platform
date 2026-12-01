@@ -321,9 +321,11 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                  ledger_repo=Depends(get_ledger_repo),
                  fy_repo=Depends(get_financial_year_repo),
                  period_repo=Depends(get_financial_period_repo),
+                 group_repo=Depends(get_account_group_repo),
                  audit_repo=Depends(get_audit_log_repo)):
     """Post a draft into the immutable journal (idempotent, balanced, numbered,
-    period-checked). Audited as ``voucher.post``."""
+    period-checked, no negative cash — plan 0010 K10). Audited as
+    ``voucher.post``."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     try:
@@ -332,8 +334,9 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
             entry_repo=entry_repo, voucher_type_repo=voucher_type_repo,
             ledger_repo=ledger_repo, financial_year_repo=fy_repo,
             period_repo=period_repo, voucher_id=voucher_id,
-            posted_by=session.user_id, audit_repo=audit_repo)
-    except posting.PeriodLocked as exc:
+            posted_by=session.user_id, audit_repo=audit_repo,
+            account_group_repo=group_repo)
+    except (posting.PeriodLocked, posting.CashShortfall) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except posting.PostingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

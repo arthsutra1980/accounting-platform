@@ -21,13 +21,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_company_repo, get_document_repo,
-                      get_financial_year_repo, get_ledger_repo, get_party_repo,
-                      get_voucher_repo, get_voucher_type_repo)
+                      get_financial_year_repo, get_ledger_entry_repo,
+                      get_ledger_repo, get_party_repo, get_voucher_repo,
+                      get_voucher_type_repo)
 from app.domain import coa, ledger_kind, manual_entry
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput
-from app.services import authz, masters_seed, vouchers
+from app.services import authz, cash_controls, masters_seed, vouchers
 from app.services.audit import ENTITY_VOUCHER, voucher_snapshot
 
 from .schemas import EntryIntentIn
@@ -137,11 +138,21 @@ def _compose(intent, facts) -> dict:
 @router.post("/entries/preview")
 def preview_entry(body: EntryIntentIn, session: WriteCtx,
                   _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
-                  repos: _Repos = Depends()):
-    """The balanced lines + GST for an intent (contract C4). Writes nothing."""
+                  repos: _Repos = Depends(),
+                  entry_repo=Depends(get_ledger_entry_repo)):
+    """The balanced lines + GST for an intent (contract C4), plus the projected
+    cash/bank balances (plan 0010 K9 ``balance_checks``). Writes nothing."""
     intent = _parse(body)
     facts = _resolve(intent, session.active_company_id, repos)
-    return {"preview": _compose(intent, facts)}
+    preview = _compose(intent, facts)
+    fy = repos.fy.get(intent.fy_id)
+    preview["balance_checks"] = cash_controls.balance_checks(
+        [(uuid.UUID(x["ledger_id"]), to_decimal(x["debit"]),
+          to_decimal(x["credit"]))
+         for x in preview["lines"] if x["ledger_id"] is not None],
+        on=intent.date, fy=fy, ledgers=repos.ledgers, groups=repos.groups,
+        entries=entry_repo)
+    return {"preview": preview}
 
 
 @router.post("/entries", status_code=201)

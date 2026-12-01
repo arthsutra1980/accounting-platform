@@ -37,7 +37,9 @@ from typing import Optional
 
 from app.domain import periods
 from app.domain.money import ZERO, quantize_money
+from app.domain import coa
 from app.ports import dto
+from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
@@ -47,6 +49,7 @@ from app.ports.numbering_repo import NumberingRepo
 from app.ports.voucher_repo import VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
 from app.services import audit as _audit
+from app.services import cash_controls
 
 
 class PostingError(ValueError):
@@ -60,6 +63,12 @@ class UnbalancedVoucher(PostingError):
 
 class InvalidLedgerReference(PostingError):
     """A line references a ledger that does not exist in this company."""
+
+
+class CashShortfall(PostingError):
+    """Posting was refused because a cash ledger the voucher credits would go
+    below zero on some day to the FY end (plan 0010 K10, ADR-0028). The message
+    is the K9 one. The whole post rolls back, writing nothing."""
 
 
 class PeriodLocked(PostingError):
@@ -116,6 +125,23 @@ def _validate(voucher: dto.Voucher, ledgers: LedgerRepo) -> None:
             f"credit {total_credit}; posting refused (ADR-0020)")
 
 
+def _enforce_cash(voucher: dto.Voucher, *, voucher_type_repo: VoucherTypeRepo,
+                  financial_year_repo: FinancialYearRepo,
+                  ledger_repo: LedgerRepo, entry_repo: LedgerEntryRepo,
+                  account_group_repo: AccountGroupRepo) -> None:
+    vtype = voucher_type_repo.get(voucher.voucher_type_id)
+    if vtype is not None and vtype.nature == coa.VT_OPENING_BALANCE:
+        return
+    fy = financial_year_repo.get(voucher.fy_id)
+    assert fy is not None                       # _resolve_period checked it
+    try:
+        cash_controls.enforce_no_negative_cash(
+            voucher, fy=fy, ledgers=ledger_repo, groups=account_group_repo,
+            entries=entry_repo)
+    except cash_controls.CashShortfall as exc:
+        raise CashShortfall(str(exc)) from exc
+
+
 def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  entry_repo: LedgerEntryRepo, voucher_type_repo: VoucherTypeRepo,
                  ledger_repo: LedgerRepo,
@@ -123,7 +149,9 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  period_repo: FinancialPeriodRepo, voucher_id: uuid.UUID,
                  posted_by: Optional[uuid.UUID] = None,
                  posted_at: Optional[datetime] = None,
-                 audit_repo: Optional[AuditLogRepo] = None) -> dto.Voucher:
+                 audit_repo: Optional[AuditLogRepo] = None,
+                 account_group_repo: Optional[AccountGroupRepo] = None
+                 ) -> dto.Voucher:
     """Post a draft voucher into the immutable journal, idempotently (C2).
 
     Returns the posted voucher (with its gapless ``number``, ``status='posted'``
@@ -154,6 +182,13 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
     # C3.2 — resolve the monthly period and refuse a locked one, still BEFORE
     # any write (ADR-0025 #6). The period is stamped on every journal row below.
     period = _resolve_period(voucher, financial_year_repo, period_repo)
+
+    # Plan 0010 K10 — no negative cash (still before any write).
+    if account_group_repo is not None:
+        _enforce_cash(voucher, voucher_type_repo=voucher_type_repo,
+                      financial_year_repo=financial_year_repo,
+                      ledger_repo=ledger_repo, entry_repo=entry_repo,
+                      account_group_repo=account_group_repo)
 
     # C2.3 — guarded, atomic claim of the voucher (idempotency + concurrency).
     posted_at = posted_at or datetime.now(timezone.utc)
