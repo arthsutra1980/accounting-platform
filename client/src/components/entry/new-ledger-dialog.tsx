@@ -6,7 +6,7 @@ import { Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { CreateLedgerInput, Ledger } from "@/lib/api/types";
 import { useAccountGroups, useCreateLedger } from "@/lib/books-queries";
-import { STATE_OPTIONS } from "@/lib/states";
+import { STATE_SELECT_OPTIONS } from "@/lib/states";
 
 import { Field, FIELD, Select } from "./fields";
 
@@ -131,10 +131,7 @@ export function NewLedgerDialog({
                 value={values.stateCode}
                 onChange={(stateCode) => set({ stateCode })}
                 placeholder={values.gstin.trim() ? "From the GSTIN" : "Select…"}
-                options={STATE_OPTIONS.map((s) => ({
-                  value: s.code,
-                  label: `${s.code} · ${s.name}`,
-                }))}
+                options={STATE_SELECT_OPTIONS}
               />
             </Field>
           </>
