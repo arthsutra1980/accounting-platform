@@ -53,3 +53,13 @@ def quantize_money(value: Number) -> Decimal:
     The single money-rounding helper for the whole engine.
     """
     return to_decimal(value).quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
+
+
+RUPEE_QUANTUM = Decimal("1")
+
+
+def round_to_rupee(value: Number) -> Decimal:
+    """Round to the whole rupee with ``ROUND_HALF_UP``, returned at money scale
+    (``1179.99`` → ``1180.00``). The invoice-total round-off rule of ADR-0021 §3."""
+    return quantize_money(
+        to_decimal(value).quantize(RUPEE_QUANTUM, rounding=ROUND_HALF_UP))

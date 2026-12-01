@@ -1,0 +1,410 @@
+"""Guided manual entry composer (plan 0009 BE5, contract C4 + C6, ADR-0027).
+
+Pure (no ORM, no I/O — P3/P4): the server — never the client — turns an
+**EntryIntent** (Sales / Purchase / Receipt / Payment) into balanced Dr/Cr lines
+and the GST split. Two steps, so the API layer can resolve ids in between:
+
+  1. ``parse_intent(raw)`` validates the request body by type (required fields,
+     amounts > 0, allowed GST rate, place of supply, ids are UUIDs, ISO date)
+     and returns an ``EntryIntent``. Fields irrelevant to the type are ignored.
+  2. ``compose(intent, facts)`` checks the resolved facts (ledger kind per slot,
+     date inside the FY, a usable state code for ``auto`` place of supply) and
+     returns the C4 ``preview`` dict.
+
+Every rule violation raises ``EntryError`` (→ 422 with a message naming the
+field). Money is ``Decimal`` end-to-end through ``app.domain.money`` (HALF_UP,
+ADR-0021); there is no float anywhere in this module.
+
+C6 (normative): ``cgst = sgst = q(T×r/200)`` intra, ``igst = q(T×r/100)`` inter;
+``invoice_total`` = whole-rupee HALF_UP of ``T + taxes``; ``round_off`` =
+``invoice_total − exact``. Sales: Dr party total, Cr nominal T, Cr taxes,
+round_off >0 Cr / <0 Dr. Purchase: Dr nominal T, Dr taxes, round_off >0 Dr /
+<0 Cr, Cr party total. Zero tax / round-off lines are omitted.
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import date as date_t
+from decimal import Decimal, InvalidOperation
+from typing import Any, Dict, List, Mapping, Optional
+
+from . import coa
+from .money import ZERO, quantize_money, round_to_rupee
+
+ENTRY_TYPES = ("sales", "purchase", "receipt", "payment")
+GST_RATES = tuple(Decimal(x) for x in ("0", "0.25", "3", "5", "12", "18", "28",
+                                       "40"))
+PLACES_OF_SUPPLY = ("auto", "intra", "inter")
+PAY_TO = ("party", "expense")
+SPLIT_CGST_SGST = "cgst_sgst"
+SPLIT_IGST = "igst"
+
+# The largest amount NUMERIC(18,2) holds.
+_MAX_MONEY = Decimal("9999999999999999.99")
+
+# Slot → which ledger kinds may fill it, per type (contract C4).
+_PARTY_KIND = {"sales": "customer", "purchase": "supplier",
+               "receipt": "customer", "payment": "supplier"}
+_CASH_BANK_KINDS = ("cash", "bank")
+
+_TYPE_NAME = {"sales": "Sales", "purchase": "Purchase", "receipt": "Receipt",
+              "payment": "Payment"}
+VOUCHER_TYPE_CODE = {"sales": "SALES", "purchase": "PURCHASE",
+                     "receipt": "RECEIPT", "payment": "PAYMENT"}
+
+_NOTES = {
+    "sales": ("Customer owes the full value incl. GST. Sales credited with "
+              "taxable only; GST is a liability."),
+    "purchase": ("Supplier is owed the full value incl. GST. Purchases debited "
+                 "with taxable only; input GST is claimable credit."),
+    "receipt": ("Money comes into cash/bank; the customer owes you less."),
+    "payment_party": ("Money leaves cash/bank; you owe the supplier less."),
+    "payment_expense": ("Money leaves cash/bank; the expense is recorded."),
+}
+
+
+class EntryError(ValueError):
+    """An intent that cannot be composed (→ 422; the message names the field)."""
+
+
+@dataclass(frozen=True)
+class EntryIntent:
+    type: str
+    fy_id: uuid.UUID
+    date: date_t
+    narration: Optional[str]
+    party_ledger_id: Optional[uuid.UUID] = None
+    taxable_value: Optional[Decimal] = None
+    gst_rate: Optional[Decimal] = None
+    place_of_supply: str = "auto"
+    amount: Optional[Decimal] = None
+    cash_bank_ledger_id: Optional[uuid.UUID] = None
+    pay_to: Optional[str] = None
+    expense_ledger_id: Optional[uuid.UUID] = None
+
+    @property
+    def is_invoice(self) -> bool:
+        return self.type in ("sales", "purchase")
+
+    def ledger_slots(self) -> Dict[str, uuid.UUID]:
+        """slot name → ledger id the caller must resolve (party / cash_bank /
+        expense), only those the type uses."""
+        slots: Dict[str, uuid.UUID] = {}
+        if self.party_ledger_id is not None:
+            slots["party"] = self.party_ledger_id
+        if self.cash_bank_ledger_id is not None:
+            slots["cash_bank"] = self.cash_bank_ledger_id
+        if self.expense_ledger_id is not None:
+            slots["expense"] = self.expense_ledger_id
+        return slots
+
+    def nominal_spec(self) -> Optional[coa.NominalSpec]:
+        """The per-rate nominal ledger spec (sales/purchase), else None."""
+        if self.type == "sales":
+            return coa.sales_nominal(_rate_for_name(self.gst_rate))
+        if self.type == "purchase":
+            return coa.purchase_nominal(_rate_for_name(self.gst_rate))
+        return None
+
+
+@dataclass(frozen=True)
+class LedgerFact:
+    """What the composer needs to know about one resolved ledger."""
+    id: uuid.UUID
+    name: str
+    kind: str
+    state_code: str = ""          # the linked party's state code, if any
+
+
+@dataclass(frozen=True)
+class EntryFacts:
+    """Everything resolved from the database for one intent."""
+    fy_start: date_t
+    fy_end: date_t
+    fy_label: str
+    company_state_code: str
+    voucher_type_id: uuid.UUID
+    voucher_type_name: str
+    slots: Mapping[str, LedgerFact]                 # party / cash_bank / expense
+    system: Mapping[str, LedgerFact] = field(default_factory=dict)  # by code
+    nominal: Optional[LedgerFact] = None            # None ⇒ will_create
+    nominal_name: str = ""
+
+
+# ---------------------------------------------------------------------------
+# step 1 — parse
+# ---------------------------------------------------------------------------
+def _rate_for_name(rate: Optional[Decimal]):
+    """The rate as ``coa``'s nominal-name helpers expect: an int when whole
+    (``18``), else the normalised Decimal (``0.25``)."""
+    r = rate if rate is not None else ZERO
+    return int(r) if r == r.to_integral_value() else r.normalize()
+
+
+def _missing(name: str, etype: str) -> EntryError:
+    return EntryError(f"{name} is required for a {etype} entry")
+
+
+def _text(raw: Mapping[str, Any], name: str) -> Optional[str]:
+    v = raw.get(name)
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise EntryError(f"{name} must be a string")
+    v = v.strip()
+    return v or None
+
+
+def _uuid(raw: Mapping[str, Any], name: str, etype: str,
+          required: bool = True) -> Optional[uuid.UUID]:
+    v = _text(raw, name)
+    if v is None:
+        if required:
+            raise _missing(name, etype)
+        return None
+    try:
+        return uuid.UUID(v)
+    except ValueError as exc:
+        raise EntryError(f"{name} must be a UUID") from exc
+
+
+def _decimal(raw: Mapping[str, Any], name: str, etype: str) -> Decimal:
+    v = raw.get(name)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        raise _missing(name, etype)
+    if isinstance(v, bool) or not isinstance(v, (str, int)):
+        raise EntryError(f"{name} must be a decimal string like \"100.00\"")
+    try:
+        d = Decimal(v.strip() if isinstance(v, str) else v)
+    except InvalidOperation as exc:
+        raise EntryError(f"{name} must be a decimal string like \"100.00\"") from exc
+    if not d.is_finite():
+        raise EntryError(f"{name} must be a finite number")
+    return d
+
+
+def _money(raw: Mapping[str, Any], name: str, etype: str) -> Decimal:
+    d = _decimal(raw, name, etype)
+    if d <= ZERO:
+        raise EntryError(f"{name} must be greater than 0")
+    if d != quantize_money(d):
+        raise EntryError(f"{name} must have at most 2 decimal places")
+    if d > _MAX_MONEY:
+        raise EntryError(f"{name} is too large")
+    return quantize_money(d)
+
+
+def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
+    """Validate a raw EntryIntent body by type (contract C4). Raises
+    ``EntryError``. Fields irrelevant to the type are ignored."""
+    etype = _text(raw, "type")
+    if etype not in ENTRY_TYPES:
+        raise EntryError(f"type must be one of {', '.join(ENTRY_TYPES)}")
+    fy_id = _uuid(raw, "fy_id", etype)
+    date_s = _text(raw, "date")
+    if date_s is None:
+        raise _missing("date", etype)
+    try:
+        entry_date = date_t.fromisoformat(date_s)
+    except ValueError as exc:
+        raise EntryError("date must be an ISO date (YYYY-MM-DD)") from exc
+    narration = _text(raw, "narration")
+    common = dict(type=etype, fy_id=fy_id, date=entry_date, narration=narration)
+
+    if etype in ("sales", "purchase"):
+        party = _uuid(raw, "party_ledger_id", etype)
+        taxable = _money(raw, "taxable_value", etype)
+        rate = _decimal(raw, "gst_rate", etype)
+        if rate not in GST_RATES:
+            raise EntryError(
+                "gst_rate must be one of 0, 0.25, 3, 5, 12, 18, 28, 40")
+        pos = _text(raw, "place_of_supply") or "auto"
+        if pos not in PLACES_OF_SUPPLY:
+            raise EntryError("place_of_supply must be one of auto, intra, inter")
+        return EntryIntent(**common, party_ledger_id=party,
+                           taxable_value=taxable, gst_rate=rate,
+                           place_of_supply=pos)
+
+    amount = _money(raw, "amount", etype)
+    cash_bank = _uuid(raw, "cash_bank_ledger_id", etype)
+    if etype == "receipt":
+        return EntryIntent(**common, amount=amount, cash_bank_ledger_id=cash_bank,
+                           party_ledger_id=_uuid(raw, "party_ledger_id", etype))
+    pay_to = _text(raw, "pay_to")
+    if pay_to is None:
+        raise _missing("pay_to", etype)
+    if pay_to not in PAY_TO:
+        raise EntryError("pay_to must be one of party, expense")
+    if pay_to == "party":
+        return EntryIntent(**common, amount=amount, cash_bank_ledger_id=cash_bank,
+                           pay_to=pay_to,
+                           party_ledger_id=_uuid(raw, "party_ledger_id", etype))
+    return EntryIntent(**common, amount=amount, cash_bank_ledger_id=cash_bank,
+                       pay_to=pay_to,
+                       expense_ledger_id=_uuid(raw, "expense_ledger_id", etype))
+
+
+# ---------------------------------------------------------------------------
+# step 2 — compose
+# ---------------------------------------------------------------------------
+def _m(d: Decimal) -> str:
+    return str(quantize_money(d))
+
+
+def _line(fact: Optional[LedgerFact], name: str, role: str, *,
+          debit: Decimal = ZERO, credit: Decimal = ZERO) -> dict:
+    return {"ledger_id": None if fact is None else str(fact.id),
+            "ledger_name": name, "role": role, "debit": _m(debit),
+            "credit": _m(credit), "will_create": fact is None}
+
+
+def _require_kind(facts: EntryFacts, slot: str, field_name: str,
+                  allowed: tuple[str, ...]) -> LedgerFact:
+    fact = facts.slots.get(slot)
+    if fact is None:                       # the caller resolves ids (404) first
+        raise EntryError(f"{field_name} is required")
+    if fact.kind not in allowed:
+        raise EntryError(
+            f"{field_name} must be a {' or '.join(allowed)} ledger "
+            f"({fact.name!r} is {fact.kind})")
+    return fact
+
+
+def _system(facts: EntryFacts, code: str) -> LedgerFact:
+    fact = facts.system.get(code)
+    if fact is None:
+        raise LookupError(f"system ledger {code} is not seeded for this company")
+    return fact
+
+
+def tax_split(intent: EntryIntent, company_state: str, party_state: str) -> str:
+    """``cgst_sgst`` or ``igst`` from place of supply (``auto`` compares the
+    company and party state codes)."""
+    if intent.place_of_supply == "intra":
+        return SPLIT_CGST_SGST
+    if intent.place_of_supply == "inter":
+        return SPLIT_IGST
+    if not company_state or not party_state:
+        raise EntryError(
+            "place_of_supply: the company or party state code is blank, so "
+            "'auto' cannot decide — choose intra (same state) or inter "
+            "(other state)")
+    return SPLIT_CGST_SGST if company_state == party_state else SPLIT_IGST
+
+
+def compute_tax(taxable: Decimal, rate: Decimal, split: str) -> dict:
+    """C6: the per-line HALF_UP tax, whole-rupee total and signed round-off."""
+    cgst = sgst = igst = ZERO
+    if split == SPLIT_CGST_SGST:
+        cgst = quantize_money(taxable * rate / Decimal(200))
+        sgst = cgst
+    else:
+        igst = quantize_money(taxable * rate / Decimal(100))
+    exact = quantize_money(taxable + cgst + sgst + igst)
+    total = round_to_rupee(exact)
+    return {"split": split, "cgst": cgst, "sgst": sgst, "igst": igst,
+            "exact": exact, "round_off": quantize_money(total - exact),
+            "invoice_total": total}
+
+
+def _invoice_lines(intent: EntryIntent, facts: EntryFacts,
+                   party: LedgerFact, tax: dict) -> List[dict]:
+    sales = intent.type == "sales"
+    taxable = intent.taxable_value
+    prefix = "OUTPUT_" if sales else "INPUT_"
+    tax_lines: List[dict] = []
+    for key in ("cgst", "sgst", "igst"):
+        amt = tax[key]
+        if amt == ZERO:
+            continue
+        fact = _system(facts, prefix + key.upper())
+        side = {"credit": amt} if sales else {"debit": amt}
+        tax_lines.append(_line(fact, fact.name, "tax", **side))
+    ro = tax["round_off"]
+    ro_lines: List[dict] = []
+    if ro != ZERO:
+        fact = _system(facts, coa.CODE_ROUND_OFF)
+        # Sales: +ve → Cr, -ve → Dr. Purchase: the mirror image.
+        credit_side = (ro > ZERO) if sales else (ro < ZERO)
+        side = {"credit": abs(ro)} if credit_side else {"debit": abs(ro)}
+        ro_lines.append(_line(fact, fact.name, "round_off", **side))
+    nominal_name = facts.nominal.name if facts.nominal else facts.nominal_name
+    total = tax["invoice_total"]
+    if sales:
+        return ([_line(party, party.name, "party", debit=total),
+                 _line(facts.nominal, nominal_name, "nominal", credit=taxable)]
+                + tax_lines + ro_lines)
+    return ([_line(facts.nominal, nominal_name, "nominal", debit=taxable)]
+            + tax_lines + ro_lines
+            + [_line(party, party.name, "party", credit=total)])
+
+
+def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
+    """The C4 ``preview`` dict for ``intent`` given resolved ``facts``. Raises
+    ``EntryError`` (→ 422) for a wrong ledger kind, a date outside the FY, or an
+    undecidable ``auto`` place of supply."""
+    if not (facts.fy_start <= intent.date <= facts.fy_end):
+        raise EntryError(
+            f"date {intent.date.isoformat()} is outside financial year "
+            f"{facts.fy_label} ({facts.fy_start.isoformat()} to "
+            f"{facts.fy_end.isoformat()})")
+
+    tax_out: Optional[dict] = None
+    if intent.is_invoice:
+        party = _require_kind(facts, "party", "party_ledger_id",
+                              (_PARTY_KIND[intent.type],))
+        split = tax_split(intent, facts.company_state_code, party.state_code)
+        tax = compute_tax(intent.taxable_value, intent.gst_rate, split)
+        if tax["invoice_total"] == ZERO:
+            # e.g. 0.01 at 0%: the whole-rupee total is 0, leaving a 0/0 party
+            # line that can never be posted.
+            raise EntryError(
+                "taxable_value is too small: the invoice total rounds to 0.00")
+        lines = _invoice_lines(intent, facts, party, tax)
+        tax_out = {"split": split, "cgst": _m(tax["cgst"]),
+                   "sgst": _m(tax["sgst"]), "igst": _m(tax["igst"]),
+                   "round_off": _m(tax["round_off"]),
+                   "invoice_total": _m(tax["invoice_total"])}
+        note = _NOTES[intent.type]
+    else:
+        cash_bank = _require_kind(facts, "cash_bank", "cash_bank_ledger_id",
+                                  _CASH_BANK_KINDS)
+        amt = intent.amount
+        if intent.type == "receipt":
+            party = _require_kind(facts, "party", "party_ledger_id",
+                                  ("customer",))
+            lines = [_line(cash_bank, cash_bank.name, "cash_bank", debit=amt),
+                     _line(party, party.name, "party", credit=amt)]
+            note = _NOTES["receipt"]
+        elif intent.pay_to == "party":
+            party = _require_kind(facts, "party", "party_ledger_id",
+                                  ("supplier",))
+            lines = [_line(party, party.name, "party", debit=amt),
+                     _line(cash_bank, cash_bank.name, "cash_bank", credit=amt)]
+            note = _NOTES["payment_party"]
+        else:
+            exp = _require_kind(facts, "expense", "expense_ledger_id",
+                                ("expense",))
+            lines = [_line(exp, exp.name, "expense", debit=amt),
+                     _line(cash_bank, cash_bank.name, "cash_bank", credit=amt)]
+            note = _NOTES["payment_expense"]
+
+    total_debit = quantize_money(sum((Decimal(x["debit"]) for x in lines), ZERO))
+    total_credit = quantize_money(sum((Decimal(x["credit"]) for x in lines), ZERO))
+    return {"type": intent.type,
+            "voucher_type_id": str(facts.voucher_type_id),
+            "voucher_type_name": facts.voucher_type_name,
+            "date": intent.date.isoformat(),
+            "lines": lines,
+            "total_debit": _m(total_debit), "total_credit": _m(total_credit),
+            "balanced": total_debit == total_credit,
+            "tax": tax_out,
+            "note": note}
+
+
+def default_narration(intent: EntryIntent, preview: dict) -> str:
+    """``"<Type> – <party or expense name>"`` (contract C5)."""
+    role = "expense" if intent.pay_to == "expense" else "party"
+    name = next(x["ledger_name"] for x in preview["lines"] if x["role"] == role)
+    return f"{_TYPE_NAME[intent.type]} – {name}"
