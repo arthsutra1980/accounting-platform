@@ -34,7 +34,7 @@ export const bookKeys = {
   company: (c: string | null) => ["books", c] as const,
 };
 
-function useCompanyQuery<T>(
+export function useCompanyQuery<T>(
   parts: readonly unknown[],
   queryFn: () => Promise<T>,
   enabled = true
