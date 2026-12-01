@@ -8,7 +8,11 @@ import type {
   AccountGroup,
   ChartLedger,
   LedgerNature,
+  PartyInput,
+  PartyPatch,
   PartyPosition,
+  PartyRow,
+  RegistrationType,
   StatementRow,
 } from "@/lib/api/types";
 
@@ -151,6 +155,91 @@ export const POSITION_LABEL: Record<PartyPosition, string> = {
   advance_paid: "Advance paid",
   settled: "Settled",
 };
+
+/** What the party form holds — raw text, as typed ("" = blank). */
+export interface PartyForm {
+  name: string;
+  gstin: string;
+  state_code: string;
+  pan: string;
+  address: string;
+  pincode: string;
+  /** "" = let the server decide (M5 default) */
+  registration_type: RegistrationType | "";
+}
+
+export const emptyPartyForm = (): PartyForm => ({
+  name: "",
+  gstin: "",
+  state_code: "",
+  pan: "",
+  address: "",
+  pincode: "",
+  registration_type: "",
+});
+
+export const partyForm = (p: PartyRow): PartyForm => ({
+  name: p.name,
+  gstin: p.gstin ?? "",
+  state_code: p.state_code,
+  pan: p.pan ?? "",
+  address: p.address ?? "",
+  pincode: p.pincode ?? "",
+  registration_type: (p.registration_type as RegistrationType) ?? "",
+});
+
+/** GSTIN as the server normalises it: no spaces, upper-case. */
+export const cleanGstin = (s: string) => s.replace(/\s+/g, "").toUpperCase();
+
+function cleaned(form: PartyForm): PartyForm {
+  return {
+    ...form,
+    name: form.name.trim(),
+    gstin: cleanGstin(form.gstin),
+    pan: form.pan.trim().toUpperCase(),
+    address: form.address.trim(),
+    pincode: form.pincode.trim(),
+  };
+}
+
+/**
+ * The M5 body: blanks left out; with a GSTIN the server derives the state, so
+ * `state_code` is sent only without one. The server validates everything.
+ */
+export function partyInput(
+  type: PartyInput["party_type"],
+  form: PartyForm
+): PartyInput {
+  const c = cleaned(form);
+  const input: PartyInput = { party_type: type, name: c.name };
+  if (c.gstin) input.gstin = c.gstin;
+  else if (c.state_code) input.state_code = c.state_code;
+  if (c.pan) input.pan = c.pan;
+  if (c.address) input.address = c.address;
+  if (c.pincode) input.pincode = c.pincode;
+  if (c.registration_type) input.registration_type = c.registration_type;
+  return input;
+}
+
+/**
+ * The M6 body: only the keys that changed (a cleared GSTIN is sent as "").
+ * With a GSTIN the state follows it, so `state_code` is left out.
+ */
+export function partyPatch(original: PartyRow, form: PartyForm): PartyPatch {
+  const before = partyForm(original);
+  const c = cleaned(form);
+  const patch: PartyPatch = {};
+  if (c.name !== before.name) patch.name = c.name;
+  if (c.gstin !== before.gstin) patch.gstin = c.gstin;
+  if (!c.gstin && c.state_code !== before.state_code)
+    patch.state_code = c.state_code;
+  if (c.pan !== before.pan) patch.pan = c.pan;
+  if (c.address !== before.address) patch.address = c.address;
+  if (c.pincode !== before.pincode) patch.pincode = c.pincode;
+  if (c.registration_type && c.registration_type !== before.registration_type)
+    patch.registration_type = c.registration_type;
+  return patch;
+}
 
 // ——— statement ——————————————————————————————————————————————————————
 
