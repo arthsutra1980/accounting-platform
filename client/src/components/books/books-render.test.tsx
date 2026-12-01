@@ -22,6 +22,12 @@ describe("TrialBalanceTable", () => {
     for (const line of TRIAL_BALANCE.lines)
       expect(el.textContent).toContain(line.name);
     expect(el.textContent).toContain("Liabilities");
+    // plan 0011 FE5: each ledger links to its statement for the same FY
+    const first = TRIAL_BALANCE.lines[0];
+    expect(
+      [...el.querySelectorAll("a")].find((a) => a.textContent === first.name)!
+        .getAttribute("href")
+    ).toBe(`/books/ledger?ledger=${first.ledger_id}&fy=${TRIAL_BALANCE.fy_id}`);
     expect(cells(el.querySelector("tfoot tr")!)).toEqual([
       "Total",
       "₹59,000.00",

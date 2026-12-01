@@ -288,6 +288,41 @@ export async function withMastersReason<T>(
   }
 }
 
+/**
+ * Why a statement can't be shown, when the server said (404 unknown ledger,
+ * 422 dates / too many rows); null for other failures (retry panel).
+ */
+export function statementRefusal(err: unknown): string | null {
+  if (!(err instanceof ApiError) || ![404, 422].includes(err.status))
+    return null;
+  return typeof err.detail === "string" ? err.detail : err.message;
+}
+
+/** The statement's URL state (`/books/ledger?ledger=&fy=&from=&to=`). */
+export interface StatementParams {
+  ledger: string;
+  fy: string;
+  from: string;
+  to: string;
+}
+
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+export function readStatementParams(p: {
+  get(key: string): string | null;
+}): StatementParams {
+  const date = (k: string) => {
+    const v = p.get(k) ?? "";
+    return ISO.test(v) ? v : "";
+  };
+  return {
+    ledger: p.get("ledger") ?? "",
+    fy: p.get("fy") ?? "",
+    from: date("from"),
+    to: date("to"),
+  };
+}
+
 /** M1/M2/M7 answered 409: the company has no financial year yet. */
 export const isNoYear = (err: unknown) =>
   err instanceof ApiError && err.status === 409;

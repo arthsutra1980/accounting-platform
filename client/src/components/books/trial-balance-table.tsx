@@ -1,10 +1,12 @@
+import Link from "next/link";
 import { Fragment } from "react";
 
 import { Amount } from "@/components/books/amount";
 import type { TrialBalance } from "@/lib/api/types";
 import { groupByNature } from "@/lib/books";
+import { statementHref } from "@/lib/masters";
 
-/** The engine's trial balance, grouped by account nature. */
+/** The engine's trial balance, grouped by account nature; a row opens its statement. */
 export function TrialBalanceTable({ report }: { report: TrialBalance }) {
   return (
     <div className="overflow-x-auto">
@@ -39,7 +41,14 @@ export function TrialBalanceTable({ report }: { report: TrialBalance }) {
               </tr>
               {group.lines.map((line) => (
                 <tr key={line.ledger_id} className="border-b border-line-soft">
-                  <td className="px-4 py-2.5 pl-7 text-fg">{line.name}</td>
+                  <td className="px-4 py-2.5 pl-7 text-fg">
+                    <Link
+                      href={statementHref(line.ledger_id, { fy: report.fy_id })}
+                      className="hover:text-brand hover:underline"
+                    >
+                      {line.name}
+                    </Link>
+                  </td>
                   <td className="px-4 py-2.5 text-right">
                     <Amount value={line.debit} side="dr" />
                   </td>
