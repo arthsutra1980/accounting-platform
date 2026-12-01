@@ -23,11 +23,12 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.domain import document_status
 from app.domain.clients import fill_state_code
+from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.ledger_entry_repo import LedgerBalance, LedgerEntryInput
-from app.ports.ledger_repo import DuplicateLedgerName
+from app.ports.ledger_repo import DuplicateLedgerName, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 
@@ -952,6 +953,21 @@ class SqlLedgerRepo:
         x = self._s.scalar(select(m.Ledger).where(m.Ledger.party_id == party_id))
         return _ledger(x) if x else None
 
+    def usage(self, company_id: uuid.UUID, *,
+              ledger_ids: Optional[Collection[uuid.UUID]] = None
+              ) -> Dict[uuid.UUID, LedgerUsage]:
+        has_entries = (select(m.LedgerEntry.id)
+                       .where(m.LedgerEntry.ledger_id == m.Ledger.id)
+                       .exists())
+        has_lines = (select(m.VoucherLine.id)
+                     .where(m.VoucherLine.ledger_id == m.Ledger.id).exists())
+        stmt = (select(m.Ledger.id, has_entries, has_lines)
+                .where(m.Ledger.company_id == company_id))
+        if ledger_ids is not None:
+            stmt = stmt.where(m.Ledger.id.in_(list(ledger_ids)))
+        return {lid: LedgerUsage(has_entries=bool(e), has_lines=bool(ln))
+                for lid, e, ln in self._s.execute(stmt)}
+
     def find_by_code(self, company_id: uuid.UUID,
                      code: str) -> Optional[dto.Ledger]:
         x = self._s.scalar(select(m.Ledger).where(
@@ -1331,6 +1347,32 @@ class SqlLedgerEntryRepo:
         if as_of is not None:
             stmt = stmt.where(m.LedgerEntry.entry_date <= as_of)
         stmt = stmt.group_by(m.LedgerEntry.ledger_id)
+        return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
+                              credit_total=Decimal(c))
+                for lid, d, c in self._s.execute(stmt)]
+
+    def balances(self, fy_id: uuid.UUID, *, opening: Optional[bool] = None,
+                 before: Optional[date] = None,
+                 ledger_ids: Optional[Collection[uuid.UUID]] = None
+                 ) -> List[LedgerBalance]:
+        # One aggregate (plan 0011 BE4). Opening vs movement is split by the
+        # voucher TYPE: every entry of an OPENING_BALANCE-type voucher (a
+        # cancelled/regenerated opening and its contra net to zero).
+        le = m.LedgerEntry
+        stmt = (select(le.ledger_id, func.coalesce(func.sum(le.debit), 0),
+                       func.coalesce(func.sum(le.credit), 0))
+                .where(le.fy_id == fy_id))
+        if opening is not None:
+            stmt = (stmt.join(m.Voucher, m.Voucher.id == le.voucher_id)
+                    .join(m.VoucherType,
+                          m.VoucherType.id == m.Voucher.voucher_type_id))
+            is_opening = m.VoucherType.code == CODE_OPENING_BALANCE
+            stmt = stmt.where(is_opening if opening else ~is_opening)
+        if before is not None:
+            stmt = stmt.where(le.entry_date < before)
+        if ledger_ids is not None:
+            stmt = stmt.where(le.ledger_id.in_(list(ledger_ids)))
+        stmt = stmt.group_by(le.ledger_id)
         return [LedgerBalance(ledger_id=lid, debit_total=Decimal(d),
                               credit_total=Decimal(c))
                 for lid, d, c in self._s.execute(stmt)]

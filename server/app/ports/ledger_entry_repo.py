@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date as date_t
 from datetime import datetime
 from decimal import Decimal
-from typing import List, Optional, Protocol
+from typing import Collection, List, Optional, Protocol
 
 from .dto import LedgerEntry
 
@@ -86,4 +86,16 @@ class LedgerEntryRepo(Protocol):
         posted journal (Decimal). ``as_of`` confines the sum to entries dated on
         or before that date (the as-of-date trial balance, C4.1); omitted = the
         whole FY. Feeds FY-close carry-forward (C3.5) and the trial balance."""
+        ...
+
+    def balances(self, fy_id: uuid.UUID, *, opening: Optional[bool] = None,
+                 before: Optional[date_t] = None,
+                 ledger_ids: Optional[Collection[uuid.UUID]] = None
+                 ) -> List["LedgerBalance"]:
+        """Per-ledger ``SUM(debit)`` / ``SUM(credit)`` over a FY's posted
+        journal in ONE aggregate query (plan 0011 BE4). ``opening``: True =
+        only entries of ``OPENING_BALANCE``-type vouchers, False = all but
+        those, None = all. ``before`` keeps entries dated strictly before it;
+        ``ledger_ids`` limits the ledgers. Ledgers with no matching entry are
+        absent."""
         ...

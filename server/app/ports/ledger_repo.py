@@ -10,9 +10,19 @@ per-rate-nominal resolution idempotent (find-or-create).
 from __future__ import annotations
 
 import uuid
-from typing import List, Optional, Protocol
+from dataclasses import dataclass
+from typing import Collection, Dict, List, Optional, Protocol
 
 from .dto import Ledger
+
+
+@dataclass(frozen=True)
+class LedgerUsage:
+    """Whether a ledger is referenced by the posted journal (any FY) and/or by
+    any voucher line (drafts included) — plan 0011's move/delete gates."""
+
+    has_entries: bool
+    has_lines: bool
 
 
 class DuplicateLedgerName(ValueError):
@@ -48,4 +58,11 @@ class LedgerRepo(Protocol):
                code: Optional[str] = None, is_system: bool = False,
                party_id: Optional[uuid.UUID] = None) -> Ledger:
         """Add a ledger; raises ``DuplicateLedgerName`` on a name clash."""
+        ...
+
+    def usage(self, company_id: uuid.UUID, *,
+              ledger_ids: Optional[Collection[uuid.UUID]] = None
+              ) -> Dict[uuid.UUID, LedgerUsage]:
+        """``{ledger_id: LedgerUsage}`` for the company's ledgers (or just
+        ``ledger_ids``) in ONE query."""
         ...
