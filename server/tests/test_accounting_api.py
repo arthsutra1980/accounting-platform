@@ -148,7 +148,12 @@ def test_post_into_locked_month_is_refused(client):
     # lock April (month 1) then posting into it is refused (409)
     assert client.post(f"/api/v1/financial-years/{fy_id}/periods/1/lock",
                        json={"reason": "month-end"}).status_code == 200
-    assert client.post(f"/api/v1/vouchers/{vid}/post").status_code == 409
+    refused = client.post(f"/api/v1/vouchers/{vid}/post")
+    assert refused.status_code == 409
+    # plain wording, shown to the user as is (D-008)
+    assert refused.json()["detail"] == (
+        "April 2026 (FY 2026-27) is locked. Ask an admin to unlock it in "
+        "Settings → Financial years, then post again.")
 
     # unlock → posting allowed again
     assert client.post(f"/api/v1/financial-years/{fy_id}/periods/1/unlock",

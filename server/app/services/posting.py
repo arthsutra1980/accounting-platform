@@ -95,10 +95,10 @@ def _resolve_period(voucher: dto.Voucher, fy_repo: FinancialYearRepo,
         org_id=voucher.org_id, company_id=voucher.company_id, fy_id=fy.id,
         month=month)
     if period.status == periods.PERIOD_LOCKED:
+        # Shown to the user as is (D-008): plain month name, no internal refs.
         raise PeriodLocked(
-            f"period {month} of FY {fy.label} is locked; posting into "
-            f"{voucher.date.isoformat()} is refused until it is unlocked by an "
-            f"authorised role (ADR-0025 #6)")
+            f"{voucher.date:%B %Y} ({fy.label}) is locked. Ask an admin to "
+            f"unlock it in Settings → Financial years, then post again.")
     return period
 
 
