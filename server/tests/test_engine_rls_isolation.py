@@ -664,6 +664,9 @@ _PROBES = {
     # (409), so only the cross-company 404 is probed for re-queue
     "discard": ("DELETE", "documents/{b_doc}", None),
     "requeue": ("POST", "documents/{b_doc}/requeue", None),
+    "stock-item-from-line": (
+        "POST", "documents/{b_doc}/invoices/0/items/0/stock-item",
+        {"description_key": "widget", "party_scoped": False}),
     "fy-lock": ("POST", "financial-years/{b_prior}/lock",
                 {"confirm_label": "FY 2026-27", "reason": _WHY}),
     "regenerate": ("POST", "financial-years/{b_prior}/regenerate-opening",
@@ -772,6 +775,8 @@ def test_every_id_addressed_document_and_year_route_is_covered(client):
 
     def generic(path):
         return (path.replace("{b_doc}", "{document_id}")
+                .replace("/invoices/0/items/0",
+                         "/invoices/{invoice_index}/items/{line_index}")
                 .replace("{b_prior}", "{fy_id}")
                 .replace("{a_prior}", "{fy_id}"))
 

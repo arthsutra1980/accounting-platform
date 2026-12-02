@@ -45,7 +45,7 @@ def _printed(party, gstin, number, day, taxable, rate, total):
     return Invoice(
         direction="purchase", party_name=party, party_gstin=gstin,
         invoice_number=number, invoice_date=day, invoice_total=total,
-        items=[LineItem(description="Widget", quantity=1, unit="Nos",
+        items=[LineItem(description="Widget", hsn_sac="9983", quantity=1, unit="Nos",
                         rate=taxable, taxable_value=taxable, amount=taxable,
                         gst_rate=rate)],
         taxable_total=taxable)
@@ -171,7 +171,7 @@ def test_upload_review_bridge_post_trial_balance_reverse_over_the_api(
             # the total of the misread lines (classify's reconcile step)
             {"party_name": "Acme Supplies", "taxable_total": 1000.55,
              "invoice_total": 1181.0,
-             "items": [{"description": "Widget", "quantity": 1, "unit": "Nos",
+             "items": [{"description": "Widget", "hsn_sac": "9983", "quantity": 1, "unit": "Nos",
                         "rate": 1000.55, "taxable_value": 1000.55,
                         "amount": 1000.55, "gst_rate": 18}]},
             {}, {}]}))
@@ -253,7 +253,7 @@ def test_upload_review_bridge_post_trial_balance_reverse_over_the_api(
     # not an empty comparison (this flow books no stock — plan 0012 tables)
     assert all(before[t] for t in TENANT_TABLES
                if t not in ("stock_items", "voucher_item_lines",
-                            "stock_entries"))
+                            "stock_entries", "stock_item_mappings"))
     again = _ok(client.post(f"/api/v1/documents/{doc_id}/bridge"))["items"]
     assert [(i["status"], i["voucher_id"], i["voucher_status"],
              i["error_code"]) for i in again] == [
