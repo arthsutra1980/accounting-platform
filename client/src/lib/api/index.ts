@@ -18,6 +18,7 @@ import type {
   FinancialPeriod,
   FinancialYear,
   FinancialYearInput,
+  FyCloseResult,
   Invoice,
   Ledger,
   LedgerStatement,
@@ -26,6 +27,8 @@ import type {
   MasterLedgerPatch,
   OpeningBalances,
   OpeningBalancesInput,
+  OpeningStock,
+  OpeningStockInput,
   PartiesList,
   PartyInput,
   PartyPatch,
@@ -33,6 +36,11 @@ import type {
   ReconSummary,
   ReverseVoucherInput,
   ReviewedInvoice,
+  StockItemInput,
+  StockItemPatch,
+  StockItemRow,
+  StockList,
+  StockMovements,
   TrialBalance,
   UploadResult,
   UploadedDocument,
@@ -236,13 +244,16 @@ export const unlockPeriod = (fyId: string, month: number, reason?: string) =>
     reason ? { reason } : {},
     PERIOD_REFUSALS
   ).then((r) => r.period);
-/** Close `fyId` and carry its balances into `newFyId` (the next year). */
+/**
+ * Close `fyId` and carry its balances into `newFyId` (the next year). The
+ * whole response: the opening voucher + S8 `stock` (carried stock).
+ */
 export const closeFinancialYear = (fyId: string, newFyId: string) =>
-  apiPost<{ opening_voucher: Voucher | null }>(
+  apiPost<FyCloseResult>(
     `${fyPath(fyId)}/close`,
     { new_fy_id: newFyId },
     PERIOD_REFUSALS
-  ).then((r) => r.opening_voucher);
+  );
 /** Final, irreversible lock of a closed year (`fy:finalize`). */
 export const lockFinancialYear = (
   fyId: string,
@@ -356,6 +367,78 @@ export const getLedgerStatement = (ledgerId: string, q: StatementQuery = {}) => 
     undefined,
     [404, 409, 422]
   ).then((r) => r.statement);
+};
+
+// ——— Stock (plan 0012, ADR-0030) ——————————————————————————————————
+export interface StockQuery {
+  fyId?: string | null;
+  asOf?: string | null;
+}
+/** S1 — 409 (no FY) / 422 (as_of outside the FY). */
+export const getStockItems = (q: StockQuery = {}) => {
+  const params = new URLSearchParams();
+  if (q.fyId) params.set("fy_id", q.fyId);
+  if (q.asOf) params.set("as_of", q.asOf);
+  const qs = params.toString();
+  return apiFetch<{ stock: StockList }>(
+    `/api/v1/stock-items${qs ? `?${qs}` : ""}`,
+    undefined,
+    [409, 422]
+  ).then((r) => r.stock);
+};
+/** S2 */
+export const createStockItem = (input: StockItemInput) =>
+  apiPost<{ item: StockItemRow }>(
+    "/api/v1/stock-items",
+    input,
+    MASTERS_REFUSALS
+  ).then((r) => r.item);
+/** S3 — only the changed keys. */
+export const updateStockItem = (itemId: string, patch: StockItemPatch) =>
+  apiFetch<{ item: StockItemRow }>(
+    `/api/v1/stock-items/${id_(itemId)}`,
+    jsonInit("PATCH", patch),
+    MASTERS_REFUSALS
+  ).then((r) => r.item);
+/** S4 — 204; only while S1 `can_delete`. */
+export const deleteStockItem = (itemId: string) =>
+  apiFetch<void>(
+    `/api/v1/stock-items/${id_(itemId)}`,
+    { method: "DELETE" },
+    MASTERS_REFUSALS
+  );
+/** S6 GET — the earliest FY's opening stock. */
+export const getOpeningStock = () =>
+  apiFetch<{ opening_stock: OpeningStock }>(
+    "/api/v1/stock/opening",
+    undefined,
+    [409]
+  ).then((r) => r.opening_stock);
+/** S6 PUT — the FULL set; 403/409 (not editable)/422 shown inline. */
+export const setOpeningStock = (input: OpeningStockInput) =>
+  apiFetch<{ opening_stock: OpeningStock }>(
+    "/api/v1/stock/opening",
+    jsonInit("PUT", input),
+    MASTERS_REFUSALS
+  ).then((r) => r.opening_stock);
+
+export interface MovementsQuery {
+  fyId?: string | null;
+  from?: string | null;
+  to?: string | null;
+}
+/** S7 — 404 (unknown item) / 409 (no FY) / 422 (dates, too many rows). */
+export const getStockMovements = (itemId: string, q: MovementsQuery = {}) => {
+  const params = new URLSearchParams();
+  if (q.fyId) params.set("fy_id", q.fyId);
+  if (q.from) params.set("from", q.from);
+  if (q.to) params.set("to", q.to);
+  const qs = params.toString();
+  return apiFetch<{ movements: StockMovements }>(
+    `/api/v1/stock-items/${id_(itemId)}/movements${qs ? `?${qs}` : ""}`,
+    undefined,
+    [404, 409, 422]
+  ).then((r) => r.movements);
 };
 
 // ——— exports ————————————————————————————————————————————————————————

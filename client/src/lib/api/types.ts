@@ -306,6 +306,8 @@ export interface Voucher {
   posted_by: string | null;
   posted_at: string | null;
   lines: VoucherLine[];
+  /** S8 (plan 0012): `[]` when none (optional: absent from a pre-0012 server) */
+  items?: VoucherItemLine[];
 }
 
 export interface VoucherType {
@@ -339,6 +341,8 @@ export type LedgerKind =
   | "customer"
   | "supplier"
   | "tax"
+  /** plan 0012 K11: the Stock-in-Hand ledger; never offered by pickers */
+  | "stock"
   | "purchase"
   | "sales"
   | "expense"
@@ -420,6 +424,11 @@ export interface EntryIntent {
   pay_to?: PayTo;
   /** payment with pay_to=expense; a kind=expense ledger */
   expense_ledger_id?: string;
+  /**
+   * S5 (plan 0012): sales/purchase "With items" — sent INSTEAD OF
+   * `taxable_value` + `gst_rate` (both → 422). 1–100 lines.
+   */
+  items?: EntryItemInput[];
 }
 
 export type EntryLineRole =
@@ -481,6 +490,10 @@ export interface EntryPreview {
   note: string;
   /** K9: empty when the entry has no cash/bank line */
   balance_checks: BalanceCheck[];
+  /** S5: `[]` for amount-only entries (optional: absent from a pre-0012 server) */
+  items?: EntryPreviewItem[];
+  /** S5: one row per distinct item on a sales entry; `[]` otherwise */
+  stock_checks?: StockCheck[];
 }
 
 export interface TrialBalanceLine {
@@ -614,6 +627,11 @@ export interface OpeningLine {
   nature: LedgerNature;
   debit: string;
   credit: string;
+  /**
+   * S8 (plan 0012): "stock_items" = the Stock-in-Hand line, set from stock
+   * items — shown read-only, never sent in K8.
+   */
+  source?: "manual" | "stock_items";
 }
 
 /** K7 `opening` (also K8's response). */
@@ -780,4 +798,174 @@ export interface LedgerStatement {
   total_debit: string;
   total_credit: string;
   closing_net: string;
+}
+
+// ——— plan 0012 contract (contract_version 1) — copied field-for-field ———
+// Money 2-dp strings, qty 3-dp strings ("12.000"), rate/avg 4-dp strings, GST
+// rate normalised ("18", "0.25"). P4: every figure comes from the server.
+
+/** S1 `status`. */
+export type StockStatus = "ok" | "low" | "negative";
+
+/** S1 `stock.items[]` (also the S2/S3 `item`). */
+export interface StockItemRow {
+  id: string;
+  name: string;
+  unit: string;
+  hsn_sac: string | null;
+  gst_rate: string;
+  reorder_level: string | null;
+  open_qty: string;
+  open_value: string;
+  pur_qty: string;
+  pur_value: string;
+  sold_qty: string;
+  close_qty: string;
+  /** null when nothing is available (avail_qty ≤ 0) */
+  avg_cost: string | null;
+  close_value: string;
+  status: StockStatus | (string & {});
+  can_edit_unit: boolean;
+  can_delete: boolean;
+}
+
+/** S1 `stock`. */
+export interface StockList {
+  fy_id: string;
+  fy_label: string;
+  as_of: string;
+  units: string[];
+  items: StockItemRow[];
+  totals: { open_value: string; pur_value: string; close_value: string };
+  negative_count: number;
+}
+
+/** S2 body. */
+export interface StockItemInput {
+  name: string;
+  gst_rate: string;
+  unit?: string;
+  hsn_sac?: string;
+  reorder_level?: string;
+}
+
+/** S3 body: changed keys only (`hsn_sac`/`reorder_level` null clears). */
+export type StockItemPatch = Partial<{
+  name: string;
+  gst_rate: string;
+  unit: string;
+  hsn_sac: string | null;
+  reorder_level: string | null;
+}>;
+
+/** S5 intent `items[]`. */
+export interface EntryItemInput {
+  stock_item_id: string;
+  qty: string;
+  rate: string;
+  /** default = the item's */
+  gst_rate?: string;
+}
+
+/** S5 preview `items[]`. */
+export interface EntryPreviewItem {
+  line_no: number;
+  stock_item_id: string;
+  name: string;
+  unit: string;
+  qty: string;
+  rate: string;
+  taxable_value: string;
+  gst_rate: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+}
+
+/** S5 preview `stock_checks[]` — a warning, never a block. */
+export interface StockCheck {
+  stock_item_id: string;
+  name: string;
+  qty_before: string;
+  qty_after: string;
+  status: "ok" | "warn";
+  message: string;
+}
+
+/** S6 `opening_stock.lines[]`. */
+export interface OpeningStockLine {
+  stock_item_id: string;
+  name: string;
+  unit: string;
+  qty: string;
+  value: string;
+  rate: string;
+}
+
+/** S6 `opening_stock` (GET and PUT response). */
+export interface OpeningStock {
+  fy_id: string;
+  fy_label: string;
+  editable: boolean;
+  reason_not_editable: string | null;
+  lines: OpeningStockLine[];
+  total_value: string;
+}
+
+/** S6 PUT body: the FULL set (`[]` removes all). */
+export interface OpeningStockInput {
+  lines: { stock_item_id: string; qty: string; value: string }[];
+}
+
+/** S7 `movements.rows[]`. */
+export interface StockMovementRow {
+  date: string;
+  voucher_id: string;
+  voucher_number: string;
+  voucher_type: string;
+  party: string | null;
+  qty_in: string;
+  qty_out: string;
+  value: string;
+  is_contra: boolean;
+  balance_qty: string;
+}
+
+/** S7 `movements`. */
+export interface StockMovements {
+  item: { id: string; name: string; unit: string };
+  fy_id: string;
+  from: string;
+  to: string;
+  opening_qty: string;
+  rows: StockMovementRow[];
+  closing_qty: string;
+}
+
+/** S8 `voucher_dict.items[]`. */
+export interface VoucherItemLine {
+  line_no: number;
+  stock_item_id: string;
+  name: string;
+  qty: string;
+  unit: string;
+  rate: string;
+  value: string;
+  /** null on opening item lines */
+  gst_rate: string | null;
+  is_contra: boolean;
+}
+
+/** S8 `POST /financial-years/{id}/close` → `stock`. */
+export interface FyCloseStock {
+  carried_value: string;
+  retained_earnings_adjustment: string;
+  not_carried: { stock_item_id: string; name: string; close_qty: string }[];
+}
+
+/** `POST /financial-years/{id}/close` response (S8 adds `stock`). */
+export interface FyCloseResult {
+  opening_voucher: Voucher | null;
+  /** absent from a pre-0012 server */
+  stock?: FyCloseStock;
 }
