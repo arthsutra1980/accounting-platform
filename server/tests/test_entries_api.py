@@ -16,7 +16,8 @@ from test_accounting_api import (GSTIN_B, _create_fy, _new_client,
 
 PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date", "lines",
                 "total_debit", "total_credit", "balanced", "tax", "note",
-                "balance_checks"}                     # + K9 (plan 0010)
+                "balance_checks",                     # + K9 (plan 0010)
+                "items", "stock_checks"}              # + S5 (plan 0012)
 LINE_KEYS = {"ledger_id", "ledger_name", "role", "debit", "credit",
              "will_create"}
 TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total"}

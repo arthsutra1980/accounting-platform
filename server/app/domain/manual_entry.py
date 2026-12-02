@@ -30,6 +30,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional
 
 from . import coa
+from . import stock as sd
 from .money import ZERO, quantize_money, round_to_rupee
 
 ENTRY_TYPES = ("sales", "purchase", "receipt", "payment")
@@ -68,6 +69,30 @@ class EntryError(ValueError):
     """An intent that cannot be composed (→ 422; the message names the field)."""
 
 
+MAX_ITEM_LINES = 100
+EITHER_ITEMS = "Send either items or taxable value, not both"
+_ITEM_KEYS = {"stock_item_id", "qty", "rate", "gst_rate"}
+
+
+@dataclass(frozen=True)
+class ItemIntent:
+    """One item line of a Sales/Purchase "With items" intent (plan 0012 S5).
+    ``gst_rate`` None ⇒ the item's own rate."""
+    stock_item_id: uuid.UUID
+    qty: Decimal
+    rate: Decimal
+    gst_rate: Optional[Decimal] = None
+
+
+@dataclass(frozen=True)
+class ItemFact:
+    """What the composer needs to know about one resolved stock item."""
+    id: uuid.UUID
+    name: str
+    unit: str
+    gst_rate: Decimal
+
+
 @dataclass(frozen=True)
 class EntryIntent:
     type: str
@@ -82,6 +107,11 @@ class EntryIntent:
     cash_bank_ledger_id: Optional[uuid.UUID] = None
     pay_to: Optional[str] = None
     expense_ledger_id: Optional[uuid.UUID] = None
+    items: Optional[tuple] = None             # of ItemIntent (plan 0012 S5)
+
+    @property
+    def has_items(self) -> bool:
+        return bool(self.items)
 
     @property
     def is_invoice(self) -> bool:
@@ -137,6 +167,18 @@ class EntryFacts:
     system: Mapping[str, LedgerFact] = field(default_factory=dict)  # by code
     nominal: Optional[LedgerFact] = None            # None ⇒ will_create
     nominal_name: str = ""
+    # plan 0012 S5 ("With items"): item facts by id; nominals per GST rate
+    # (None ⇒ will_create) and their names
+    item_facts: Mapping[uuid.UUID, ItemFact] = field(default_factory=dict)
+    nominals: Mapping[Decimal, Optional[LedgerFact]] = field(
+        default_factory=dict)
+    nominal_names: Mapping[Decimal, str] = field(default_factory=dict)
+
+
+def nominal_spec_for(etype: str, rate: Decimal) -> coa.NominalSpec:
+    """The per-rate nominal ledger spec of a sales/purchase entry."""
+    r = _rate_for_name(rate)
+    return coa.sales_nominal(r) if etype == "sales" else coa.purchase_nominal(r)
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +244,40 @@ def _money(raw: Mapping[str, Any], name: str, etype: str) -> Decimal:
     return quantize_money(d)
 
 
+def _parse_items(raw: Any) -> tuple:
+    if not isinstance(raw, list) or not raw:
+        raise EntryError("items must be a list of 1 to 100 lines")
+    if len(raw) > MAX_ITEM_LINES:
+        raise EntryError("items must be a list of 1 to 100 lines")
+    out = []
+    for i, ln in enumerate(raw):
+        f = f"items[{i}]"
+        if not isinstance(ln, dict):
+            raise EntryError(f"{f} must be an object")
+        unknown = sorted(set(ln) - _ITEM_KEYS)
+        if unknown:
+            raise EntryError(f"{f}: unknown field(s): {', '.join(unknown)}")
+        sid = ln.get("stock_item_id")
+        try:
+            item_id = uuid.UUID(sid) if isinstance(sid, str) else None
+        except ValueError:
+            item_id = None
+        if item_id is None:
+            raise EntryError(f"{f}.stock_item_id must be a UUID")
+        try:
+            qty = sd.parse_qty(ln.get("qty"), f"{f}.qty")
+            rate = sd.parse_rate(ln.get("rate"), f"{f}.rate")
+            gst = (None if ln.get("gst_rate") is None
+                   else sd.parse_gst_rate(ln.get("gst_rate"), f"{f}.gst_rate"))
+        except sd.StockInputError as exc:
+            raise EntryError(str(exc)) from exc
+        if qty * rate > _MAX_MONEY:
+            raise EntryError(f"{f}: qty × rate is too large")
+        out.append(ItemIntent(stock_item_id=item_id, qty=qty, rate=rate,
+                              gst_rate=gst))
+    return tuple(out)
+
+
 def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
     """Validate a raw EntryIntent body by type (contract C4). Raises
     ``EntryError``. Fields irrelevant to the type are ignored."""
@@ -218,6 +294,17 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
         raise EntryError("date must be an ISO date (YYYY-MM-DD)") from exc
     narration = _text(raw, "narration")
     common = dict(type=etype, fy_id=fy_id, date=entry_date, narration=narration)
+
+    if etype in ("sales", "purchase") and raw.get("items") is not None:
+        if raw.get("taxable_value") is not None or \
+                raw.get("gst_rate") is not None:
+            raise EntryError(EITHER_ITEMS)
+        party = _uuid(raw, "party_ledger_id", etype)
+        pos = _text(raw, "place_of_supply") or "auto"
+        if pos not in PLACES_OF_SUPPLY:
+            raise EntryError("place_of_supply must be one of auto, intra, inter")
+        return EntryIntent(**common, party_ledger_id=party, place_of_supply=pos,
+                           items=_parse_items(raw.get("items")))
 
     if etype in ("sales", "purchase"):
         party = _uuid(raw, "party_ledger_id", etype)
@@ -351,6 +438,73 @@ def _invoice_lines(intent: EntryIntent, facts: EntryFacts,
             + [_line(party, party.name, "party", credit=total)])
 
 
+def item_rate(intent_line: ItemIntent, facts: EntryFacts) -> Decimal:
+    """The GST rate of an item line: as sent, else the item's own."""
+    if intent_line.gst_rate is not None:
+        return intent_line.gst_rate
+    return facts.item_facts[intent_line.stock_item_id].gst_rate
+
+
+def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
+                  split: str):
+    """Plan 0012 S5: per line taxable = q(qty × rate), tax per line (C6), sums
+    per head, one nominal per distinct GST rate (ascending), round-off on the
+    total. Returns (lines, tax, items)."""
+    sales = intent.type == "sales"
+    intra = split == SPLIT_CGST_SGST
+    calcs = [sd.item_line(x.qty, x.rate, item_rate(x, facts), intra)
+             for x in intent.items]
+    tot = sd.item_totals(calcs)
+    if tot["invoice_total"] > _MAX_MONEY:
+        raise EntryError("items: the invoice total is too large")
+    if tot["invoice_total"] == ZERO:
+        raise EntryError("items are too small: the invoice total rounds to 0.00")
+    nominal_lines = []
+    for rate, taxable in tot["by_rate"]:
+        if taxable == ZERO:
+            continue
+        fact = facts.nominals.get(rate)
+        name = fact.name if fact else facts.nominal_names[rate]
+        side = {"credit": taxable} if sales else {"debit": taxable}
+        nominal_lines.append(_line(fact, name, "nominal", **side))
+    tax = {"cgst": tot["cgst"], "sgst": tot["sgst"], "igst": tot["igst"],
+           "round_off": tot["round_off"],
+           "invoice_total": tot["invoice_total"]}
+    prefix = "OUTPUT_" if sales else "INPUT_"
+    tax_lines = []
+    for key in ("cgst", "sgst", "igst"):
+        if tax[key] == ZERO:
+            continue
+        fact = _system(facts, prefix + key.upper())
+        side = {"credit": tax[key]} if sales else {"debit": tax[key]}
+        tax_lines.append(_line(fact, fact.name, "tax", **side))
+    ro = tax["round_off"]
+    ro_lines = []
+    if ro != ZERO:
+        fact = _system(facts, coa.CODE_ROUND_OFF)
+        credit_side = (ro > ZERO) if sales else (ro < ZERO)
+        side = {"credit": abs(ro)} if credit_side else {"debit": abs(ro)}
+        ro_lines.append(_line(fact, fact.name, "round_off", **side))
+    total = tax["invoice_total"]
+    if sales:
+        lines = ([_line(party, party.name, "party", debit=total)]
+                 + nominal_lines + tax_lines + ro_lines)
+    else:
+        lines = (nominal_lines + tax_lines + ro_lines
+                 + [_line(party, party.name, "party", credit=total)])
+    items = []
+    for i, (x, c) in enumerate(zip(intent.items, calcs), start=1):
+        it = facts.item_facts[x.stock_item_id]
+        items.append({"line_no": i, "stock_item_id": str(it.id),
+                      "name": it.name, "unit": it.unit,
+                      "qty": sd.fmt_qty(c.qty), "rate": sd.fmt_rate(c.rate),
+                      "taxable_value": _m(c.taxable),
+                      "gst_rate": sd.fmt_gst(c.gst_rate), "cgst": _m(c.cgst),
+                      "sgst": _m(c.sgst), "igst": _m(c.igst)})
+    tax_out = {"split": split, **{k: _m(v) for k, v in tax.items()}}
+    return lines, tax_out, items
+
+
 def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
     """The C4 ``preview`` dict for ``intent`` given resolved ``facts``. Raises
     ``EntryError`` (→ 422) for a wrong ledger kind, a date outside the FY, or an
@@ -362,7 +516,14 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
             f"{facts.fy_end.isoformat()})")
 
     tax_out: Optional[dict] = None
-    if intent.is_invoice:
+    items_out: List[dict] = []
+    if intent.has_items:
+        party = _require_kind(facts, "party", "party_ledger_id",
+                              (_PARTY_KIND[intent.type],))
+        split = tax_split(intent, facts.company_state_code, party.state_code)
+        lines, tax_out, items_out = _item_invoice(intent, facts, party, split)
+        note = _NOTES[intent.type]
+    elif intent.is_invoice:
         party = _require_kind(facts, "party", "party_ledger_id",
                               (_PARTY_KIND[intent.type],))
         split = tax_split(intent, facts.company_state_code, party.state_code)
@@ -411,7 +572,8 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
             "total_debit": _m(total_debit), "total_credit": _m(total_credit),
             "balanced": total_debit == total_credit,
             "tax": tax_out,
-            "note": note}
+            "note": note,
+            "items": items_out}
 
 
 def default_narration(intent: EntryIntent, preview: dict) -> str:

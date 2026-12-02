@@ -161,3 +161,42 @@ def stock_movements(stock_repo: StockRepo, item: dto.StockItem,
             "fy_id": str(fy.id), "from": d_from.isoformat(),
             "to": d_to.isoformat(), "opening_qty": sd.fmt_qty(opening),
             "rows": out, "closing_qty": sd.fmt_qty(balance)}
+
+
+def stock_checks(stock_repo: StockRepo, fy: dto.FinancialYear, on: date,
+                 lines: List[tuple]) -> List[dict]:
+    """S5 ``stock_checks`` for a SALES entry: one row per distinct item, as at
+    the entry date (posted rows dated ≤ ``on``, this entry's qty taken out).
+    ``lines`` = [(StockItem-like with id/name/unit, qty)]. One query."""
+    order: List[uuid.UUID] = []
+    want: Dict[uuid.UUID, Decimal] = {}
+    facts: Dict[uuid.UUID, object] = {}
+    for item, qty in lines:
+        if item.id not in want:
+            order.append(item.id)
+            want[item.id] = Decimal(0)
+            facts[item.id] = item
+        want[item.id] += qty
+    if not order:
+        return []
+    held = {t.stock_item_id: t.open_qty + t.pur_qty + t.sales_qty
+            for t in stock_repo.totals(fy.id, as_of=on, item_ids=order)}
+    out = []
+    for iid in order:
+        it = facts[iid]
+        before = held.get(iid, Decimal(0))
+        after = before - want[iid]
+        warn = after < 0
+        out.append({
+            "stock_item_id": str(iid), "name": it.name,
+            "qty_before": sd.fmt_qty(before), "qty_after": sd.fmt_qty(after),
+            "status": "warn" if warn else "ok",
+            "message": (f"{it.name} would be {_plain(-after)} {it.unit} "
+                        f"below zero after this sale." if warn else None)})
+    return out
+
+
+def _plain(q: Decimal) -> str:
+    """A quantity without trailing zeros: 2.000 → "2", 1.500 → "1.5"."""
+    t = sd.fmt_qty(q)
+    return t.rstrip("0").rstrip(".") if "." in t else t
