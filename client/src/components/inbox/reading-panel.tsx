@@ -8,6 +8,11 @@ import { Fragment } from "react";
 import { VoucherStatusPill } from "@/components/books/pills";
 import type { DocumentVoucher } from "@/lib/api/auth-types";
 import type { DocumentInvoice } from "@/lib/api/types";
+import {
+  InvoiceStockNotes,
+  LineStockCell,
+} from "@/components/inbox/line-stock";
+import { lineStock } from "@/lib/stock-inbox";
 import { formatDisplayDate, formatInr } from "@/lib/utils";
 
 type Fact = [label: string, value: React.ReactNode];
@@ -17,7 +22,11 @@ const mono = (value: React.ReactNode) => (
   <span className="font-mono">{value}</span>
 );
 
-function itemFacts(item: DocumentInvoice["items"][number]): Fact[] {
+function itemFacts(
+  item: DocumentInvoice["items"][number],
+  stockCell?: (line: DocumentInvoice["items"][number]) => React.ReactNode
+): Fact[] {
+  const stock = stockCell && lineStock(item) ? stockCell(item) : null;
   return [
     ["Item", text(item.description)],
     ["HSN / SAC", mono(text(item.hsn_sac))],
@@ -28,10 +37,14 @@ function itemFacts(item: DocumentInvoice["items"][number]): Fact[] {
         : `${item.quantity} ${item.unit ?? ""}`.trim(),
     ],
     ["Rate", formatInr(item.rate)],
+    ...(stock ? ([["Stock", stock]] as Fact[]) : []),
   ];
 }
 
-function invoiceFacts(inv: DocumentInvoice): Fact[] {
+function invoiceFacts(
+  inv: DocumentInvoice,
+  documentId?: string
+): Fact[] {
   return [
     ["Party", text(inv.party_name)],
     ["GSTIN", mono(text(inv.party_gstin))],
@@ -41,7 +54,21 @@ function invoiceFacts(inv: DocumentInvoice): Fact[] {
       formatDisplayDate(inv.invoice_date ?? "") || text(inv.invoice_date),
     ],
     ...(inv.items.length > 0
-      ? inv.items.flatMap(itemFacts)
+      ? inv.items.flatMap((item, n) =>
+          itemFacts(
+            item,
+            documentId
+              ? (line) => (
+                  <LineStockCell
+                    documentId={documentId}
+                    invoice={inv}
+                    line={line}
+                    lineIndex={n}
+                  />
+                )
+              : undefined
+          )
+        )
       : ([["Item", "—"]] as Fact[])),
     ["Taxable", formatInr(inv.taxable_total)],
     ["CGST", formatInr(inv.cgst)],
@@ -51,7 +78,17 @@ function invoiceFacts(inv: DocumentInvoice): Fact[] {
   ];
 }
 
-export function ExtractedFields({ invoices }: { invoices: DocumentInvoice[] }) {
+/**
+ * `documentId` turns on the per-line stock chip + actions (plan 0012b); a
+ * line without a `stock` block (older payload, stock off) shows nothing.
+ */
+export function ExtractedFields({
+  invoices,
+  documentId,
+}: {
+  invoices: DocumentInvoice[];
+  documentId?: string;
+}) {
   return invoices.map((inv, n) => (
     <Fragment key={inv.invoice_index}>
       {invoices.length > 1 && (
@@ -59,8 +96,9 @@ export function ExtractedFields({ invoices }: { invoices: DocumentInvoice[] }) {
           Invoice {n + 1} of {invoices.length}
         </h4>
       )}
+      {documentId && <InvoiceStockNotes invoice={inv} />}
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13.5px]">
-        {invoiceFacts(inv).map(([label, value], i) => (
+        {invoiceFacts(inv, documentId).map(([label, value], i) => (
           <div key={i} className="contents">
             <dt className="text-muted">{label}</dt>
             <dd className="break-words">{value}</dd>
@@ -94,7 +132,10 @@ export function MastersNote({ invoices }: { invoices: DocumentInvoice[] }) {
   const booked = invoices.filter((i) => i.party_is_new !== null);
   if (booked.length === 0) return null;
   const creating = booked.some((i) => i.party_is_new);
-  const items = booked.flatMap((i) => i.items).filter((i) => i.description);
+  // a line with a stock chip is handled there; only unmanaged lines keep the note
+  const items = booked
+    .flatMap((i) => i.items)
+    .filter((i) => i.description && !lineStock(i));
   return (
     <div className="rounded-[10px] border border-brand-subtle bg-brand-tint px-[15px] py-[11px] text-[13px]">
       <p className="mb-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.07em] text-brand">
