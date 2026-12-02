@@ -44,6 +44,7 @@ from app.domain import bridge, coa
 from app.domain import config as cfg
 from app.ports.blob_storage import BlobAccessDenied
 from app.ports.ledger_entry_repo import LedgerEntryInput
+from app.ports.stock_repo import ItemLineInput
 from app.ports.voucher_repo import DraftLineInput
 from app.services import (corrections, document_storage, extraction_bridge,
                           fy_close, masters_seed, periods, posting,
@@ -58,7 +59,10 @@ from test_fy_routes import _close, _draft, _next_fy, _post, _unlock_april
 ENGINE_TABLES = (
     "financial_years", "financial_periods", "account_groups", "ledgers",
     "parties", "voucher_types", "voucher_number_sequences", "vouchers",
-    "voucher_lines", "ledger_entries", "audit_logs")
+    "voucher_lines", "ledger_entries", "audit_logs",
+    # plan 0012 — stock items, draft item lines, the immutable stock journal
+    "stock_items", "voucher_item_lines", "stock_entries")
+_IMMUTABLE = ("ledger_entries", "stock_entries")
 # every table under tenant RLS: the engine's, plus the documents they come from
 TENANT_TABLES = ENGINE_TABLES + ("documents",)
 
@@ -133,6 +137,26 @@ def _populate(db, org_id, company_id):
 
     ledgers = repo.SqlLedgerRepo(db)
     control = ledgers.find_by_name(company_id, _PARTY)
+
+    # plan 0012: an item + a posted purchase with an item line (stock row)
+    stock = repo.SqlStockRepo(db)
+    item = stock.create_item(org_id=org_id, company_id=company_id,
+                             name="Widget", unit="NOS", hsn_sac=None,
+                             gst_rate=Decimal("18"), reorder_level=None,
+                             created_by=None)
+    nominal = ledgers.find_by_name(company_id, cfg.purchase_ledger(18.0))
+    stocked = vouchers.create_draft(
+        repo.SqlVoucherRepo(db), org_id=org_id, company_id=company_id,
+        fy_id=fy.id, voucher_type_id=vtypes.find_by_code(
+            company_id, "PURCHASE").id, date=_DATE,
+        lines=[DraftLineInput(ledger_id=nominal.id, debit=Decimal("500.00")),
+               DraftLineInput(ledger_id=control.id, credit=Decimal("500.00"))],
+        items=[ItemLineInput(stock_item_id=item.id, qty=Decimal("5"),
+                             unit="NOS", rate=Decimal("100"),
+                             value=Decimal("500.00"))],
+        stock_repo=stock)
+    h.post(db, stocked.id, stock_repo=stock,
+           account_group_repo=repo.SqlAccountGroupRepo(db))
     group = repo.SqlAccountGroupRepo(db).get(control.account_group_id)
     period = repo.SqlFinancialPeriodRepo(db).find(fy.id, 1)
     return SimpleNamespace(
@@ -271,7 +295,7 @@ def test_cannot_update_or_delete_another_companys_rows(db, tenants, table):
 
     tenants.use(a)
     assert _rows(db, table) == before
-    if table != "ledger_entries":      # positive control: the owner can match
+    if table not in _IMMUTABLE:        # positive control: the owner can match
         with _savepoint(db):
             assert db.execute(update, {"c": a}).rowcount == len(before)
     else:                              # ...but the journal is immutable (C2.5)
@@ -281,7 +305,7 @@ def test_cannot_update_or_delete_another_companys_rows(db, tenants, table):
 
 
 @pytest.mark.parametrize(
-    "table", [t for t in TENANT_TABLES if t != "ledger_entries"])
+    "table", [t for t in TENANT_TABLES if t not in _IMMUTABLE])
 def test_cannot_move_own_rows_into_another_company(db, tenants, table):
     tenants.use(tenants.b.company_id)
     with _rejected_by_rls(db):
@@ -347,7 +371,7 @@ def test_reports_never_include_another_companys_figures(db, tenants):
 
     # B's own report is exactly B's one invoice — A's identical one never adds in
     own = trial_balance.trial_balance(fy_id=b.fy.id, **_tb_repos(db))
-    assert own.total_debit == own.total_credit == Decimal("1180.00")
+    assert own.total_debit == own.total_credit == Decimal("1680.00")  # + the stocked purchase (0012)
     assert b.control.id in {ln.ledger_id for ln in own.lines}
     assert a.control.id not in {ln.ledger_id for ln in own.lines}
 
