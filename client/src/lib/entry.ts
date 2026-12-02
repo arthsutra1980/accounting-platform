@@ -22,6 +22,7 @@ import type {
 import type { Role } from "@/lib/api/auth-types";
 import { can } from "@/lib/auth/permissions";
 import { postWithReason } from "@/lib/bridge";
+import { isQty, isRate } from "@/lib/stock";
 
 export const ENTRY_TYPES: { type: EntryType; label: string }[] = [
   { type: "sales", label: "Sales" },
@@ -29,6 +30,33 @@ export const ENTRY_TYPES: { type: EntryType; label: string }[] = [
   { type: "receipt", label: "Receipt" },
   { type: "payment", label: "Payment" },
 ];
+
+/** Sales/Purchase: one taxable value, or item lines (S5, plan 0012). */
+export type EntryMode = "amount" | "items";
+
+/** One "With items" row — raw text, as typed. */
+export interface EntryItemRow {
+  key: string;
+  stockItemId: string;
+  qty: string;
+  rate: string;
+  gstRate: string;
+}
+
+let itemSeq = 0;
+export const newEntryItemRow = (
+  over: Partial<Omit<EntryItemRow, "key">> = {}
+): EntryItemRow => ({
+  key: `ei-${++itemSeq}`,
+  stockItemId: "",
+  qty: "",
+  rate: "",
+  gstRate: "",
+  ...over,
+});
+
+/** S5 allows 1–100 item lines. */
+export const MAX_ITEM_LINES = 100;
 
 /** What the builder's fields hold — raw text, as typed. */
 export interface EntryForm {
@@ -43,6 +71,10 @@ export interface EntryForm {
   cashBankLedgerId: string;
   payTo: PayTo;
   expenseLedgerId: string;
+  /** sales/purchase only */
+  mode: EntryMode;
+  /** sales/purchase in "items" mode */
+  items: EntryItemRow[];
 }
 
 export function emptyEntryForm(type: EntryType, date: string): EntryForm {
@@ -58,7 +90,40 @@ export function emptyEntryForm(type: EntryType, date: string): EntryForm {
     cashBankLedgerId: "",
     payTo: "party",
     expenseLedgerId: "",
+    mode: "amount",
+    items: [newEntryItemRow()],
   };
+}
+
+/**
+ * Switch Sales/Purchase between "Amount only" and "With items": the other
+ * mode's fields are cleared, so nothing typed there is ever sent.
+ */
+export function switchMode(form: EntryForm, mode: EntryMode): EntryForm {
+  if (form.mode === mode) return form;
+  return mode === "items"
+    ? { ...form, mode, taxableValue: "", gstRate: "18", items: [newEntryItemRow()] }
+    : { ...form, mode, items: [newEntryItemRow()] };
+}
+
+const blankItemRow = (r: EntryItemRow) =>
+  !r.stockItemId && !r.qty.trim() && !r.rate.trim();
+
+/**
+ * S5 `items`, or null while any non-blank row is incomplete (or none is
+ * filled). Text passes through as typed; the server computes every figure.
+ */
+export function toItemsIntent(rows: EntryItemRow[]) {
+  const filled = rows.filter((r) => !blankItemRow(r));
+  if (filled.length === 0 || filled.length > MAX_ITEM_LINES) return null;
+  if (filled.some((r) => !r.stockItemId || !isQty(r.qty) || !isRate(r.rate)))
+    return null;
+  return filled.map((r) => ({
+    stock_item_id: r.stockItemId,
+    qty: r.qty.trim(),
+    rate: r.rate.trim(),
+    ...(r.gstRate ? { gst_rate: r.gstRate } : {}),
+  }));
 }
 
 /**
@@ -89,6 +154,17 @@ export function toEntryIntent(
   const base: EntryIntent = { type: form.type, fy_id: fyId, date: form.date };
   const narration = form.narration.trim();
   if (narration) base.narration = narration;
+
+  if ((form.type === "sales" || form.type === "purchase") && form.mode === "items") {
+    const items = toItemsIntent(form.items);
+    if (!form.partyLedgerId || !items) return null;
+    return {
+      ...base,
+      party_ledger_id: form.partyLedgerId,
+      place_of_supply: form.placeOfSupply,
+      items,
+    };
+  }
 
   if (form.type === "sales" || form.type === "purchase") {
     const taxable = toMoneyString(form.taxableValue);

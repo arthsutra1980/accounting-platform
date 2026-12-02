@@ -10,6 +10,7 @@ import {
   Inbox,
   ListTree,
   LogOut,
+  Package,
   Scale,
   Settings,
   Users,
@@ -24,6 +25,7 @@ import { useCan } from "@/lib/auth/use-can";
 import { ROLE_LABELS } from "@/lib/api/auth-types";
 import { inboxBadgeCount } from "@/lib/inbox";
 import { useInboxDocuments } from "@/lib/inbox-queries";
+import { useStockEnabled } from "@/lib/stock-queries";
 import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +38,8 @@ interface NavItem {
   writeOnly?: boolean;
   /** shows the Document inbox count badge */
   inboxBadge?: boolean;
+  /** only while the company has stock turned on (K1 `stock_enabled`) */
+  stockOnly?: boolean;
 }
 
 interface NavGroup {
@@ -45,7 +49,7 @@ interface NavGroup {
 
 /**
  * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
- * (Stock, GST, Reconciliation, other Reports, Audit, Reference) stays HIDDEN
+ * (GST, Reconciliation, other Reports, Audit, Reference) stays HIDDEN
  * until its backend lands — no dead links.
  */
 const NAV_GROUPS: NavGroup[] = [
@@ -85,6 +89,12 @@ const NAV_GROUPS: NavGroup[] = [
         label: "Chart of accounts",
         icon: ListTree,
       },
+      {
+        href: "/masters/stock",
+        label: "Stock items",
+        icon: Package,
+        stockOnly: true,
+      },
       { href: "/masters/parties", label: "Parties", icon: Contact },
     ],
   },
@@ -105,6 +115,7 @@ export function Sidebar() {
   const { data: inboxDocs } = useInboxDocuments(activeCompany?.id ?? null);
   const badge = inboxBadgeCount(inboxDocs);
   const canWrite = useCan("vouchers:write");
+  const stockOn = useStockEnabled() === true;
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
 
@@ -181,7 +192,10 @@ export function Sidebar() {
         <nav className="mt-3 flex-1 space-y-0.5">
           {NAV_GROUPS.map((group) => {
             const items = group.items.filter(
-              (i) => (!i.adminOnly || isAdmin) && (!i.writeOnly || canWrite)
+              (i) =>
+                (!i.adminOnly || isAdmin) &&
+                (!i.writeOnly || canWrite) &&
+                (!i.stockOnly || stockOn)
             );
             if (items.length === 0) return null;
             return (

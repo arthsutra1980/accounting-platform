@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
-import { Loader2, Save } from "lucide-react";
+import { Loader2, Package, Save } from "lucide-react";
 
 import { Amount } from "@/components/books/amount";
 import { BalancedBadge } from "@/components/books/pills";
@@ -19,12 +20,14 @@ import {
   useSetOpeningBalances,
 } from "@/lib/books-queries";
 import {
+  isStockOpeningLine,
   openingAmounts,
   openingLedgerGroups,
   toOpeningInput,
   type OpeningAmounts,
 } from "@/lib/settings";
 import { money } from "@/lib/money";
+import { STOCK_HREF } from "@/lib/stock";
 import { cn } from "@/lib/utils";
 
 import { Notice, Panel } from "./parts";
@@ -140,6 +143,18 @@ function OpeningForYear({ fy }: { fy: FinancialYear }) {
   );
 }
 
+/** The read-only marker on the Stock-in-Hand line (S8 `source`). */
+function FromStockItems() {
+  return (
+    <Link
+      href={STOCK_HREF}
+      className="ml-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-brand hover:underline"
+    >
+      <Package className="size-3" /> From stock items
+    </Link>
+  );
+}
+
 /** The server's lines, totals and difference — rendered, never computed. */
 function OpeningSummary({ opening }: { opening: OpeningBalances }) {
   const d = opening.difference;
@@ -156,8 +171,15 @@ function OpeningSummary({ opening }: { opening: OpeningBalances }) {
         </thead>
         <tbody>
           {opening.lines.map((l) => (
-            <tr key={l.ledger_id} className="border-b border-line-soft">
-              <td className="px-3 py-2">{l.ledger_name}</td>
+            <tr
+              key={l.ledger_id}
+              data-stock-line={isStockOpeningLine(l) || undefined}
+              className="border-b border-line-soft"
+            >
+              <td className="px-3 py-2">
+                {l.ledger_name}
+                {isStockOpeningLine(l) && <FromStockItems />}
+              </td>
               <td className="px-3 py-2 text-right">
                 <Amount value={l.debit} side="dr" />
               </td>
@@ -211,6 +233,7 @@ function OpeningEditor({
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState<NewKind | null>(null);
   const groups = openingLedgerGroups(ledgers, opening.difference.ledger_id);
+  const stockLine = opening.lines.find(isStockOpeningLine);
 
   const set = (ledgerId: string, side: "debit" | "credit", value: string) =>
     setAmounts((a) => ({
@@ -254,6 +277,30 @@ function OpeningEditor({
                 </th>
               </tr>
             </thead>
+            {stockLine && (
+              <tbody data-group="stock">
+                <tr className="bg-surface-muted">
+                  <th
+                    colSpan={3}
+                    className="px-3 py-1.5 text-left text-[11.5px] font-semibold uppercase tracking-wide text-muted"
+                  >
+                    Stock
+                  </th>
+                </tr>
+                <tr data-stock-line className="border-b border-line-soft">
+                  <td className="px-3 py-1.5">
+                    {stockLine.ledger_name}
+                    <FromStockItems />
+                  </td>
+                  <td className="px-3 py-1.5 text-right">
+                    <Amount value={stockLine.debit} side="dr" />
+                  </td>
+                  <td className="px-3 py-1.5 text-right">
+                    <Amount value={stockLine.credit} side="cr" />
+                  </td>
+                </tr>
+              </tbody>
+            )}
             {groups.map((g) => (
               <tbody key={g.id} data-group={g.id}>
                 <tr className="bg-surface-muted">

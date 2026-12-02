@@ -2,8 +2,14 @@ import { Loader2, OctagonAlert, TriangleAlert } from "lucide-react";
 
 import { Amount } from "@/components/books/amount";
 import { BalancedBadge } from "@/components/books/pills";
-import type { BalanceCheck, EntryPreview } from "@/lib/api/types";
+import type {
+  BalanceCheck,
+  EntryPreview,
+  EntryPreviewItem,
+  StockCheck,
+} from "@/lib/api/types";
 import { money } from "@/lib/money";
+import { formatGstRate, formatQty, formatRate } from "@/lib/stock";
 import type { PreviewOutcome } from "@/lib/entry";
 import { formatDisplayDate } from "@/lib/utils";
 
@@ -19,6 +25,7 @@ export function EntryPreviewTable({ preview }: { preview: EntryPreview }) {
         {formatDisplayDate(preview.date) || preview.date} · number assigned on
         posting
       </p>
+      <PreviewItems items={preview.items ?? []} split={preview.tax?.split} />
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full text-[13px]">
           <thead>
@@ -70,7 +77,79 @@ export function EntryPreviewTable({ preview }: { preview: EntryPreview }) {
         <p className="text-[12.5px] text-muted">{preview.note}</p>
       )}
       <BalanceChecks checks={preview.balance_checks ?? []} />
+      <StockChecks checks={preview.stock_checks ?? []} />
     </div>
+  );
+}
+
+/** S5 `items`: the server's per-line taxable value and tax, as sent. */
+function PreviewItems({
+  items,
+  split,
+}: {
+  items: EntryPreviewItem[];
+  split: "cgst_sgst" | "igst" | undefined;
+}) {
+  if (items.length === 0) return null;
+  const igst = split === "igst";
+  return (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full text-[12.5px]" aria-label="Preview items">
+        <thead>
+          <tr className="border-b border-border text-left text-[11px] uppercase tracking-wide text-muted-2">
+            <th className="px-3 py-1.5 font-semibold">Item</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Qty</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Rate</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Taxable</th>
+            <th className="px-3 py-1.5 text-right font-semibold">GST</th>
+            <th className="px-3 py-1.5 text-right font-semibold">
+              {igst ? "IGST" : "CGST + SGST"}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((it) => (
+            <tr key={it.line_no} className="border-b border-line-soft last:border-0">
+              <td className="px-3 py-1.5">{it.name}</td>
+              <td className="px-3 py-1.5 text-right tabular whitespace-nowrap">
+                {formatQty(it.qty)} {it.unit}
+              </td>
+              <td className="px-3 py-1.5 text-right tabular">{formatRate(it.rate)}</td>
+              <td className="px-3 py-1.5 text-right tabular">
+                {money(it.taxable_value).formatted}
+              </td>
+              <td className="px-3 py-1.5 text-right">{formatGstRate(it.gst_rate)}</td>
+              <td className="px-3 py-1.5 text-right tabular whitespace-nowrap">
+                {igst
+                  ? money(it.igst).formatted
+                  : `${money(it.cgst).formatted} + ${money(it.sgst).formatted}`}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** S5 `stock_checks`: amber notes for `warn` — never blocking. */
+export function StockChecks({ checks }: { checks: StockCheck[] }) {
+  const warns = checks.filter((c) => c.status === "warn");
+  if (warns.length === 0) return null;
+  return (
+    <ul className="space-y-1.5">
+      {warns.map((c) => (
+        <li key={c.stock_item_id} data-stock-check={c.status}>
+          <p className="flex gap-2 rounded-lg bg-warning-bg px-3 py-2 text-[13px] text-warning-fg">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+            <span>
+              {c.message} You can still post; the stock page will show it
+              below zero.
+            </span>
+          </p>
+        </li>
+      ))}
+    </ul>
   );
 }
 

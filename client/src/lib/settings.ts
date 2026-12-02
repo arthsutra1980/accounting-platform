@@ -94,6 +94,8 @@ export function openingLedgerGroups(ledgers: Ledger[], diffLedgerId: string) {
     .filter(
       (l) =>
         BALANCE_SHEET.includes(l.nature) &&
+        // Stock-in-Hand is set from stock items (plan 0012), never typed
+        l.kind !== "stock" &&
         l.id !== diffLedgerId &&
         l.code !== OPENING_DIFF_CODE
     )
@@ -109,9 +111,14 @@ export type OpeningAmounts = Record<string, { debit: string; credit: string }>;
 
 const asInput = (amount: string) => (/^0*(\.0*)?$/.test(amount) ? "" : amount);
 
+/** The K7 line set from stock items (S8 `source`), shown read-only. */
+export const isStockOpeningLine = (l: OpeningBalances["lines"][number]) =>
+  l.source === "stock_items" || l.kind === "stock";
+
 export function openingAmounts(opening: OpeningBalances): OpeningAmounts {
+  // the Stock-in-Hand line is never sent back in K8 (S8: 422 if it is)
   return Object.fromEntries(
-    opening.lines.map((l) => [
+    opening.lines.filter((l) => !isStockOpeningLine(l)).map((l) => [
       l.ledger_id,
       { debit: asInput(l.debit), credit: asInput(l.credit) },
     ])

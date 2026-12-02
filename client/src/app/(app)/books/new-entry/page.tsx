@@ -11,10 +11,12 @@ import {
 } from "@/components/books/page-parts";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useCan } from "@/lib/auth/use-can";
+import { useStockEnabled } from "@/lib/stock-queries";
 
 export default function NewEntryPage() {
   const { activeCompany } = useAuth();
   const canWrite = useCan("vouchers:write");
+  const stockOn = useStockEnabled() === true;
 
   let body: React.ReactNode;
   if (!activeCompany)
@@ -43,7 +45,7 @@ export default function NewEntryPage() {
             one vouchers list — nothing is stored twice.
           </span>
         </p>
-        <EntryBuilder />
+        <EntryBuilder allowItems={stockOn} />
       </>
     );
 

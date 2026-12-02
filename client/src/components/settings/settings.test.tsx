@@ -258,7 +258,7 @@ describe("Financial years tab (FE4)", () => {
     expect(button("Close year", dialog()!)!.disabled).toBe(true);
 
     vi.mocked(api.listFinancialYears).mockResolvedValue([FY_OPEN, FY_NEXT]);
-    vi.mocked(api.closeFinancialYear).mockResolvedValue(null);
+    vi.mocked(api.closeFinancialYear).mockResolvedValue({ opening_voucher: null });
     await yearsTab();
     await click(button("Close year"));
     await submit(dialog()!.querySelector("form"));
