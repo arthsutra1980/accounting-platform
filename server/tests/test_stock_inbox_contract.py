@@ -106,7 +106,7 @@ def test_t6_contract(client):
     # name clash → 409, nothing created
     r = t6(client, send(client, invoice(L("MS ANGLE 40 X 40"))),
            {"description_key": "ms angle 40x40", "name": "MS ANGLE 40 X 40"})
-    assert r.status_code in (409, 422)
+    assert r.status_code == 409, r.text
 
 
 def test_bridge_stock_error_codes_and_messages(client):
