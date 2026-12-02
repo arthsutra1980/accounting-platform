@@ -189,10 +189,11 @@ def upgrade() -> None:
         sa.CheckConstraint("kind IN ('opening', 'purchase', 'sales')",
                            name='ck_stock_entries_kind'),
         # Sign rule: originals opening/purchase in (+), sales out (−); an undo
-        # row (offsets_entry_id set) carries the opposite sign of its kind.
+        # row (offsets_entry_id set) is the exact negation of the row it undoes
+        # (checked by the posting engine — a CHECK cannot see the other row).
         sa.CheckConstraint(
-            "qty <> 0 AND ((kind = 'sales') = (offsets_entry_id IS NULL)) "
-            "= (qty < 0)", name='ck_stock_entries_sign'),
+            "qty <> 0 AND (offsets_entry_id IS NOT NULL "
+            "OR (kind = 'sales') = (qty < 0))", name='ck_stock_entries_sign'),
         sa.CheckConstraint("value = 0 OR (value > 0) = (qty > 0)",
                            name='ck_stock_entries_value_sign'),
     )

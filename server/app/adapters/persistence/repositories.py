@@ -109,7 +109,8 @@ def _voucher_item_line(x: m.VoucherItemLine) -> dto.VoucherItemLine:
         id=x.id, voucher_id=x.voucher_id, line_no=x.line_no,
         stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit, rate=x.rate,
         value=x.value, gst_rate=x.gst_rate, is_contra=x.is_contra,
-        offsets_item_line_id=x.offsets_item_line_id)
+        offsets_item_line_id=x.offsets_item_line_id,
+        item_name=x.stock_item.name if x.stock_item is not None else None)
 
 
 def _stock_item(x: m.StockItem) -> dto.StockItem:
@@ -778,6 +779,12 @@ class SqlFinancialYearRepo:
         self._s.flush()
         self._s.refresh(f)
         return _financial_year(f)
+
+    def lock(self, fy_id: uuid.UUID) -> None:
+        """Row-lock the FY until the transaction ends (serialises opening
+        re-posts, plan 0012 S6)."""
+        self._s.execute(select(m.FinancialYear.id)
+                        .where(m.FinancialYear.id == fy_id).with_for_update())
 
     def set_status(self, fy_id: uuid.UUID, status: str) -> dto.FinancialYear:
         f = self._s.get(m.FinancialYear, fy_id)
@@ -1618,12 +1625,15 @@ class SqlStockRepo:
         x = self._s.get(m.StockItem, item_id)
         if x is None:
             raise LookupError(f"stock item {item_id} not found")
-        for k, v in changes.items():
-            setattr(x, k, v)
         try:
-            self._flush_named(x, changes.get("name", x.name))
-        except DuplicateStockItemName:
-            self._s.refresh(x)
+            with self._s.begin_nested():
+                for k, v in changes.items():
+                    setattr(x, k, v)
+                self._s.flush()
+        except IntegrityError as exc:
+            # changes made inside the rolled-back savepoint are expired
+            if _violated(exc) == "uq_stock_items_company_lower_name":
+                raise DuplicateStockItemName(changes.get("name")) from exc
             raise
         self._s.refresh(x)
         return _stock_item(x)

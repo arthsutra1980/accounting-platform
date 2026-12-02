@@ -22,12 +22,13 @@ from datetime import date as date_t
 from decimal import Decimal
 from typing import List, Optional
 
-from app.domain import periods
+from app.domain import coa, periods
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.document_repo import DocumentRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
+from app.ports.stock_repo import ItemLineInput, StockRepo
 from app.ports.voucher_repo import DraftLineInput, VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
 
@@ -53,6 +54,14 @@ class CrossCompanyReference(VoucherValidationError):
     rejected at save time. Subclasses ``VoucherValidationError`` so existing
     callers still catch it; the API maps it to 404 (the reference is not visible
     to this tenant), matching the id-addressed routes."""
+
+
+STOCK_IN_HAND_REFUSED = "Stock-in-Hand is set from stock items"
+
+
+class StockInHandLine(VoucherValidationError):
+    """A non-opening voucher names the ``STOCK_IN_HAND`` ledger (plan 0012:
+    only opening vouchers may carry it; its value comes from stock items)."""
 
 
 class DateOutsideFinancialYear(VoucherValidationError):
@@ -114,6 +123,32 @@ def _validate_line_ledgers(lines: List[DraftLineInput], company_id: uuid.UUID,
                               ledger_repo.get(ln.ledger_id), company_id)
 
 
+def _refuse_stock_in_hand(lines: List[DraftLineInput], company_id: uuid.UUID,
+                          ledger_repo: LedgerRepo,
+                          vtype: Optional[dto.VoucherType]) -> None:
+    """Plan 0012: only an ``opening_balance`` voucher may carry STOCK_IN_HAND."""
+    if vtype is not None and vtype.nature == coa.VT_OPENING_BALANCE:
+        return
+    sih = ledger_repo.find_by_code(company_id, coa.CODE_STOCK_IN_HAND)
+    if sih is not None and any(ln.ledger_id == sih.id for ln in lines):
+        raise StockInHandLine(STOCK_IN_HAND_REFUSED)
+
+
+def _validate_items(items: List[ItemLineInput], company_id: uuid.UUID,
+                    stock_repo: Optional[StockRepo]) -> None:
+    """Every item line names an item of this company (looked up under RLS —
+    the composite FK is the structural backstop)."""
+    if not items:
+        return
+    if stock_repo is None:
+        raise VoucherValidationError(
+            "item lines need the stock repository (programming error)")
+    found = stock_repo.get_items([x.stock_item_id for x in items])
+    for x in items:
+        _require_same_company("stock item", x.stock_item_id,
+                              found.get(x.stock_item_id), company_id)
+
+
 def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  fy_id: uuid.UUID, voucher_type_id: uuid.UUID, date: date_t,
                  lines: List[DraftLineInput],
@@ -125,7 +160,9 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  source: str = "manual",
                  source_document_id: Optional[uuid.UUID] = None,
                  source_item_key: Optional[int] = None,
-                 created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
+                 created_by: Optional[uuid.UUID] = None,
+                 items: Optional[List[ItemLineInput]] = None,
+                 stock_repo: Optional[StockRepo] = None) -> dto.Voucher:
     """Create a ``draft`` voucher (number NULL, no ledger impact) with validated,
     quantized lines. Raises ``VoucherValidationError`` for bad lines,
     ``CrossCompanyReference`` if a supplied master reference does not belong to
@@ -149,11 +186,16 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
         fy = financial_year_repo.get(fy_id)
         _require_same_company("financial year", fy_id, fy, company_id)
         _require_date_in_fy(date, fy)
+    vtype = None
     if voucher_type_repo is not None:
-        _require_same_company("voucher type", voucher_type_id,
-                              voucher_type_repo.get(voucher_type_id), company_id)
+        vtype = voucher_type_repo.get(voucher_type_id)
+        _require_same_company("voucher type", voucher_type_id, vtype,
+                              company_id)
     if ledger_repo is not None:
         _validate_line_ledgers(prepared, company_id, ledger_repo)
+        if voucher_type_repo is not None:
+            _refuse_stock_in_hand(prepared, company_id, ledger_repo, vtype)
+    _validate_items(items or [], company_id, stock_repo)
     if document_repo is not None and source_document_id is not None:
         # Postgres FK checks bypass RLS, so a caller could otherwise stamp an
         # extraction draft with another company's source_document_id (see
@@ -165,14 +207,17 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
         voucher_type_id=voucher_type_id, date=date, lines=prepared,
         narration=narration, source=source,
         source_document_id=source_document_id,
-        source_item_key=source_item_key, created_by=created_by)
+        source_item_key=source_item_key, created_by=created_by,
+        items=list(items or []))
 
 
 def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,
                ledger_repo: Optional[LedgerRepo] = None,
                financial_year_repo: Optional[FinancialYearRepo] = None,
                date: Optional[date_t] = None, narration: Optional[str] = None,
-               lines: Optional[List[DraftLineInput]] = None) -> dto.Voucher:
+               lines: Optional[List[DraftLineInput]] = None,
+               voucher_type_repo: Optional[VoucherTypeRepo] = None
+               ) -> dto.Voucher:
     """Edit a draft's header and/or replace its lines. Refuses a non-draft
     (``VoucherNotDraft``); unknown id raises ``LookupError``. When ``lines`` are
     replaced and ``ledger_repo`` is given, each new line's ledger is checked
@@ -197,6 +242,9 @@ def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,
         prepared = _prepare_lines(lines)
         if ledger_repo is not None:
             _validate_line_ledgers(prepared, v.company_id, ledger_repo)
+            if voucher_type_repo is not None:
+                _refuse_stock_in_hand(prepared, v.company_id, ledger_repo,
+                                      voucher_type_repo.get(v.voucher_type_id))
         repo.replace_lines(voucher_id, prepared)
     updated = repo.get(voucher_id)
     assert updated is not None  # just mutated it in this transaction

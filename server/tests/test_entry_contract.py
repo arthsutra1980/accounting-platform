@@ -25,7 +25,7 @@ C1_LEDGER_KEYS = {"id", "account_group_id", "party_id", "name", "code",
 C1_NATURES = {"asset", "liability", "equity", "income", "expense"}
 # Contract v2 (plan 0010 K11): + purchase, sales.
 C1_KINDS = {"cash", "bank", "customer", "supplier", "expense", "income", "tax",
-            "purchase", "sales", "other"}
+            "purchase", "sales", "other", "stock"}   # stock: plan 0012
 C2_GROUP_KEYS = {"id", "parent_id", "name", "nature", "is_system"}
 C3_REQUEST_KEYS = {"kind", "name", "account_group_id", "gstin", "state_code"}
 C3_KINDS = {"bank", "expense", "customer", "supplier"}
@@ -45,7 +45,8 @@ C5_VOUCHER_KEYS = {"id", "fy_id", "voucher_type_id", "number", "date", "status",
                    "narration", "source", "source_document_id",
                    "source_item_key", "cancelled_by_voucher_id",
                    "reverses_voucher_id", "reversal_voucher_id", "posted_by",
-                   "posted_at", "lines"}
+                   "posted_at", "lines",
+                   "items"}                      # plan 0012 S8
 
 
 def test_request_schemas_and_enums_are_pinned():

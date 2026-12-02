@@ -223,6 +223,7 @@ class VoucherItemLine:
     gst_rate: Optional[Decimal]
     is_contra: bool = False
     offsets_item_line_id: Optional[uuid.UUID] = None
+    item_name: Optional[str] = None           # the item's current name
 
 
 @dataclass(frozen=True)

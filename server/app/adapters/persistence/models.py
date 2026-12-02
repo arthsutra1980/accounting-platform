@@ -736,6 +736,13 @@ class VoucherItemLine(Base):
         ForeignKey("voucher_item_lines.id", ondelete="RESTRICT"))
 
     voucher: Mapped["Voucher"] = relationship(back_populates="items")
+    # the item (same company — composite key), for its current name
+    stock_item: Mapped["StockItem"] = relationship(
+        primaryjoin="and_(VoucherItemLine.stock_item_id == StockItem.id, "
+                    "VoucherItemLine.company_id == StockItem.company_id)",
+        foreign_keys="[VoucherItemLine.stock_item_id, "
+                     "VoucherItemLine.company_id]",
+        viewonly=True, lazy="joined")
 
 
 class StockEntry(Base):
@@ -759,8 +766,8 @@ class StockEntry(Base):
               postgresql_where=text("offsets_entry_id IS NOT NULL")),
         CheckConstraint("kind IN ('opening', 'purchase', 'sales')", name="kind"),
         CheckConstraint(
-            "qty <> 0 AND ((kind = 'sales') = (offsets_entry_id IS NULL)) "
-            "= (qty < 0)", name="sign"),
+            "qty <> 0 AND (offsets_entry_id IS NOT NULL "
+            "OR (kind = 'sales') = (qty < 0))", name="sign"),
         CheckConstraint("value = 0 OR (value > 0) = (qty > 0)",
                         name="value_sign"),
     )
