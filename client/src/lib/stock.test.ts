@@ -119,3 +119,18 @@ describe("opening stock editor", () => {
     expect(openingUnchanged(S6_OPENING.opening_stock, [])).toBe(false);
   });
 });
+
+import { newEntryItemRow, toItemsIntent } from "@/lib/entry";
+
+describe("S5 items intent", () => {
+  const row = newEntryItemRow({ stockItemId: "a", qty: "1.5", rate: "10.1234" });
+  it("ignores blank rows, omits an empty GST, refuses bad decimals", () => {
+    expect(toItemsIntent([row, newEntryItemRow()])).toEqual([
+      { stock_item_id: "a", qty: "1.5", rate: "10.1234" },
+    ]);
+    expect(toItemsIntent([newEntryItemRow()])).toBeNull();
+    expect(toItemsIntent([{ ...row, qty: "1.0005" }])).toBeNull();
+    expect(toItemsIntent([{ ...row, rate: "0" }])).toBeNull();
+    expect(toItemsIntent(Array.from({ length: 101 }, () => ({ ...row })))).toBeNull();
+  });
+});

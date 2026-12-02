@@ -15,6 +15,7 @@ import {
   emptyEntryForm,
   ENTRY_TYPES,
   ledgersForSlot,
+  switchMode,
   toEntryIntent,
   type EntryForm,
 } from "@/lib/entry";
@@ -22,6 +23,7 @@ import { cn, todayIso } from "@/lib/utils";
 
 import { EntryPreviewPanel, postBlocked } from "./entry-preview";
 import { Field, FIELD, Select } from "./fields";
+import { ItemLines } from "./item-lines";
 import { LedgerPicker } from "./ledger-picker";
 import { SaveActions } from "./save-actions";
 
@@ -40,10 +42,16 @@ const RATES = GST_RATES.map((r) => ({ value: r, label: `${r}%` }));
 export function EntryBuilder({
   compact = false,
   initialType = "sales",
+  allowItems = false,
   onSaved,
 }: {
   compact?: boolean;
   initialType?: EntryType;
+  /**
+   * Sales/Purchase may switch to "With items" (S5, plan 0012) — the full page
+   * only, and only while the company has stock on. Quick voucher never does.
+   */
+  allowItems?: boolean;
   /** after a save, before navigating to the voucher (the modal closes) */
   onSaved?: () => void;
 }) {
@@ -57,7 +65,10 @@ export function EntryBuilder({
     emptyEntryForm(initialType, "")
   );
   const date = form.date || defaultEntryDate(fy, today);
-  const current = { ...form, date };
+  // stock turned off mid-edit: back to amount only (never send items)
+  const current = allowItems
+    ? { ...form, date }
+    : { ...switchMode(form, "amount"), date };
   const intent = toEntryIntent(current, fy?.id ?? null);
   const preview = useEntryPreview(intent);
 
@@ -68,6 +79,8 @@ export function EntryBuilder({
       ...emptyEntryForm(type, f.date),
       narration: f.narration,
       cashBankLedgerId: f.cashBankLedgerId,
+      // Sales ↔ Purchase keeps "With items" (with fresh rows)
+      mode: type === "sales" || type === "purchase" ? f.mode : "amount",
     }));
 
   if (years.isSuccess && !fy) return <SetUpBooksHint what="yet" />;
@@ -127,6 +140,8 @@ export function EntryBuilder({
             form={current}
             ledgers={all}
             set={set}
+            allowItems={allowItems}
+            setMode={(mode) => setForm((f) => switchMode(f, mode))}
             minDate={fy?.start_date ?? undefined}
             maxDate={fy?.end_date ?? undefined}
           />
@@ -177,12 +192,16 @@ function TypeFields({
   form,
   ledgers,
   set,
+  allowItems,
+  setMode,
   minDate,
   maxDate,
 }: {
   form: EntryForm;
   ledgers: Ledger[];
   set: (patch: Partial<EntryForm>) => void;
+  allowItems: boolean;
+  setMode: (mode: EntryForm["mode"]) => void;
   minDate?: string;
   maxDate?: string;
 }) {
@@ -246,20 +265,57 @@ function TypeFields({
     />
   );
 
+  const withItems = allowItems && form.mode === "items";
   if (t === "sales" || t === "purchase")
     return (
       <div className="grid gap-3 sm:grid-cols-2">
+        {allowItems && (
+          <div
+            role="group"
+            aria-label="Entry mode"
+            className="flex gap-1 rounded-lg bg-surface-muted p-1 sm:col-span-2"
+          >
+            {(
+              [
+                ["amount", "Amount only"],
+                ["items", "With items"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                data-mode={mode}
+                aria-pressed={form.mode === mode}
+                onClick={() => setMode(mode)}
+                className={cn(
+                  "flex-1 rounded-md px-2 py-1 text-[12.5px] font-medium",
+                  form.mode === mode
+                    ? "bg-surface text-fg shadow-[var(--shadow-card)]"
+                    : "text-muted hover:text-fg"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         {party(t === "sales" ? "Customer" : "Supplier")}
         {dateField}
-        {moneyField("Taxable value (₹)", "taxableValue")}
-        <Field label="GST rate">
-          <Select
-            name="gstRate"
-            value={form.gstRate}
-            onChange={(v) => set({ gstRate: v as EntryForm["gstRate"] })}
-            options={RATES}
-          />
-        </Field>
+        {withItems ? (
+          <ItemLines rows={form.items} onChange={(items) => set({ items })} />
+        ) : (
+          <>
+            {moneyField("Taxable value (₹)", "taxableValue")}
+            <Field label="GST rate">
+              <Select
+                name="gstRate"
+                value={form.gstRate}
+                onChange={(v) => set({ gstRate: v as EntryForm["gstRate"] })}
+                options={RATES}
+              />
+            </Field>
+          </>
+        )}
         <Field label="Place of supply" className="sm:col-span-2">
           <Select
             name="placeOfSupply"
