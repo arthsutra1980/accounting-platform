@@ -9,6 +9,7 @@ entry page. The rule order is normative (contract C1) — first match wins:
   3. code ``SUNDRY_DEBTORS`` or party type ``customer``  → ``customer``
   4. code ``SUNDRY_CREDITORS`` or party type ``supplier``→ ``supplier``
   5. code starts with ``INPUT_`` / ``OUTPUT_``           → ``tax``
+  5a. code ``STOCK_IN_HAND``                             → ``stock`` (plan 0012)
   6. code ``ROUND_OFF``                                  → ``other``
   7. code ``OPENING_DIFF``                               → ``other``
   8. group ``Purchase Accounts`` or a descendant         → ``purchase``
@@ -39,8 +40,10 @@ KIND_TAX = "tax"
 KIND_PURCHASE = "purchase"
 KIND_SALES = "sales"
 KIND_OTHER = "other"
+KIND_STOCK = "stock"
 KINDS = (KIND_CASH, KIND_BANK, KIND_CUSTOMER, KIND_SUPPLIER, KIND_EXPENSE,
-         KIND_INCOME, KIND_TAX, KIND_PURCHASE, KIND_SALES, KIND_OTHER)
+         KIND_INCOME, KIND_TAX, KIND_PURCHASE, KIND_SALES, KIND_OTHER,
+         KIND_STOCK)
 
 
 def group_lineage(group: dto.AccountGroup,
@@ -82,6 +85,8 @@ def ledger_kind(ledger: dto.Ledger, group: dto.AccountGroup,
         return KIND_SUPPLIER
     if code.startswith("INPUT_") or code.startswith("OUTPUT_"):
         return KIND_TAX
+    if code == coa.CODE_STOCK_IN_HAND:
+        return KIND_STOCK
     if code in (coa.CODE_ROUND_OFF, coa.CODE_OPENING_DIFF):
         return KIND_OTHER
     if is_under(lineage, coa.GRP_PURCHASE):

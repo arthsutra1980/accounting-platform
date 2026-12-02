@@ -83,8 +83,10 @@ class VoucherRepo(Protocol):
                      narration: Optional[str] = None, source: str = "manual",
                      source_document_id: Optional[uuid.UUID] = None,
                      source_item_key: Optional[int] = None,
-                     created_by: Optional[uuid.UUID] = None) -> Voucher:
-        """Insert a ``draft`` voucher (number NULL, no ledger impact) + its lines.
+                     created_by: Optional[uuid.UUID] = None,
+                     items: Optional[list] = None) -> Voucher:
+        """Insert a ``draft`` voucher (number NULL, no ledger impact) + its lines
+        (+ its stock item lines, ``ItemLineInput``, plan 0012).
         Raises ``DuplicateVoucherSource`` on the idempotency-key clash."""
         ...
 

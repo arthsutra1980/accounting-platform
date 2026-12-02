@@ -27,6 +27,7 @@ from typing import Optional
 from decimal import Decimal
 
 from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
+                        ForeignKeyConstraint,
                         Index, Integer, Numeric, String, Text,
                         UniqueConstraint, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
@@ -598,6 +599,11 @@ class Voucher(TimestampMixin, Base):
     lines: Mapped[list["VoucherLine"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan",
         order_by="VoucherLine.line_no")
+    # Stock item lines (plan 0012) — loaded with the voucher in one batched
+    # SELECT … IN (selectin), so listing vouchers stays one query per table.
+    items: Mapped[list["VoucherItemLine"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan",
+        order_by="VoucherItemLine.line_no", lazy="selectin")
 
 
 class VoucherLine(Base):
@@ -645,6 +651,142 @@ class VoucherLine(Base):
     cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
 
     voucher: Mapped["Voucher"] = relationship(back_populates="lines")
+
+
+# ---------------------------------------------------------------------------
+# Stock core (plan 0012, ADR-0030): items master, draft item lines (mutable with
+# their voucher) and the immutable signed stock journal written at POST.
+# ---------------------------------------------------------------------------
+class StockItem(Base):
+    """A stock item of a company. ``name`` is stored NFC-normalised (see
+    ``app.domain.stock``) and unique per company case-insensitively.
+    ``UNIQUE (company_id, id)`` is the target of the composite FKs from the
+    item lines and the stock journal (no cross-company reference can be
+    stored)."""
+
+    __tablename__ = "stock_items"
+    __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_stock_items_company_id_id"),
+        Index("uq_stock_items_company_lower_name", "company_id",
+              text("lower(name)"), unique=True),
+        CheckConstraint("gst_rate >= 0", name="gst_rate"),
+        CheckConstraint("reorder_level IS NULL OR reorder_level >= 0",
+                        name="reorder_level"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    unit: Mapped[str] = mapped_column(String(8), nullable=False,
+                                      server_default=text("'NOS'"))
+    hsn_sac: Mapped[Optional[str]] = mapped_column(String(8))
+    gst_rate: Mapped[Decimal] = mapped_column(Numeric(9, 4), nullable=False)
+    reorder_level: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        onupdate=func.now())
+
+
+class VoucherItemLine(Base):
+    """One stock item line of a voucher (draft tier). ``qty`` and ``value`` are
+    always positive; a contra copy (cancel / reverse / opening re-post) sets
+    ``is_contra`` and ``offsets_item_line_id`` → the original line, and posting
+    writes the negated stock row. ``gst_rate`` is NULL on opening lines."""
+
+    __tablename__ = "voucher_item_lines"
+    __table_args__ = (
+        UniqueConstraint("voucher_id", "line_no",
+                         name="uq_voucher_item_lines_voucher_line_no"),
+        ForeignKeyConstraint(
+            ["company_id", "stock_item_id"],
+            ["stock_items.company_id", "stock_items.id"],
+            name="fk_voucher_item_lines_company_item", ondelete="RESTRICT"),
+        Index("ix_voucher_item_lines_company_item", "company_id",
+              "stock_item_id"),
+        CheckConstraint("qty > 0", name="qty"),
+        CheckConstraint("value >= 0", name="value"),
+        CheckConstraint("rate >= 0", name="rate"),
+        CheckConstraint("is_contra = (offsets_item_line_id IS NOT NULL)",
+                        name="contra"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    stock_item_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                                     nullable=False)
+    qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    unit: Mapped[str] = mapped_column(String(8), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    value: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    gst_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
+    is_contra: Mapped[bool] = mapped_column(Boolean, nullable=False,
+                                            server_default=text("false"))
+    offsets_item_line_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("voucher_item_lines.id", ondelete="RESTRICT"))
+
+    voucher: Mapped["Voucher"] = relationship(back_populates="items")
+
+
+class StockEntry(Base):
+    """One immutable, signed stock journal row (ADR-0030): one per posted item
+    line. ``kind`` is the movement's ORIGINAL kind (an undo row keeps its
+    original's kind and points at it with ``offsets_entry_id``). ``value``:
+    opening/purchase = cost (taxable), sales = taxable sale value. Append-only:
+    a BEFORE UPDATE OR DELETE trigger rejects any mutation."""
+
+    __tablename__ = "stock_entries"
+    __table_args__ = (
+        UniqueConstraint("voucher_item_line_id",
+                         name="uq_stock_entries_item_line"),
+        ForeignKeyConstraint(
+            ["company_id", "stock_item_id"],
+            ["stock_items.company_id", "stock_items.id"],
+            name="fk_stock_entries_company_item", ondelete="RESTRICT"),
+        Index("ix_stock_entries_company_fy_item_date", "company_id", "fy_id",
+              "stock_item_id", "entry_date"),
+        Index("uq_stock_entries_offsets", "offsets_entry_id", unique=True,
+              postgresql_where=text("offsets_entry_id IS NOT NULL")),
+        CheckConstraint("kind IN ('opening', 'purchase', 'sales')", name="kind"),
+        CheckConstraint(
+            "qty <> 0 AND ((kind = 'sales') = (offsets_entry_id IS NULL)) "
+            "= (qty < 0)", name="sign"),
+        CheckConstraint("value = 0 OR (value > 0) = (qty > 0)",
+                        name="value_sign"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    fy_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("financial_years.id", ondelete="RESTRICT"),
+        nullable=False)
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    voucher_item_line_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("voucher_item_lines.id", ondelete="RESTRICT"), nullable=False)
+    stock_item_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                                     nullable=False)
+    entry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    qty: Mapped[Decimal] = mapped_column(Numeric(18, 3), nullable=False)
+    value: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    offsets_entry_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("stock_entries.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 # ---------------------------------------------------------------------------

@@ -55,11 +55,15 @@ def _ensure_system_ledgers(org_id: uuid.UUID, company_id: uuid.UUID,
             continue
         # A user ledger already holding the name would clash with the unique
         # (company, name) rule — keep theirs (same rule as the backfills).
-        if ledgers.find_by_name(company_id, spec.name) is not None:
-            continue
+        name = spec.name
+        if ledgers.find_by_name(company_id, name) is not None:
+            if spec.alt_name is None or ledgers.find_by_name(
+                    company_id, spec.alt_name) is not None:
+                continue
+            name = spec.alt_name
         ledgers.create(
             org_id=org_id, company_id=company_id,
-            account_group_id=group_ids[spec.group], name=spec.name,
+            account_group_id=group_ids[spec.group], name=name,
             code=spec.code, is_system=True)
 
 
