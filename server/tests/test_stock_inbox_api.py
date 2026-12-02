@@ -158,11 +158,13 @@ def test_t1_status_per_line_and_via(client):
     assert items[0]["stock"]["can_add_mapping"] is False
     # party unknown → null, no live draft; after the bridge it exists
     assert (inv["party_id"], inv["has_live_draft"]) == (None, False)
-    # the bridge (BE4 not built yet) ignores stock: it drafts the invoice
-    [made] = _items(client, doc)
-    assert made["voucher_status"] == "draft"
+    # the bridge refuses an invoice with unresolved lines → still no draft
+    [blocked] = _items(client, doc)
+    assert blocked["error_code"] == "STOCK_UNRESOLVED"
+    assert detail(client, doc)["invoices"][0]["has_live_draft"] is False
+    _party(client, "Bharat Steels")
     inv = detail(client, doc)["invoices"][0]
-    assert inv["party_id"] and inv["has_live_draft"] is True
+    assert inv["party_id"] and inv["has_live_draft"] is False
 
 
 def test_t1_party_mapping_and_flags_by_role(client):
@@ -170,7 +172,7 @@ def test_t1_party_mapping_and_flags_by_role(client):
     angle = item(client)
     doc = send(client, invoice(L("Service charges", hsn="7216")))
     [_it] = lines(client, doc)
-    _items(client, doc)                                     # creates the party
+    _party(client, "Bharat Steels")
     pid = detail(client, doc)["invoices"][0]["party_id"]
     r = put(client, "Service charges", None, party_id=pid, document_id=doc)
     assert r.status_code == 200, r.text
@@ -472,7 +474,7 @@ def test_t6_stock_off_party_scope_and_clerk(client, engine):
     org, a, _b = env(client)
     angle = item(client)
     doc = send(client, invoice(L("Svc"), L("MS Angle 40x40")))
-    _items(client, doc)                                   # party now exists
+    _party(client, "Bharat Steels")                       # party now exists
     w = clerk(client, org, a)
     # clerk: matched line → 403; needs_item line → 201, party scoped
     assert t6(w, doc, {"description_key": "ms angle 40x40"}, line=1

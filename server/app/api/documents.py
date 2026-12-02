@@ -532,6 +532,9 @@ def bridge_reviewed_document(
         _read=Depends(require_permission(authz.DOCUMENTS_READ)),
         savepoint=Depends(get_savepoint),
         docs=Depends(get_document_repo),
+        company_repo=Depends(get_company_repo),
+        stock_repo=Depends(get_stock_repo),
+        mapping_repo=Depends(get_stock_mapping_repo),
         voucher_repo=Depends(get_voucher_repo),
         voucher_type_repo=Depends(get_voucher_type_repo),
         ledger_repo=Depends(get_ledger_repo),
@@ -555,7 +558,9 @@ def bridge_reviewed_document(
         document_repo=docs, voucher_repo=voucher_repo,
         voucher_type_repo=voucher_type_repo, ledger_repo=ledger_repo,
         account_group_repo=group_repo, party_repo=party_repo,
-        financial_year_repo=fy_repo, period_repo=period_repo)
+        financial_year_repo=fy_repo, period_repo=period_repo,
+        stock_repo=stock_repo, mapping_repo=mapping_repo,
+        company_repo=company_repo)
     try:
         with use_company(company):
             items = extraction_bridge.bridge_document(

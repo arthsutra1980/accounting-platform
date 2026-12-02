@@ -42,7 +42,12 @@ from dataclasses import dataclass
 from datetime import date as date_t
 from typing import Callable, ContextManager, List, Optional
 
+from decimal import ROUND_HALF_UP, Decimal
+from types import SimpleNamespace
+
 from app.domain import bridge, coa, document_status, party_fields, periods
+from app.domain import stock as stock_rules
+from app.domain import stock_match as sm
 from app.domain.validate import validate_gstin
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
@@ -51,10 +56,11 @@ from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.party_repo import PartyRepo
+from app.ports.stock_repo import ItemLineInput, StockRepo
 from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
                                      VoucherRepo)
 from app.ports.voucher_type_repo import VoucherTypeRepo
-from app.services import fy_resolver, masters_seed, vouchers
+from app.services import fy_resolver, masters_seed, posting, stock_inbox, vouchers
 from app.services.extraction import recompute
 from shared.models import Invoice
 
@@ -83,6 +89,9 @@ BRIDGE_ERROR = "BRIDGE_ERROR"
 INTERNAL_ERROR = "INTERNAL_ERROR"
 # The invoice's voucher was cancelled; the bridge never books it again.
 VOUCHER_CANCELLED = "VOUCHER_CANCELLED"
+# Plan 0012b: stock lines the reviewer has not resolved / that do not add up.
+STOCK_UNRESOLVED = "STOCK_UNRESOLVED"
+STOCK_TOTAL_MISMATCH = "STOCK_TOTAL_MISMATCH"
 
 _CANCELLED = "cancelled"
 _CANCELLED_MESSAGE = (
@@ -233,7 +242,9 @@ def extraction_to_draft(
         voucher_repo: VoucherRepo, voucher_type_repo: VoucherTypeRepo,
         ledger_repo: LedgerRepo, account_group_repo: AccountGroupRepo,
         party_repo: PartyRepo, financial_year_repo: FinancialYearRepo,
-        created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
+        created_by: Optional[uuid.UUID] = None,
+        item_lines: Optional[List[ItemLineInput]] = None,
+        stock_repo: Optional[StockRepo] = None) -> dto.Voucher:
     """Bridge a classified ``invoice`` into a balanced **draft** voucher
     (``source='extraction'``) for ``company_id`` / ``fy_id``, linked to
     ``source_document_id``. ``source_item_key`` is the invoice's zero-based
@@ -294,6 +305,10 @@ def extraction_to_draft(
 
     lines = bridge.rebalance_via_round_off(raw_lines, round_off.id)
 
+    if item_lines:
+        _require_stock_total(item_lines, lines, direction, ledger_repo,
+                             account_group_repo)
+
     narration = (f"Extraction draft — {direction} invoice "
                  f"{invoice.invoice_number}".rstrip())
 
@@ -305,7 +320,8 @@ def extraction_to_draft(
             voucher_type_repo=voucher_type_repo,
             narration=narration, source=SOURCE_EXTRACTION,
             source_document_id=source_document_id,
-            source_item_key=source_item_key, created_by=created_by)
+            source_item_key=source_item_key, created_by=created_by,
+            items=item_lines, stock_repo=stock_repo)
     except DuplicateVoucherSource:
         # Lost a race to a concurrent bridge of the same invoice — return the
         # draft the winner created (still exactly one draft, C5.5).
@@ -342,6 +358,10 @@ class BridgePorts:
     party_repo: PartyRepo
     financial_year_repo: FinancialYearRepo
     period_repo: FinancialPeriodRepo
+    # Plan 0012b — when all three are given, stock lines become item lines.
+    stock_repo: Optional[StockRepo] = None
+    mapping_repo: Optional[object] = None
+    company_repo: Optional[object] = None
 
 
 @dataclass(frozen=True)
@@ -419,6 +439,72 @@ def _require_open_month(period_repo: FinancialPeriodRepo,
             f"{fy.label}; unlock the month first")
 
 
+class StockTotalMismatch(bridge.BridgeError):
+    """Σ item values exceed the draft's sales/purchase net (the 0012 posting
+    invariant, no tolerance)."""
+
+
+def _require_stock_total(item_lines: List[ItemLineInput],
+                         lines: List[DraftLineInput], direction: str,
+                         ledger_repo: LedgerRepo,
+                         group_repo: AccountGroupRepo) -> None:
+    """The exact quantity ``posting._validate_stock`` checks, so bridge and post
+    never disagree (plan 0012b ADR-0031 f)."""
+    kind = (stock_rules.KIND_PURCHASE if direction == "purchase"
+            else stock_rules.KIND_SALES)
+    total = sum((x.value for x in item_lines), Decimal("0"))
+    net = posting._nominal_net(SimpleNamespace(lines=lines), kind,
+                               ledger_repo, group_repo)
+    if stock_rules.quantize_money(total) > stock_rules.quantize_money(net):
+        kind_word = "purchase" if direction == "purchase" else "sales"
+        raise StockTotalMismatch(
+            f"Stock lines total ₹{stock_rules.fmt_money(total)} but the "
+            f"invoice's {kind_word} lines total "
+            f"₹{stock_rules.fmt_money(net)}")
+
+
+def _stock_line_problem(n: int, ls: "sm.LineStock") -> str:
+    if ls.status == sm.NEEDS_ITEM and ls.message == sm.MSG_NEEDS_ITEM:
+        text = "needs a stock item"
+    else:
+        text = ls.message or "needs attention"
+    return f"Line {n}: {text}"
+
+
+def _stock_item_lines(raw, ports: "BridgePorts",
+                      ctx) -> List[ItemLineInput]:
+    """Statuses recomputed now with the party the bridge resolves; any blocking
+    line → ``_ItemError(STOCK_UNRESOLVED)``; else one item line per matched line
+    (plan 0012b Bridge)."""
+    if ctx is None or not ctx.stock_enabled or not isinstance(raw, dict):
+        return []
+    _pid, statuses = stock_inbox.evaluate_invoice(raw, ctx)
+    problems = [_stock_line_problem(n, ls)
+                for n, ls in enumerate(statuses, start=1) if ls.blocking]
+    if problems:
+        raise _ItemError(STOCK_UNRESOLVED, "; ".join(problems))
+    shown = stock_inbox.shown_items(raw)
+    matched = [(line, ls) for line, ls in zip(shown, statuses)
+               if ls.status == sm.MATCHED]
+    if not matched:
+        return []
+    items = ports.stock_repo.get_items({ls.item.id for _l, ls in matched})
+    out: List[ItemLineInput] = []
+    for line, ls in matched:
+        obj = stock_inbox.line_object(line)
+        item = items[ls.item.id]
+        qty = sm.line_qty(obj)
+        value = sm.line_value(obj)
+        rate = (value / qty).quantize(Decimal("0.0001"), ROUND_HALF_UP)
+        gst = sm._dec(obj.gst_rate)
+        if gst is None or gst not in stock_rules.GST_RATES:
+            gst = item.gst_rate
+        out.append(ItemLineInput(
+            stock_item_id=item.id, qty=qty, unit=item.unit, rate=rate,
+            value=value, gst_rate=gst))
+    return out
+
+
 def _journal_breakdown(invoice: Invoice) -> str:
     return "; ".join(
         f"{ln.ledger} Dr {bridge.journal_amount(ln.debit)} "
@@ -426,7 +512,8 @@ def _journal_breakdown(invoice: Invoice) -> str:
 
 
 def _bridge_invoice(raw, index: int, document: dto.Document, ports: BridgePorts,
-                    created_by: Optional[uuid.UUID]) -> dto.Voucher:
+                    created_by: Optional[uuid.UUID],
+                    stock_ctx=None) -> dto.Voucher:
     try:
         invoice = recompute(Invoice.model_validate(raw))
     except ValueError as exc:
@@ -437,6 +524,7 @@ def _bridge_invoice(raw, index: int, document: dto.Document, ports: BridgePorts,
             "the stored reading of this invoice is invalid; review and save "
             "it again") from exc
     _require_bridgeable(invoice)
+    item_lines = _stock_item_lines(raw, ports, stock_ctx)
     fy = fy_resolver.resolve_fy_for_date(
         ports.financial_year_repo, document.company_id, invoice.invoice_date)
     _require_open_month(ports.period_repo, fy,
@@ -452,7 +540,10 @@ def _bridge_invoice(raw, index: int, document: dto.Document, ports: BridgePorts,
             account_group_repo=ports.account_group_repo,
             party_repo=ports.party_repo,
             financial_year_repo=ports.financial_year_repo,
-            created_by=created_by)
+            created_by=created_by, item_lines=item_lines,
+            stock_repo=ports.stock_repo)
+    except StockTotalMismatch as exc:
+        raise _ItemError(STOCK_TOTAL_MISMATCH, str(exc)) from exc
     except bridge.BridgeImbalance as exc:
         raise _ItemError(
             IMBALANCE, f"{exc}. Lines: {_journal_breakdown(invoice)}") from exc
@@ -499,6 +590,14 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
         held = cancelled if v.status == _CANCELLED else live
         held.setdefault(v.source_item_key, v)
 
+    stock_ctx = None
+    if (ports.stock_repo is not None and ports.mapping_repo is not None
+            and ports.company_repo is not None):
+        stock_ctx = stock_inbox.load_context(
+            company_repo=ports.company_repo, stock_repo=ports.stock_repo,
+            mapping_repo=ports.mapping_repo, party_repo=ports.party_repo,
+            company_id=locked.company_id)
+
     results: List[ItemResult] = []
     for index, raw in enumerate(stored):
         existing = live.get(index)
@@ -515,7 +614,7 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
         try:
             with savepoint():
                 voucher = _bridge_invoice(raw, index, locked, ports,
-                                          created_by)
+                                          created_by, stock_ctx)
         except _ItemError as exc:
             error = (exc.code, str(exc))
         except fy_resolver.FYResolutionError as exc:
