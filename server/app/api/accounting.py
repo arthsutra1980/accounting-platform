@@ -516,7 +516,9 @@ def close_financial_year(fy_id: uuid.UUID, body: FYCloseIn, session: WriteCtx,
             ports=ports, group_repo=group_repo, prior_fy_id=fy_id,
             new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
             audit_repo=audit_repo)
-    return {"opening_voucher": voucher_dict(opening) if opening else None}
+        stock = fy_close.stock_summary(fy_id, ports)
+    return {"opening_voucher": voucher_dict(opening) if opening else None,
+            "stock": stock}
 
 
 @router.post("/financial-years/{fy_id}/regenerate-opening")
