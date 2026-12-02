@@ -407,6 +407,8 @@ class Party(TimestampMixin, Base):
               unique=True),
         Index("uq_parties_company_gstin", "company_id", "gstin", unique=True,
               postgresql_where=text("gstin IS NOT NULL AND gstin <> ''")),
+        # Target of composite FKs from company-scoped children (plan 0012b).
+        UniqueConstraint("company_id", "id", name="uq_parties_company_id_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -690,6 +692,56 @@ class StockItem(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(),
         onupdate=func.now())
+
+
+class StockItemMapping(Base):
+    """How an invoice-line description resolves (plan 0012b, ADR-0031):
+    ``stock_item_id`` set → that item; NULL → "not a stock item". ``party_id``
+    NULL = company-wide, else that party only. ``description_key`` is the
+    normalised description (``app.domain.stock_match.description_key``).
+    Composite FKs keep item/party inside the company; deleting the item/party
+    cascades. A mutable master (no immutability trigger)."""
+
+    __tablename__ = "stock_item_mappings"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "stock_item_id"],
+            ["stock_items.company_id", "stock_items.id"],
+            name="fk_stock_item_mappings_company_item", ondelete="CASCADE"),
+        ForeignKeyConstraint(
+            ["company_id", "party_id"],
+            ["parties.company_id", "parties.id"],
+            name="fk_stock_item_mappings_company_party", ondelete="CASCADE"),
+        Index("uq_stock_item_mappings_company_key", "company_id",
+              "description_key", unique=True,
+              postgresql_where=text("party_id IS NULL")),
+        Index("uq_stock_item_mappings_party_key", "company_id", "party_id",
+              "description_key", unique=True,
+              postgresql_where=text("party_id IS NOT NULL")),
+        Index("ix_stock_item_mappings_company_item", "company_id",
+              "stock_item_id"),
+        CheckConstraint(
+            "description_key <> '' AND length(description_key) <= 120",
+            name="key"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    party_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+    description_key: Mapped[str] = mapped_column(Text, nullable=False)
+    stock_item_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True))
+    source_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class VoucherItemLine(Base):

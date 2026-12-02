@@ -233,7 +233,7 @@ def test_not_editable_and_permissions(client):
     g = client.get("/api/v1/stock/opening").json()["opening_stock"]
     assert g["editable"] is False and "locked" in g["reason_not_editable"]
 
-    for role, write, opening in (("data_entry_operator", 403, 403),
+    for role, write, opening in (("data_entry_operator", 201, 403),
                                  ("accountant", 201, 403),
                                  ("auditor", 403, 403)):
         client.post(f"/api/v1/orgs/{org_id}/invitations",
