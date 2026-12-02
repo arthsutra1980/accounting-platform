@@ -5,6 +5,7 @@ import re
 
 from app.domain import document_status
 from app.domain import stock as sd
+from app.domain import stock_match as sm
 from app.domain import party_fields as pf
 from app.domain.validate import validate_gstin
 from app.ports import dto
@@ -241,7 +242,8 @@ def _party_is_new(name, kind: str, known_names: set[str],
 def document_summary_dict(d: dto.Document, vouchers: list[dto.Voucher], *,
                           known_party_names: set[str],
                           known_party_gstins: frozenset = frozenset(),
-                          stale: bool = False) -> dict:
+                          stale: bool = False,
+                          has_new_item: bool | None = None) -> dict:
     """One inbox row. A file with several invoices (see ``invoice_count``) shows
     the first one's party and number, and the sum of all the totals.
     ``known_party_names`` must hold whichever of ``party_names_to_check(d)``
@@ -263,7 +265,10 @@ def document_summary_dict(d: dto.Document, vouchers: list[dto.Voucher], *,
             "invoice_number": first.get("invoice_number") or None,
             "total": round(sum(totals), 2) if totals else None,
             "party_is_new": (any(flags) if invoices and d.kind == "invoice"
-                             else None)}
+                             else None),
+            # plan 0012b T2: any line needs a stock item (None: not an invoice
+            # document, no reading, or stock is off)
+            "has_new_item": has_new_item}
 
 
 _INVOICE_FIELDS = ("direction", "party_name", "party_gstin", "invoice_number",
@@ -321,9 +326,27 @@ def _matched_party(index: int, invoice: dict, vouchers: list[dto.Voucher],
                                   and printed_gstin != party_gstin)}
 
 
+def stock_line_dict(ls: sm.LineStock, *, can_add: bool,
+                    can_change: bool) -> dict:
+    """Plan 0012b T1: the ``stock`` object of one reading line."""
+    mp = ls.mapping
+    return {
+        "status": ls.status, "via": ls.via, "description_key": ls.key,
+        "stock_item_id": _opt(ls.item.id) if ls.item else None,
+        "stock_item_name": ls.item.name if ls.item else None,
+        "stock_item_unit": ls.item.unit if ls.item else None,
+        "mapping_id": _opt(mp.id) if mp else None,
+        "mapping_party_id": _opt(mp.party_id) if mp else None,
+        "can_add_mapping": ls.status == sm.NEEDS_ITEM and can_add,
+        "can_change_mapping": can_change and ls.via != sm.VIA_DISABLED,
+        "message": ls.message,
+    }
+
+
 def _invoice_fields_dict(index: int, invoice: dict, kind: str,
                          parties: list[dto.Party],
-                         matched_party: dict | None = None) -> dict:
+                         matched_party: dict | None = None,
+                         stock: tuple | None = None) -> dict:
     tax = invoice.get("tax")
     tax = tax if isinstance(tax, dict) else {}
     items = invoice.get("items")
@@ -335,8 +358,13 @@ def _invoice_fields_dict(index: int, invoice: dict, kind: str,
         "invoice_index": index,
         **{f: invoice.get(f) for f in _INVOICE_FIELDS},
         **{f: tax.get(f) for f in _TAX_FIELDS},
-        "items": [{f: item.get(f) for f in _ITEM_FIELDS}
-                  for item in items if isinstance(item, dict)],
+        "items": [
+            {**{f: item.get(f) for f in _ITEM_FIELDS},
+             **({} if stock is None else {"stock": stock[2][n]})}
+            for n, item in enumerate(i for i in items
+                                     if isinstance(i, dict))],
+        **({} if stock is None else {"party_id": stock[0],
+                                     "has_live_draft": stock[1]}),
         # Is the supplier's GSTIN on a party of this company? None: no GSTIN.
         "party_gstin_known": (
             any(_gstin_key(p.gstin) == gstin for p in parties)
@@ -350,13 +378,30 @@ def _invoice_fields_dict(index: int, invoice: dict, kind: str,
     }
 
 
+def _stock_part(index: int, invoice: dict, kind: str,
+                vouchers: list[dto.Voucher], ctx, perms) -> tuple | None:
+    """(party_id, has_live_draft, per-line ``stock`` dicts) for one invoice."""
+    if ctx is None:
+        return None
+    from app.services import stock_inbox as inbox
+    pid, statuses = inbox.evaluate_invoice(invoice, ctx, kind=kind)
+    can_add, can_change = "stock:write" in perms, "masters:write" in perms
+    live = any(v.source_item_key == index and v.status == "draft"
+               for v in vouchers)
+    return (_opt(pid), live, [stock_line_dict(
+        ls, can_add=can_add, can_change=can_change) for ls in statuses])
+
+
 def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
                          parties: list[dto.Party],
                          original: dto.Document | None, *,
                          stale: bool = False,
-                         ledgers: list[dto.Ledger] | None = None) -> dict:
+                         ledgers: list[dto.Ledger] | None = None,
+                         stock_ctx=None, perms: frozenset = frozenset()
+                         ) -> dict:
     """``original`` is the document a ``rejected_duplicate`` one repeats, if it
-    is still in the inbox."""
+    is still in the inbox. ``stock_ctx`` (``services.stock_inbox.StockCtx``)
+    adds each line's stock status (plan 0012b T1)."""
     duplicate = None
     if d.status == document_status.REJECTED_DUPLICATE:
         reason = next(
@@ -377,9 +422,9 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
         "discarded_at": _timestamp(d.discarded_at),
         "invoices": [_invoice_fields_dict(
             n, i, d.kind, parties,
-            _matched_party(n, i, vouchers, ledger_map, party_map))
+            _matched_party(n, i, vouchers, ledger_map, party_map),
+            _stock_part(n, i, d.kind, vouchers, stock_ctx, perms))
             for n, i in enumerate(_shown_invoices(d))],
-        # no stock masters yet: item lines are shown from the reading only
         "stock_masters": "deferred",
         "duplicate": duplicate,
     }

@@ -222,6 +222,13 @@ class SqlUserRepo:
         u = self._s.get(m.User, user_id)
         return _user(u) if u else None
 
+    def get_many(self, user_ids) -> Dict[uuid.UUID, dto.User]:
+        ids = list(set(user_ids))
+        if not ids:
+            return {}
+        return {u.id: _user(u) for u in self._s.scalars(
+            select(m.User).where(m.User.id.in_(ids)))}
+
     def get_by_google_sub(self, google_sub: str) -> Optional[dto.User]:
         u = self._s.scalar(select(m.User).where(m.User.google_sub == google_sub))
         return _user(u) if u else None
