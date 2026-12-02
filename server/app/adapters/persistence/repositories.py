@@ -1760,8 +1760,9 @@ class SqlStockRepo:
                 .where(se.stock_item_id == item_id, se.fy_id == fy_id,
                        se.kind != "opening",
                        se.entry_date >= date_from, se.entry_date <= date_to)
-                .order_by(se.entry_date, v.posted_at, v.id,
-                          m.VoucherItemLine.line_no)
+                .order_by(se.entry_date, v.posted_at,
+                          se.offsets_entry_id.is_not(None), v.created_at,
+                          v.id, m.VoucherItemLine.line_no)
                 .limit(limit))
         return [MovementRow(entry_date=d, voucher_id=vid, voucher_number=num,
                             voucher_type_name=tname, party_name=pname,
