@@ -14,6 +14,7 @@ import { ErrorPanel, TableSkeleton } from "@/components/books/page-parts";
 import { Field, FIELD } from "@/components/entry/fields";
 import { Button } from "@/components/ui/button";
 import type {
+  FyCloseStock,
   FinancialPeriod,
   FinancialYear,
   FinancialYearInput,
@@ -29,6 +30,8 @@ import {
   usePeriods,
   useSetUpYear,
 } from "@/lib/books-queries";
+import { money } from "@/lib/money";
+import { formatQty } from "@/lib/stock";
 import { cn, formatDisplayDate, todayIso } from "@/lib/utils";
 
 import { Dialog, Notice, Panel } from "./parts";
@@ -388,6 +391,18 @@ function CloseDialog({
 }) {
   const close = useCloseYear();
   const [error, setError] = useState<string | null>(null);
+  const [carried, setCarried] = useState<FyCloseStock | null>(null);
+  if (carried)
+    return (
+      <Dialog
+        title={`${fy.label} closed`}
+        confirmLabel="Done"
+        onClose={onClose}
+        onConfirm={onClose}
+      >
+        <CarriedStock stock={carried} into={next?.label ?? "the next year"} />
+      </Dialog>
+    );
   return (
     <Dialog
       title={`Close ${fy.label}`}
@@ -401,8 +416,12 @@ function CloseDialog({
         close.mutate(
           { fyId: fy.id, newFyId: next.id },
           {
-            onSuccess: (o) =>
-              o.kind === "refused" ? setError(o.message) : onClose(),
+            onSuccess: (o) => {
+              if (o.kind === "refused") return setError(o.message);
+              // S8: show what stock was carried before closing the dialog
+              if (o.value.stock) return setCarried(o.value.stock);
+              onClose();
+            },
           }
         )
       }
@@ -419,6 +438,38 @@ function CloseDialog({
         </Notice>
       )}
     </Dialog>
+  );
+}
+
+/** S8 close `stock`: the server's carried value, adjustment and leftovers. */
+export function CarriedStock({ stock, into }: { stock: FyCloseStock; into: string }) {
+  const adj = money(stock.retained_earnings_adjustment);
+  const credit = !adj.isZero && !adj.formatted.startsWith("-");
+  return (
+    <div className="space-y-2 text-[13px]" data-carried-stock>
+      <p>
+        Closing stock carried into <b>{into}</b> as Stock-in-Hand opening:{" "}
+        <b className="tabular">{money(stock.carried_value).formatted}</b>.
+      </p>
+      {!adj.isZero && (
+        <p className="text-muted">
+          Retained Earnings {credit ? "credited" : "debited"} with{" "}
+          <span className="tabular text-fg">
+            {adj.formatted.replace(/^-/, "")}
+          </span>{" "}
+          (closing stock − opening stock).
+        </p>
+      )}
+      {stock.not_carried.length > 0 && (
+        <Notice tone="warn">
+          Not carried (below zero at year end):{" "}
+          {stock.not_carried
+            .map((i) => `${i.name} (${formatQty(i.close_qty)})`)
+            .join(", ")}
+          .
+        </Notice>
+      )}
+    </div>
   );
 }
 

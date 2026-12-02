@@ -19,6 +19,7 @@ import {
   VoucherStatusPill,
 } from "@/components/books/pills";
 import { PostVoucher } from "@/components/books/post-voucher";
+import { VoucherItems } from "@/components/books/voucher-items";
 import { VoucherJournal } from "@/components/books/voucher-journal";
 import { ApiError, getDocument, type Voucher } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -96,6 +97,15 @@ export default function VoucherDetailPage() {
       <Card>
         <VoucherJournal voucher={v} ledgers={ledgerMap(ledgers.data)} />
       </Card>
+
+      {(v.items?.length ?? 0) > 0 && (
+        <section className="space-y-2">
+          <h2 className="font-display text-[16px] font-semibold">Items</h2>
+          <Card>
+            <VoucherItems items={v.items!} />
+          </Card>
+        </section>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted">
         <Source voucher={v} />
