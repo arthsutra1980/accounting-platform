@@ -25,6 +25,8 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/inbox-queries", () => ({
   useInboxDocuments: () => ({ data: [] }),
 }));
+const stock = vi.hoisted(() => ({ on: false as boolean | undefined }));
+vi.mock("@/lib/stock-queries", () => ({ useStockEnabled: () => stock.on }));
 vi.mock("@/components/shell/org-switcher", () => ({ OrgSwitcher: () => null }));
 vi.mock("@/components/shell/company-switcher", () => ({
   CompanySwitcher: () => null,
@@ -38,6 +40,7 @@ let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
   auth.role = "accountant";
+  stock.on = false;
   router.push.mockReset();
   useUI.setState({ quickVoucher: null, paletteOpen: false });
   host = document.createElement("div");
@@ -155,6 +158,17 @@ describe("Sidebar role hiding", () => {
     expect(quick()!.disabled).toBe(false);
     act(() => quick()!.click());
     expect(useUI.getState().quickVoucher?.type).toBe("sales");
+  });
+
+  it("Stock items sits after Chart of accounts only while stock is on", () => {
+    stock.on = true;
+    auth.role = "auditor";
+    act(() => root.render(<Sidebar />));
+    const all = links();
+    expect(all.indexOf("Stock items")).toBe(all.indexOf("Chart of accounts") + 1);
+    stock.on = undefined; // company still loading → hidden
+    act(() => root.render(<Sidebar key="loading" />));
+    expect(links()).not.toContain("Stock items");
   });
 
   it("an auditor sees neither New entry nor Quick voucher", () => {

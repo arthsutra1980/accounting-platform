@@ -10,6 +10,7 @@ import {
   Inbox,
   ListTree,
   LogOut,
+  Package,
   Scale,
   Search,
   Sparkles,
@@ -23,6 +24,8 @@ import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useCan } from "@/lib/auth/use-can";
 import { SAMPLE_INVOICES } from "@/lib/sample-data";
+import { STOCK_HREF } from "@/lib/stock";
+import { useStockEnabled } from "@/lib/stock-queries";
 import { useBatch } from "@/lib/store/batch";
 import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
@@ -40,6 +43,7 @@ export function CommandPalette() {
   const router = useRouter();
   const { logout, isAdmin } = useAuth();
   const canWrite = useCan("vouchers:write");
+  const stockOn = useStockEnabled() === true;
   const clearBatch = useBatch((s) => s.clear);
   const addBatch = useBatch((s) => s.add);
 
@@ -73,6 +77,16 @@ export function CommandPalette() {
         icon: ListTree,
         run: () => router.push("/masters/chart-of-accounts"),
       },
+      ...(stockOn
+        ? [
+            {
+              id: "stock",
+              label: "Go to Stock items (Shift+6)",
+              icon: Package,
+              run: () => router.push(STOCK_HREF),
+            },
+          ]
+        : []),
       {
         id: "parties",
         label: "Go to Parties",
@@ -142,7 +156,7 @@ export function CommandPalette() {
       }
     );
     return cmds;
-  }, [router, logout, isAdmin, canWrite, clearBatch, addBatch]);
+  }, [router, logout, isAdmin, canWrite, stockOn, clearBatch, addBatch]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
