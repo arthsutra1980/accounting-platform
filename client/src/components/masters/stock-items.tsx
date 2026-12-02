@@ -37,6 +37,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { FySelect, NoYear, PILL, SearchBox, SELECT, TH, THEAD_ROW } from "./parts";
+import { StockMappings } from "./stock-mappings";
 import {
   DeleteStockItemDialog,
   EditStockItemDialog,
@@ -395,6 +396,9 @@ export function StockItemsView() {
         {!canWrite && " Read-only — your role can view stock but not change it."}
       </BooksHeader>
       {body}
+      {activeCompany && enabled === true && (
+        <StockMappings items={data?.items ?? []} />
+      )}
       {open?.kind === "new" && <NewStockItemDialog onClose={close} />}
       {open?.kind === "edit" && (
         <EditStockItemDialog item={open.item} onClose={close} />

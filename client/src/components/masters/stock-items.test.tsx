@@ -17,6 +17,7 @@ import { StockItemsView } from "./stock-items";
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   getStockItems: vi.fn(),
+  getStockMappings: vi.fn(),
   getCompany: vi.fn(),
   listFinancialYears: vi.fn(),
 }));
@@ -36,6 +37,7 @@ const company = (stock_enabled: boolean) => ({
 });
 
 beforeEach(() => {
+  vi.mocked(api.getStockMappings).mockReset().mockResolvedValue([]);
   auth.role = "accountant";
   vi.mocked(api.getStockItems).mockReset().mockResolvedValue(S1_STOCK.stock);
   vi.mocked(api.getCompany).mockReset().mockResolvedValue(company(true));

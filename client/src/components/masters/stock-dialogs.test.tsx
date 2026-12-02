@@ -29,6 +29,7 @@ import { StockItemsView } from "./stock-items";
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   getStockItems: vi.fn(),
+  getStockMappings: vi.fn(),
   getCompany: vi.fn(),
   listFinancialYears: vi.fn(),
   createStockItem: vi.fn(),
@@ -48,6 +49,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 beforeEach(() => {
+  vi.mocked(api.getStockMappings).mockReset().mockResolvedValue([]);
   auth.role = "finance_manager";
   vi.mocked(api.getStockItems).mockReset().mockResolvedValue(S1_WITH_NEGATIVE.stock);
   vi.mocked(api.getCompany).mockReset().mockResolvedValue(K1_COMPANY);
