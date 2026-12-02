@@ -29,18 +29,21 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Dict, List, Optional
 
 from app.domain import coa, periods as _p
+from app.domain import stock as sd
 from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.financial_year_repo import FinancialYearRepo
+from app.ports.stock_repo import ItemLineInput
 from app.ports.voucher_repo import DraftLineInput
 from app.services import audit as _audit
 from app.services import corrections, periods as period_svc, posting, vouchers
+from app.services import stock_valuation
 
 
 class CloseError(ValueError):
@@ -113,16 +116,69 @@ def _retained_earnings_id(ledger_repo, company_id: uuid.UUID) -> uuid.UUID:
     return led.id
 
 
+def stock_carry(prior_fy: dto.FinancialYear,
+                ports: corrections.PostingPorts) -> dict:
+    """Plan 0012 (amends ADR-0025 #6): what closing ``prior_fy`` carries as
+    stock — per item with ``close_qty > 0`` at FY end an opening item line
+    (qty = close_qty, value = close_value, authoritative); ``C`` = Σ values;
+    ``O`` = the FY's STOCK_IN_HAND net; items with ``close_qty < 0`` are listed
+    as not carried. Without a stock repo nothing is carried as stock."""
+    out = {"items": [], "carried": ZERO, "opening": ZERO, "not_carried": [],
+           "sih_id": None}
+    sih = ports.ledger_repo.find_by_code(prior_fy.company_id,
+                                         coa.CODE_STOCK_IN_HAND)
+    if sih is None or ports.stock_repo is None:
+        return out
+    out["sih_id"] = sih.id
+    for bal in ports.entry_repo.balances(prior_fy.id, ledger_ids=[sih.id]):
+        out["opening"] += bal.net
+    vals = stock_valuation.stock_valuation(ports.stock_repo, prior_fy,
+                                           prior_fy.end_date)
+    items = ports.stock_repo.get_items(vals)
+    for iid in sorted(vals, key=lambda i: (items[i].name.lower(), str(i))):
+        v, it = vals[iid], items[iid]
+        if v.close_qty > 0 and v.close_value >= 0:
+            out["items"].append(ItemLineInput(
+                stock_item_id=iid, qty=v.close_qty, unit=it.unit,
+                rate=(v.close_value / v.close_qty).quantize(
+                    Decimal("0.0001"), rounding=ROUND_HALF_UP),
+                value=v.close_value))
+            out["carried"] += v.close_value
+        elif v.close_qty < 0:
+            out["not_carried"].append({"stock_item_id": str(iid),
+                                       "name": it.name,
+                                       "close_qty": sd.fmt_qty(v.close_qty)})
+    return out
+
+
+def stock_summary(prior_fy_id: uuid.UUID,
+                  ports: corrections.PostingPorts) -> dict:
+    """The S8 ``stock`` object of a close response."""
+    fy = _load_fy(ports.financial_year_repo, prior_fy_id)
+    c = stock_carry(fy, ports)
+    return {"carried_value": sd.fmt_money(c["carried"]),
+            "retained_earnings_adjustment": sd.fmt_money(
+                c["carried"] - c["opening"]),
+            "not_carried": c["not_carried"]}
+
+
 def _opening_lines(prior_fy: dto.FinancialYear, ports: corrections.PostingPorts,
-                   group_repo: AccountGroupRepo) -> list[DraftLineInput]:
+                   group_repo: AccountGroupRepo
+                   ) -> tuple[list[DraftLineInput], list[ItemLineInput]]:
     """Derive the opening voucher's lines from ``prior_fy``'s closing balances:
-    carry BS ledger nets, transfer the P&L net to Retained Earnings."""
+    carry BS ledger nets, transfer the P&L net to Retained Earnings. Plan 0012:
+    STOCK_IN_HAND is NOT carried generically — it opens at the closing stock
+    value C (one item line per item in stock) and Retained Earnings takes the
+    extra ``C − O`` (credit when positive). Balanced by construction."""
     nature_of = _nature_resolver(ports.ledger_repo, group_repo)
     retained_id = _retained_earnings_id(ports.ledger_repo, prior_fy.company_id)
+    stock = stock_carry(prior_fy, ports)
 
     opening_net: Dict[uuid.UUID, Decimal] = {}
     pnl_net = ZERO
     for bal in ports.entry_repo.ledger_balances(prior_fy.id):
+        if bal.ledger_id == stock["sih_id"]:
+            continue                            # carried from stock items
         if _p.is_balance_sheet(nature_of(bal.ledger_id)):
             opening_net[bal.ledger_id] = \
                 opening_net.get(bal.ledger_id, ZERO) + bal.net
@@ -130,6 +186,9 @@ def _opening_lines(prior_fy: dto.FinancialYear, ports: corrections.PostingPorts,
             pnl_net += bal.net
     # Route the accumulated P&L result into Retained Earnings (equity, carried).
     opening_net[retained_id] = opening_net.get(retained_id, ZERO) + pnl_net
+    if stock["sih_id"] is not None:
+        opening_net[stock["sih_id"]] = stock["carried"]
+        opening_net[retained_id] -= stock["carried"] - stock["opening"]
 
     lines: list[DraftLineInput] = []
     for ledger_id, net in opening_net.items():
@@ -140,7 +199,7 @@ def _opening_lines(prior_fy: dto.FinancialYear, ports: corrections.PostingPorts,
             lines.append(DraftLineInput(ledger_id=ledger_id, debit=net))
         else:
             lines.append(DraftLineInput(ledger_id=ledger_id, credit=-net))
-    return lines
+    return lines, stock["items"]
 
 
 def live_openings(all_vouchers: List[dto.Voucher],
@@ -182,7 +241,9 @@ def _generate_opening(*, ports: corrections.PostingPorts,
                       prior_fy: dto.FinancialYear, new_fy: dto.FinancialYear,
                       opening_vtype_id: uuid.UUID, lines: List[DraftLineInput],
                       posted_by: Optional[uuid.UUID],
-                      posted_at: Optional[datetime]) -> Optional[dto.Voucher]:
+                      posted_at: Optional[datetime],
+                      items: Optional[List[ItemLineInput]] = None
+                      ) -> Optional[dto.Voucher]:
     """Post the new FY's opening_balance voucher (dated new FY-start) from the
     ``_opening_lines`` of ``prior_fy``. Returns the posted voucher, or None if
     there is nothing to carry (an empty prior FY)."""
@@ -196,17 +257,24 @@ def _generate_opening(*, ports: corrections.PostingPorts,
         financial_year_repo=ports.financial_year_repo,
         voucher_type_repo=ports.voucher_type_repo,
         narration=f"Opening balances carried forward from FY {prior_fy.label}",
-        created_by=posted_by)
+        created_by=posted_by, items=list(items or []),
+        stock_repo=ports.stock_repo)
     return posting.post_voucher(voucher_id=draft.id, posted_by=posted_by,
                                 posted_at=posted_at, **ports.as_kwargs())
 
 
-def _same_lines(live: dto.Voucher, derived: List[DraftLineInput]) -> bool:
-    """Whether the live opening already carries exactly the derived lines
-    (order-independent; amounts compare as Decimal)."""
+def _same_lines(live: dto.Voucher, derived: List[DraftLineInput],
+               derived_items: Optional[List[ItemLineInput]] = None) -> bool:
+    """Whether the live opening already carries exactly the derived lines AND
+    item lines (plan 0012 B3; order-independent; Decimal compare)."""
     def key(lines):
         return sorted((ln.ledger_id, ln.debit, ln.credit) for ln in lines)
-    return key(live.lines) == key(derived)
+
+    def ikey(items):
+        return sorted((x.stock_item_id, x.qty, x.value) for x in items
+                      if not getattr(x, "is_contra", False))
+    return (key(live.lines) == key(derived)
+            and ikey(live.items) == ikey(derived_items or []))
 
 
 def close_financial_year(*, ports: corrections.PostingPorts,
@@ -238,10 +306,10 @@ def close_financial_year(*, ports: corrections.PostingPorts,
     # then lock the prior FY — locking the prior periods does not touch the new
     # FY, where the opening voucher is posted.
     opening_vtype_id = _opening_voucher_type_id(ports, new_fy.company_id)
+    lines, items = _opening_lines(prior_fy, ports, group_repo)
     opening = _generate_opening(
         ports=ports, prior_fy=prior_fy, new_fy=new_fy,
-        opening_vtype_id=opening_vtype_id,
-        lines=_opening_lines(prior_fy, ports, group_repo),
+        opening_vtype_id=opening_vtype_id, lines=lines, items=items,
         posted_by=actor_user_id, posted_at=posted_at)
 
     # Lock all 12 periods of the prior FY (seed defensively if any are missing).
@@ -298,9 +366,9 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
     _require_following_year(prior_fy, new_fy)
 
     opening_vtype_id = _opening_voucher_type_id(ports, new_fy.company_id)
-    lines = _opening_lines(prior_fy, ports, group_repo)
+    lines, items = _opening_lines(prior_fy, ports, group_repo)
     stale = _find_opening_voucher(ports, new_fy, opening_vtype_id)
-    if (not lines) if stale is None else _same_lines(stale, lines):
+    if (not lines) if stale is None else _same_lines(stale, lines, items):
         return stale
     if stale is not None:
         # Cancel the stale opening (same-dated contra, nets to 0); the new FY is
@@ -314,7 +382,7 @@ def regenerate_opening_balance(*, ports: corrections.PostingPorts,
 
     opening = _generate_opening(
         ports=ports, prior_fy=prior_fy, new_fy=new_fy,
-        opening_vtype_id=opening_vtype_id, lines=lines,
+        opening_vtype_id=opening_vtype_id, lines=lines, items=items,
         posted_by=actor_user_id, posted_at=posted_at)
     if audit_repo is not None:
         audit_repo.record(

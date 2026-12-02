@@ -27,6 +27,7 @@ from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.party_repo import PartyRepo
+from app.ports.stock_repo import ItemLineInput
 from app.ports.voucher_repo import DraftLineInput
 from app.services import audit as _audit
 from app.services import corrections, fy_close, posting, vouchers
@@ -36,6 +37,9 @@ NARRATION = "Opening balances"
 CANCEL_REASON = "Opening balances edited"
 NOT_EARLIEST = "Opening balances for this year come from closing the previous year"
 _MAX_MONEY = Decimal("9999999999999999.99")
+SOURCE_MANUAL = "manual"
+SOURCE_STOCK = "stock_items"
+STOCK_FROM_ITEMS = "Opening stock comes from stock items"
 
 
 class OpeningInputError(ValueError):
@@ -132,7 +136,9 @@ def get_opening(ports: OpeningPorts, fy_id: uuid.UUID) -> dict:
         lines.append({"ledger_id": str(ln.ledger_id), "ledger_name": led.name,
                       "kind": facts["kind"], "nature": facts["nature"],
                       "debit": _money_str(ln.debit),
-                      "credit": _money_str(ln.credit)})
+                      "credit": _money_str(ln.credit),
+                      "source": (SOURCE_STOCK if led.code == coa.CODE_STOCK_IN_HAND
+                                 else SOURCE_MANUAL)})
         total_dr += ln.debit
         total_cr += ln.credit
     return {
@@ -196,6 +202,8 @@ def _parse_lines(raw_lines: Any, ports: OpeningPorts,
             raise OpeningInputError(
                 f"{led.name!r} appears more than once; give one line per ledger")
         seen.add(lid)
+        if led.code == coa.CODE_STOCK_IN_HAND:
+            raise OpeningInputError(STOCK_FROM_ITEMS)
         if led.code == coa.CODE_OPENING_DIFF:
             raise OpeningInputError(
                 f"{led.name!r} is filled in automatically with any difference; "
@@ -234,6 +242,79 @@ def _key(lines: Sequence) -> list:
                    quantize_money(ln.credit)) for ln in lines)
 
 
+def item_key(items: Sequence) -> list:
+    """Opening item lines compared by (item, qty, value) — plan 0012 B3."""
+    return sorted((x.stock_item_id, Decimal(x.qty).quantize(Decimal("0.001")),
+                   quantize_money(x.value)) for x in items
+                  if not getattr(x, "is_contra", False))
+
+
+def live_items_as_input(live: Optional[dto.Voucher]) -> List[ItemLineInput]:
+    """The live opening's item lines, re-entered as fresh originals."""
+    if live is None:
+        return []
+    return [ItemLineInput(stock_item_id=x.stock_item_id, qty=x.qty,
+                          unit=x.unit, rate=x.rate, value=x.value)
+            for x in live.items if not x.is_contra]
+
+
+def split_live(ports: OpeningPorts, fy: dto.FinancialYear,
+               live: Optional[dto.Voucher]):
+    """``(manual_lines, sih_line)`` of the live opening: the user's ledger lines
+    (no difference, no Stock-in-Hand) and its STOCK_IN_HAND line (or None)."""
+    led = ports.posting.ledger_repo
+    diff = led.find_by_code(fy.company_id, coa.CODE_OPENING_DIFF)
+    sih = led.find_by_code(fy.company_id, coa.CODE_STOCK_IN_HAND)
+    manual, sih_line = [], None
+    for ln in (live.lines if live is not None else []):
+        if diff is not None and ln.ledger_id == diff.id:
+            continue
+        if sih is not None and ln.ledger_id == sih.id:
+            sih_line = DraftLineInput(ledger_id=ln.ledger_id, debit=ln.debit,
+                                      credit=ln.credit)
+            continue
+        manual.append(DraftLineInput(ledger_id=ln.ledger_id, debit=ln.debit,
+                                     credit=ln.credit))
+    return manual, sih_line
+
+
+def repost(ports: OpeningPorts, fy: dto.FinancialYear,
+           live: Optional[dto.Voucher], lines: List[DraftLineInput],
+           items: List[ItemLineInput], *,
+           actor_user_id: Optional[uuid.UUID]) -> Optional[dto.Voucher]:
+    """Cancel the live opening (its contra copies the item lines) and post
+    ``lines`` + ``items`` as the new one (nothing when both are empty)."""
+    vtype = _opening_vtype(ports, fy.company_id)
+    if live is not None:
+        corrections.cancel_voucher(
+            ports=ports.posting, voucher_id=live.id, reason=CANCEL_REASON,
+            posted_by=actor_user_id, narration="Superseded opening balances")
+    if not lines:
+        return None
+    draft = vouchers.create_draft(
+        ports.posting.voucher_repo, org_id=fy.org_id,
+        company_id=fy.company_id, fy_id=fy.id, voucher_type_id=vtype.id,
+        date=fy.start_date, lines=lines,
+        ledger_repo=ports.posting.ledger_repo,
+        financial_year_repo=ports.posting.financial_year_repo,
+        voucher_type_repo=ports.posting.voucher_type_repo,
+        narration=NARRATION, created_by=actor_user_id, items=items,
+        stock_repo=ports.posting.stock_repo)
+    return posting.post_voucher(voucher_id=draft.id, posted_by=actor_user_id,
+                                **ports.posting.as_kwargs())
+
+
+def snapshot(v, lines, items) -> dict:
+    """The ``opening.set`` audit snapshot: ledger lines + item lines."""
+    return {"voucher_id": str(v.id) if v is not None else None,
+            "lines": [{"ledger_id": str(x.ledger_id),
+                       "debit": _money_str(x.debit),
+                       "credit": _money_str(x.credit)} for x in lines],
+            "items": [{"stock_item_id": str(x.stock_item_id),
+                       "qty": str(x.qty), "value": _money_str(x.value)}
+                      for x in items if not getattr(x, "is_contra", False)]}
+
+
 def set_opening(ports: OpeningPorts, fy_id: uuid.UUID, body: Any, *,
                 actor_user_id: Optional[uuid.UUID],
                 audit_repo: Optional[AuditLogRepo] = None) -> dict:
@@ -253,39 +334,25 @@ def set_opening(ports: OpeningPorts, fy_id: uuid.UUID, body: Any, *,
         raise OpeningNotEditable(
             "the Opening Balance Difference ledger is not set up for this "
             "company")
-    desired = _with_difference(lines, diff_ledger.id)
-    vtype = _opening_vtype(ports, fy.company_id)
+    _opening_vtype(ports, fy.company_id)
+    ports.posting.financial_year_repo.lock(fy.id)     # serialise re-posts
     live = _live(ports, fy)
-    if _key(live.lines if live is not None else []) == _key(desired):
+    _manual, sih_line = split_live(ports, fy, live)
+    desired = _with_difference(lines + ([sih_line] if sih_line else []),
+                               diff_ledger.id)
+    items = live_items_as_input(live)
+    if (_key(live.lines if live is not None else []) == _key(desired)
+            and item_key(live.items if live else []) == item_key(items)):
         return get_opening(ports, fy.id)
 
-    if live is not None:
-        corrections.cancel_voucher(
-            ports=ports.posting, voucher_id=live.id, reason=CANCEL_REASON,
-            posted_by=actor_user_id, narration="Superseded opening balances")
-    posted = None
-    if desired:
-        draft = vouchers.create_draft(
-            ports.posting.voucher_repo, org_id=fy.org_id,
-            company_id=fy.company_id, fy_id=fy.id, voucher_type_id=vtype.id,
-            date=fy.start_date, lines=desired,
-            ledger_repo=ports.posting.ledger_repo,
-            financial_year_repo=ports.posting.financial_year_repo,
-            voucher_type_repo=ports.posting.voucher_type_repo,
-            narration=NARRATION, created_by=actor_user_id)
-        posted = posting.post_voucher(voucher_id=draft.id,
-                                      posted_by=actor_user_id,
-                                      **ports.posting.as_kwargs())
+    posted = repost(ports, fy, live, desired, items,
+                    actor_user_id=actor_user_id)
     if audit_repo is not None:
-        def snap(v, ls):
-            return {"voucher_id": str(v.id) if v is not None else None,
-                    "lines": [{"ledger_id": str(x.ledger_id),
-                               "debit": _money_str(x.debit),
-                               "credit": _money_str(x.credit)} for x in ls]}
         audit_repo.record(
             org_id=fy.org_id, company_id=fy.company_id,
             actor_user_id=actor_user_id, entity_type=_audit.ENTITY_FY,
             entity_id=fy.id, action=ACTION_OPENING_SET,
-            before=snap(live, live.lines if live is not None else []),
-            after=snap(posted, desired))
+            before=snapshot(live, live.lines if live is not None else [],
+                            live.items if live is not None else []),
+            after=snapshot(posted, desired, items))
     return get_opening(ports, fy.id)

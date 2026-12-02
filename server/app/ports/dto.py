@@ -190,6 +190,57 @@ class Voucher:
     posted_at: Optional[datetime]
     created_at: Optional[datetime] = None
     lines: List[VoucherLine] = field(default_factory=list)
+    items: List["VoucherItemLine"] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class StockItem:
+    """A stock item (plan 0012). ``name`` is the stored, normalised form."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    name: str
+    unit: str
+    hsn_sac: Optional[str]
+    gst_rate: Decimal
+    reorder_level: Optional[Decimal]
+    created_by: Optional[uuid.UUID] = None
+    created_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class VoucherItemLine:
+    """One stock item line of a voucher (draft tier, plan 0012). ``qty`` and
+    ``value`` are positive; ``is_contra`` lines undo ``offsets_item_line_id``."""
+    id: uuid.UUID
+    voucher_id: uuid.UUID
+    line_no: int
+    stock_item_id: uuid.UUID
+    qty: Decimal
+    unit: str
+    rate: Decimal
+    value: Decimal
+    gst_rate: Optional[Decimal]
+    is_contra: bool = False
+    offsets_item_line_id: Optional[uuid.UUID] = None
+    item_name: Optional[str] = None           # the item's current name
+
+
+@dataclass(frozen=True)
+class StockEntry:
+    """One immutable, signed stock journal row (plan 0012, ADR-0030)."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    fy_id: uuid.UUID
+    voucher_id: uuid.UUID
+    voucher_item_line_id: uuid.UUID
+    stock_item_id: uuid.UUID
+    entry_date: date
+    kind: str
+    qty: Decimal
+    value: Decimal
+    offsets_entry_id: Optional[uuid.UUID] = None
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,8 @@ from test_accounting_api import _create_fy, _new_client, _org_company, _signin
 
 K7_KEYS = {"fy_id", "editable", "reason_not_editable", "voucher_id", "lines",
            "total_debit", "total_credit", "difference"}
-K7_LINE_KEYS = {"ledger_id", "ledger_name", "kind", "nature", "debit", "credit"}
+K7_LINE_KEYS = {"ledger_id", "ledger_name", "kind", "nature", "debit", "credit",
+                "source"}               # plan 0012 S8
 K7_DIFF_KEYS = {"ledger_id", "ledger_name", "debit", "credit"}
 
 

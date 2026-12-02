@@ -278,3 +278,4 @@ class EntryIntentIn(BaseModel):
     cash_bank_ledger_id: Any = None
     pay_to: Any = None
     expense_ledger_id: Any = None
+    items: Any = None                 # plan 0012 S5 ("With items")

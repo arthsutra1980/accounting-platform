@@ -33,11 +33,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from decimal import Decimal
+from typing import List, Optional
 
 from app.domain import periods
 from app.domain.money import ZERO, quantize_money
-from app.domain import coa
+from app.domain import coa, ledger_kind
+from app.domain import stock as stock_rules
 from app.ports import dto
 from app.ports.account_group_repo import AccountGroupRepo
 from app.ports.audit_log_repo import AuditLogRepo
@@ -46,10 +48,12 @@ from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_entry_repo import LedgerEntryInput, LedgerEntryRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.numbering_repo import NumberingRepo
+from app.ports.stock_repo import StockEntryInput, StockRepo
 from app.ports.voucher_repo import VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
 from app.services import audit as _audit
 from app.services import cash_controls
+from app.services import vouchers as vouchers_mod
 
 
 class PostingError(ValueError):
@@ -75,6 +79,27 @@ class PeriodLocked(PostingError):
     """Posting was refused because the entry date falls in a ``locked`` monthly
     period (ADR-0025 #6). An authorised role must unlock the period first. The
     whole post rolls back, writing nothing."""
+
+
+class StockInHandRefused(PostingError):
+    """A non-opening voucher carries the STOCK_IN_HAND ledger (→ 422)."""
+
+
+class ItemLinesNotAllowed(PostingError):
+    """Item lines on a voucher type other than Sales / Purchase (→ 422)."""
+
+
+class ItemInvariant(PostingError):
+    """Σ item values exceed the sales/purchase nominal net (→ 409)."""
+
+
+class OpeningStockMismatch(PostingError):
+    """An opening voucher's STOCK_IN_HAND net ≠ Σ its item values (→ 409)."""
+
+
+ITEMS_ONLY_SALES_PURCHASE = "Item lines are only allowed on Sales and Purchase"
+OPENING_STOCK_MISMATCH = (
+    "Opening stock lines don't add up to the Stock-in-Hand opening")
 
 
 def _resolve_period(voucher: dto.Voucher, fy_repo: FinancialYearRepo,
@@ -142,6 +167,109 @@ def _enforce_cash(voucher: dto.Voucher, *, voucher_type_repo: VoucherTypeRepo,
         raise CashShortfall(str(exc)) from exc
 
 
+def _signed_item_total(voucher: dto.Voucher) -> Decimal:
+    """Σ item values, contra lines negative (an opening contra undoes)."""
+    return sum(((-x.value if x.is_contra else x.value) for x in voucher.items),
+               ZERO)
+
+
+def _nominal_net(voucher: dto.Voucher, kind: str, ledger_repo: LedgerRepo,
+                 group_repo: AccountGroupRepo) -> Decimal:
+    """|Σ Cr − Σ Dr| (sales) / |Σ Dr − Σ Cr| (purchase) over the voucher's
+    ledger lines whose kind is ``sales`` / ``purchase``."""
+    groups: dict = {}
+
+    def group(gid):
+        if gid not in groups:
+            groups[gid] = group_repo.get(gid)
+        return groups[gid]
+    net = ZERO
+    for ln in voucher.lines:
+        led = ledger_repo.get(ln.ledger_id)
+        grp = group(led.account_group_id)
+        lineage = ledger_kind.group_lineage(grp, group)
+        if ledger_kind.ledger_kind(led, grp, None, lineage) != kind:
+            continue
+        net += (ln.credit - ln.debit) if kind == "sales" else (ln.debit -
+                                                               ln.credit)
+    return net
+
+
+def _validate_stock(voucher: dto.Voucher, vtype: dto.VoucherType,
+                    ledger_repo: LedgerRepo, stock_repo: Optional[StockRepo],
+                    group_repo: Optional[AccountGroupRepo]) -> Optional[str]:
+    """Plan 0012 post-time stock rules, BEFORE any write. Returns the stock row
+    kind for the voucher's original (non-contra) item lines."""
+    sih = ledger_repo.find_by_code(voucher.company_id, coa.CODE_STOCK_IN_HAND)
+    sih_lines = [ln for ln in voucher.lines
+                 if sih is not None and ln.ledger_id == sih.id]
+    is_opening = vtype.nature == coa.VT_OPENING_BALANCE
+    if sih_lines and not is_opening:
+        raise StockInHandRefused(vouchers_mod.STOCK_IN_HAND_REFUSED)
+    if is_opening:
+        sih_net = sum((ln.debit - ln.credit for ln in sih_lines), ZERO)
+        if quantize_money(sih_net) != quantize_money(_signed_item_total(voucher)):
+            raise OpeningStockMismatch(OPENING_STOCK_MISMATCH)
+    if not voucher.items:
+        return None
+    kind = stock_rules.kind_for_voucher_nature(vtype.nature)
+    if kind is None:
+        raise ItemLinesNotAllowed(ITEMS_ONLY_SALES_PURCHASE)
+    if stock_repo is None:
+        raise PostingError(
+            f"voucher {voucher.id} has item lines but no stock repository was "
+            f"given to the posting engine")
+    item_ids = {x.stock_item_id for x in voucher.items}
+    stock_repo.lock_items(item_ids, exclusive=False)
+    found = stock_repo.get_items(item_ids)
+    for x in voucher.items:
+        it = found.get(x.stock_item_id)
+        if it is None or it.company_id != voucher.company_id:
+            raise PostingError(
+                f"voucher {voucher.id} item line {x.line_no} references stock "
+                f"item {x.stock_item_id} which is not an item of this company")
+    originals = [x for x in voucher.items if not x.is_contra]
+    if originals and kind in (stock_rules.KIND_SALES,
+                              stock_rules.KIND_PURCHASE):
+        if group_repo is None:
+            raise PostingError(
+                "posting a Sales/Purchase voucher with item lines needs the "
+                "account-group repository")
+        items_total = sum((x.value for x in originals), ZERO)
+        msg = stock_rules.invariant_message(
+            items_total, _nominal_net(voucher, kind, ledger_repo, group_repo),
+            kind)
+        if msg is not None:
+            raise ItemInvariant(msg)
+    return kind
+
+
+def _stock_rows(voucher: dto.Voucher, kind: Optional[str],
+                stock_repo: StockRepo) -> List[StockEntryInput]:
+    """One signed row per item line: originals by the voucher's kind; a contra
+    line is the exact negation of the row it undoes, keeping that row's kind."""
+    contra_src = [x.offsets_item_line_id for x in voucher.items if x.is_contra]
+    undone = stock_repo.entries_for_item_lines(contra_src) if contra_src else {}
+    rows: List[StockEntryInput] = []
+    for x in voucher.items:
+        if x.is_contra:
+            orig = undone.get(x.offsets_item_line_id)
+            if orig is None:
+                raise PostingError(
+                    f"voucher {voucher.id} item line {x.line_no} undoes a line "
+                    f"that has no posted stock row")
+            rows.append(StockEntryInput(
+                voucher_item_line_id=x.id, stock_item_id=x.stock_item_id,
+                kind=orig.kind, qty=-orig.qty, value=-orig.value,
+                offsets_entry_id=orig.id))
+        else:
+            q, v = stock_rules.signed(kind, x.qty, x.value, False)
+            rows.append(StockEntryInput(
+                voucher_item_line_id=x.id, stock_item_id=x.stock_item_id,
+                kind=kind, qty=q, value=v))
+    return rows
+
+
 def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  entry_repo: LedgerEntryRepo, voucher_type_repo: VoucherTypeRepo,
                  ledger_repo: LedgerRepo,
@@ -150,7 +278,8 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  posted_by: Optional[uuid.UUID] = None,
                  posted_at: Optional[datetime] = None,
                  audit_repo: Optional[AuditLogRepo] = None,
-                 account_group_repo: Optional[AccountGroupRepo] = None
+                 account_group_repo: Optional[AccountGroupRepo] = None,
+                 stock_repo: Optional[StockRepo] = None
                  ) -> dto.Voucher:
     """Post a draft voucher into the immutable journal, idempotently (C2).
 
@@ -178,6 +307,15 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
 
     # C2.4 — validate before mutating anything, so a refusal writes nothing.
     _validate(voucher, ledger_repo)
+    vtype = voucher_type_repo.get(voucher.voucher_type_id)
+    if vtype is None:
+        raise PostingError(
+            f"voucher type {voucher.voucher_type_id} not found for "
+            f"voucher {voucher_id}")
+    # Plan 0012 — Stock-in-Hand guard, item type guard, opening Σ check,
+    # Σitems ≤ nominal invariant; items locked FOR SHARE (still no write).
+    stock_kind = _validate_stock(voucher, vtype, ledger_repo, stock_repo,
+                                 account_group_repo)
 
     # C3.2 — resolve the monthly period and refuse a locked one, still BEFORE
     # any write (ADR-0025 #6). The period is stamped on every journal row below.
@@ -201,11 +339,6 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
         return already
 
     # C2.2 — assign the gapless number inside this transaction.
-    vtype = voucher_type_repo.get(voucher.voucher_type_id)
-    if vtype is None:
-        raise PostingError(
-            f"voucher type {voucher.voucher_type_id} not found for "
-            f"voucher {voucher_id}")
     number = numbering_repo.next_number(
         org_id=voucher.org_id, company_id=voucher.company_id,
         voucher_type_id=voucher.voucher_type_id, fy_id=voucher.fy_id,
@@ -225,6 +358,14 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
         org_id=voucher.org_id, company_id=voucher.company_id,
         fy_id=voucher.fy_id, voucher_id=voucher_id, posted_by=posted_by,
         posted_at=posted_at, entries=entries)
+
+    # Plan 0012 — the signed stock journal, same transaction (ADR-0030).
+    if voucher.items:
+        stock_repo.add_entries(
+            org_id=voucher.org_id, company_id=voucher.company_id,
+            fy_id=voucher.fy_id, voucher_id=voucher_id,
+            entry_date=voucher.date,
+            entries=_stock_rows(voucher, stock_kind, stock_repo))
 
     posted = voucher_repo.get(voucher_id)
     assert posted is not None

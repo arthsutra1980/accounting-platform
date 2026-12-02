@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from app.domain import document_status
+from app.domain import stock as sd
 from app.domain import party_fields as pf
 from app.domain.validate import validate_gstin
 from app.ports import dto
@@ -65,7 +66,16 @@ def voucher_dict(v: dto.Voucher) -> dict:
             "reversal_voucher_id": _opt(v.reversal_voucher_id),
             "posted_by": _opt(v.posted_by),
             "posted_at": v.posted_at.isoformat() if v.posted_at else None,
-            "lines": [voucher_line_dict(ln) for ln in v.lines]}
+            "lines": [voucher_line_dict(ln) for ln in v.lines],
+            "items": [voucher_item_dict(x) for x in v.items]}
+
+
+def voucher_item_dict(x: dto.VoucherItemLine) -> dict:
+    """Plan 0012 S8: one item line of a voucher."""
+    return {"line_no": x.line_no, "stock_item_id": str(x.stock_item_id),
+            "name": x.item_name, "qty": sd.fmt_qty(x.qty), "unit": x.unit,
+            "rate": sd.fmt_rate(x.rate), "value": sd.fmt_money(x.value),
+            "gst_rate": sd.fmt_gst(x.gst_rate), "is_contra": x.is_contra}
 
 
 def ledger_entry_dict(e: dto.LedgerEntry) -> dict:

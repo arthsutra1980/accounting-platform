@@ -35,6 +35,7 @@ from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_entry_repo import LedgerEntryRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.numbering_repo import NumberingRepo
+from app.ports.stock_repo import ItemLineInput, StockRepo
 from app.ports.voucher_repo import DraftLineInput, VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
 from app.services import audit as _audit
@@ -68,6 +69,9 @@ class PostingPorts:
     ledger_repo: LedgerRepo
     financial_year_repo: FinancialYearRepo
     period_repo: FinancialPeriodRepo
+    # Plan 0012: the stock journal. Required to post (or correct) a voucher
+    # with item lines — the engine refuses rather than silently skipping.
+    stock_repo: Optional[StockRepo] = None
 
     def as_kwargs(self) -> dict:
         return dict(
@@ -75,7 +79,7 @@ class PostingPorts:
             entry_repo=self.entry_repo, voucher_type_repo=self.voucher_type_repo,
             ledger_repo=self.ledger_repo,
             financial_year_repo=self.financial_year_repo,
-            period_repo=self.period_repo)
+            period_repo=self.period_repo, stock_repo=self.stock_repo)
 
 
 def _contra_lines(source: dto.Voucher) -> List[DraftLineInput]:
@@ -88,6 +92,18 @@ def _contra_lines(source: dto.Voucher) -> List[DraftLineInput]:
             narration=ln.narration, bill_ref=ln.bill_ref,
             bill_type=ln.bill_type, cost_centre_id=ln.cost_centre_id)
         for ln in source.lines]
+
+
+def contra_items(source: dto.Voucher) -> List[ItemLineInput]:
+    """The original's item lines copied as contra lines (plan 0012): same item,
+    qty, unit, rate, value, GST rate; ``is_contra`` and a pointer to the line
+    they undo. Posting writes each as the exact negation of that line's row."""
+    return [
+        ItemLineInput(
+            stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit, rate=x.rate,
+            value=x.value, gst_rate=x.gst_rate, is_contra=True,
+            offsets_item_line_id=x.id)
+        for x in source.items]
 
 
 def _load_posted(voucher_repo: VoucherRepo,
@@ -131,6 +147,7 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         company_id=original.company_id, fy_id=original.fy_id,
         voucher_type_id=original.voucher_type_id, date=original.date,
         lines=_contra_lines(original),
+        items=contra_items(original), stock_repo=ports.stock_repo,
         ledger_repo=ports.ledger_repo,
         financial_year_repo=ports.financial_year_repo,
         voucher_type_repo=ports.voucher_type_repo,
@@ -193,6 +210,7 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         company_id=original.company_id, fy_id=original.fy_id,
         voucher_type_id=original.voucher_type_id, date=reversal_date,
         lines=_contra_lines(original),
+        items=contra_items(original), stock_repo=ports.stock_repo,
         ledger_repo=ports.ledger_repo,
         financial_year_repo=ports.financial_year_repo,
         voucher_type_repo=ports.voucher_type_repo,

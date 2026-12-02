@@ -31,13 +31,14 @@ K6_PERIOD_KEYS = {"id", "fy_id", "month", "status", "locked_by", "locked_at",
                   "start_date", "end_date", "label"}
 K7_KEYS = {"fy_id", "editable", "reason_not_editable", "voucher_id", "lines",
            "total_debit", "total_credit", "difference"}
-K7_LINE_KEYS = {"ledger_id", "ledger_name", "kind", "nature", "debit", "credit"}
+K7_LINE_KEYS = {"ledger_id", "ledger_name", "kind", "nature", "debit", "credit",
+                "source"}               # plan 0012 S8
 K7_DIFF_KEYS = {"ledger_id", "ledger_name", "debit", "credit"}
 K9_KEYS = {"ledger_id", "ledger_name", "kind", "balance_before",
            "balance_after", "lowest_after", "lowest_on", "status", "message"}
 K9_STATUSES = {"ok", "warn", "block"}
 K11_KINDS = {"cash", "bank", "customer", "supplier", "expense", "income", "tax",
-             "purchase", "sales", "other"}
+             "purchase", "sales", "other", "stock"}   # stock: plan 0012
 
 
 def test_enums_are_pinned():

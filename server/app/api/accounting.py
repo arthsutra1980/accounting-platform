@@ -30,7 +30,7 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_document_repo, get_party_repo,
                       get_financial_period_repo, get_financial_year_repo,
                       get_ledger_entry_repo, get_ledger_repo,
-                      get_numbering_repo, get_voucher_repo,
+                      get_numbering_repo, get_stock_repo, get_voucher_repo,
                       get_voucher_type_repo)
 from app.domain import coa, ledger_kind
 from app.domain import periods as domain_periods
@@ -90,12 +90,13 @@ def _fy_close_errors():
 
 
 def _posting_ports(voucher_repo, numbering_repo, entry_repo, voucher_type_repo,
-                   ledger_repo, fy_repo, period_repo) -> corrections.PostingPorts:
+                   ledger_repo, fy_repo, period_repo,
+                   stock_repo) -> corrections.PostingPorts:
     return corrections.PostingPorts(
         voucher_repo=voucher_repo, numbering_repo=numbering_repo,
         entry_repo=entry_repo, voucher_type_repo=voucher_type_repo,
         ledger_repo=ledger_repo, financial_year_repo=fy_repo,
-        period_repo=period_repo)
+        period_repo=period_repo, stock_repo=stock_repo)
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +275,8 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
                  _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
                  voucher_repo=Depends(get_voucher_repo),
                  ledger_repo=Depends(get_ledger_repo),
-                 financial_year_repo=Depends(get_financial_year_repo)):
+                 financial_year_repo=Depends(get_financial_year_repo),
+                 voucher_type_repo=Depends(get_voucher_type_repo)):
     """Edit a draft's header and/or replace its lines (drafts only)."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
@@ -284,7 +286,8 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
             financial_year_repo=financial_year_repo,
             date=_parse_date(body.date, "date") if body.date else None,
             narration=body.narration,
-            lines=_lines(body.lines) if body.lines is not None else None)
+            lines=_lines(body.lines) if body.lines is not None else None,
+            voucher_type_repo=voucher_type_repo)
     except vouchers.CrossCompanyReference as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except vouchers.VoucherValidationError as exc:
@@ -321,6 +324,7 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                  ledger_repo=Depends(get_ledger_repo),
                  fy_repo=Depends(get_financial_year_repo),
                  period_repo=Depends(get_financial_period_repo),
+                 stock_repo=Depends(get_stock_repo),
                  group_repo=Depends(get_account_group_repo),
                  audit_repo=Depends(get_audit_log_repo)):
     """Post a draft into the immutable journal (idempotent, balanced, numbered,
@@ -335,8 +339,9 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
             ledger_repo=ledger_repo, financial_year_repo=fy_repo,
             period_repo=period_repo, voucher_id=voucher_id,
             posted_by=session.user_id, audit_repo=audit_repo,
-            account_group_repo=group_repo)
-    except (posting.PeriodLocked, posting.CashShortfall) as exc:
+            account_group_repo=group_repo, stock_repo=stock_repo)
+    except (posting.PeriodLocked, posting.CashShortfall, posting.ItemInvariant,
+            posting.OpeningStockMismatch) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except posting.PostingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
@@ -354,13 +359,15 @@ def cancel_voucher(voucher_id: uuid.UUID, body: CancelVoucherIn,
                    ledger_repo=Depends(get_ledger_repo),
                    fy_repo=Depends(get_financial_year_repo),
                    period_repo=Depends(get_financial_period_repo),
+                   stock_repo=Depends(get_stock_repo),
                    audit_repo=Depends(get_audit_log_repo)):
     """Cancel a posted voucher via a same-dated contra (reason required).
     Audited as ``voucher.cancel``."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
-                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo,
+                           stock_repo)
     try:
         v = corrections.cancel_voucher(
             ports=ports, voucher_id=voucher_id, reason=body.reason,
@@ -386,13 +393,15 @@ def reverse_voucher(voucher_id: uuid.UUID, body: ReverseVoucherIn,
                     ledger_repo=Depends(get_ledger_repo),
                     fy_repo=Depends(get_financial_year_repo),
                     period_repo=Depends(get_financial_period_repo),
+                    stock_repo=Depends(get_stock_repo),
                     audit_repo=Depends(get_audit_log_repo)):
     """Reverse a posted voucher with a new dated reversal voucher (reason
     required). The original stays posted. Audited as ``voucher.reverse``."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
-                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo,
+                           stock_repo)
     try:
         v = corrections.reverse_voucher(
             ports=ports, voucher_id=voucher_id,
@@ -416,6 +425,7 @@ def create_financial_year(body: FinancialYearIn, session: WriteCtx,
                           _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
                           fy_repo=Depends(get_financial_year_repo),
                           period_repo=Depends(get_financial_period_repo),
+                          stock_repo=Depends(get_stock_repo),
                           group_repo=Depends(get_account_group_repo),
                           ledger_repo=Depends(get_ledger_repo),
                           voucher_type_repo=Depends(get_voucher_type_repo)):
@@ -450,6 +460,7 @@ def lock_period(fy_id: uuid.UUID, month: int, body: PeriodActionIn,
                 _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
                 fy_repo=Depends(get_financial_year_repo),
                 period_repo=Depends(get_financial_period_repo),
+                stock_repo=Depends(get_stock_repo),
                 audit_repo=Depends(get_audit_log_repo)):
     """Lock a monthly period (posting into it is then refused). Audited."""
     try:
@@ -468,6 +479,7 @@ def unlock_period(fy_id: uuid.UUID, month: int, body: PeriodActionIn,
                   _perm=Depends(require_permission(authz.PERIODS_MANAGE)),
                   fy_repo=Depends(get_financial_year_repo),
                   period_repo=Depends(get_financial_period_repo),
+                  stock_repo=Depends(get_stock_repo),
                   audit_repo=Depends(get_audit_log_repo)):
     """Unlock a monthly period (refused once the FY is finally locked). Audited."""
     try:
@@ -490,19 +502,23 @@ def close_financial_year(fy_id: uuid.UUID, body: FYCloseIn, session: WriteCtx,
                          ledger_repo=Depends(get_ledger_repo),
                          fy_repo=Depends(get_financial_year_repo),
                          period_repo=Depends(get_financial_period_repo),
+                         stock_repo=Depends(get_stock_repo),
                          group_repo=Depends(get_account_group_repo),
                          audit_repo=Depends(get_audit_log_repo)):
     """Close ``fy_id`` and carry balance-sheet opening balances into ``new_fy_id``
     (P&L → Retained Earnings); locks the prior FY's 12 periods. Audited as
     ``fy.close``. Returns the generated opening voucher (or null)."""
     ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
-                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo,
+                           stock_repo)
     with _fy_close_errors():
         opening = fy_close.close_financial_year(
             ports=ports, group_repo=group_repo, prior_fy_id=fy_id,
             new_fy_id=body.new_fy_id, actor_user_id=session.user_id,
             audit_repo=audit_repo)
-    return {"opening_voucher": voucher_dict(opening) if opening else None}
+        stock = fy_close.stock_summary(fy_id, ports)
+    return {"opening_voucher": voucher_dict(opening) if opening else None,
+            "stock": stock}
 
 
 @router.post("/financial-years/{fy_id}/regenerate-opening")
@@ -516,6 +532,7 @@ def regenerate_opening(fy_id: uuid.UUID, body: RegenerateOpeningIn,
                        ledger_repo=Depends(get_ledger_repo),
                        fy_repo=Depends(get_financial_year_repo),
                        period_repo=Depends(get_financial_period_repo),
+                       stock_repo=Depends(get_stock_repo),
                        group_repo=Depends(get_account_group_repo),
                        audit_repo=Depends(get_audit_log_repo)):
     """Re-derive the opening balances closed FY ``fy_id`` carried into
@@ -524,7 +541,8 @@ def regenerate_opening(fy_id: uuid.UUID, body: RegenerateOpeningIn,
     posted, audited as ``fy.opening.regenerate``. Returns the live opening
     voucher (or null)."""
     ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
-                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo,
+                           stock_repo)
     with _fy_close_errors():
         opening = fy_close.regenerate_opening_balance(
             ports=ports, group_repo=group_repo, prior_fy_id=fy_id,
@@ -544,12 +562,13 @@ class _OpeningDeps:
                  ledger_repo=Depends(get_ledger_repo),
                  fy_repo=Depends(get_financial_year_repo),
                  period_repo=Depends(get_financial_period_repo),
+                 stock_repo=Depends(get_stock_repo),
                  group_repo=Depends(get_account_group_repo),
                  party_repo=Depends(get_party_repo)):
         self.ports = opening_balances.OpeningPorts(
             posting=_posting_ports(voucher_repo, numbering_repo, entry_repo,
                                    voucher_type_repo, ledger_repo, fy_repo,
-                                   period_repo),
+                                   period_repo, stock_repo),
             groups=group_repo, parties=party_repo)
 
 
@@ -596,6 +615,7 @@ def lock_financial_year(fy_id: uuid.UUID, body: FYLockIn, session: WriteCtx,
                         ledger_repo=Depends(get_ledger_repo),
                         fy_repo=Depends(get_financial_year_repo),
                         period_repo=Depends(get_financial_period_repo),
+                        stock_repo=Depends(get_stock_repo),
                         audit_repo=Depends(get_audit_log_repo)):
     """Finally lock a closed FY. **Irreversible**: its months can no longer be
     unlocked nor its carried opening regenerated. ``confirm_label`` must equal
@@ -609,7 +629,8 @@ def lock_financial_year(fy_id: uuid.UUID, body: FYLockIn, session: WriteCtx,
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "confirm_label does not match the financial year's label")
     ports = _posting_ports(voucher_repo, numbering_repo, entry_repo,
-                           voucher_type_repo, ledger_repo, fy_repo, period_repo)
+                           voucher_type_repo, ledger_repo, fy_repo, period_repo,
+                           stock_repo)
     with _fy_close_errors():
         locked = fy_close.lock_financial_year(
             ports=ports, fy_id=fy_id, actor_user_id=session.user_id,

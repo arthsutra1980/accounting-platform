@@ -112,6 +112,7 @@ def test_preflight_aborts_on_duplicates_then_upgrades(throwaway_db_url):
 
     command.downgrade(cfg, _REV_BEFORE)
     command.upgrade(cfg, _REV)
+    command.upgrade(cfg, "head")      # models track head (later plans add tables)
     command.check(cfg)
     engine.dispose()
 

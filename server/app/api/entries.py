@@ -22,13 +22,15 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_company_repo, get_document_repo,
                       get_financial_year_repo, get_ledger_entry_repo,
-                      get_ledger_repo, get_party_repo, get_voucher_repo,
-                      get_voucher_type_repo)
+                      get_ledger_repo, get_party_repo, get_stock_repo,
+                      get_voucher_repo, get_voucher_type_repo)
 from app.domain import coa, ledger_kind, manual_entry
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
+from app.ports.stock_repo import ItemLineInput
 from app.ports.voucher_repo import DraftLineInput
 from app.services import authz, cash_controls, masters_seed, vouchers
+from app.services import stock_valuation
 from app.services.audit import ENTITY_VOUCHER, voucher_snapshot
 
 from .schemas import EntryIntentIn
@@ -56,7 +58,9 @@ class _Repos:
                  group_repo=Depends(get_account_group_repo),
                  party_repo=Depends(get_party_repo),
                  voucher_type_repo=Depends(get_voucher_type_repo),
-                 company_repo=Depends(get_company_repo)):
+                 company_repo=Depends(get_company_repo),
+                 stock_repo=Depends(get_stock_repo)):
+        self.stock = stock_repo
         self.fy = fy_repo
         self.ledgers = ledger_repo
         self.groups = group_repo
@@ -110,11 +114,37 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
     system: Dict[str, manual_entry.LedgerFact] = {}
     nominal: Optional[manual_entry.LedgerFact] = None
     nominal_name = ""
+    item_facts: Dict[uuid.UUID, manual_entry.ItemFact] = {}
+    nominals: Dict = {}
+    nominal_names: Dict = {}
     if intent.is_invoice:
         for code in _TAX_CODES:
             led = repos.ledgers.find_by_code(company_id, code)
             if led is not None:
                 system[code] = manual_entry.LedgerFact(led.id, led.name, "tax")
+    if intent.has_items:
+        found_items = repos.stock.get_items(
+            {x.stock_item_id for x in intent.items})
+        for i, x in enumerate(intent.items):
+            it = found_items.get(x.stock_item_id)
+            if it is None or it.company_id != company_id:
+                raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                    f"items[{i}].stock_item_id: stock item "
+                                    f"not found")
+            item_facts[it.id] = manual_entry.ItemFact(
+                id=it.id, name=it.name, unit=it.unit, gst_rate=it.gst_rate)
+        facts0 = manual_entry.EntryFacts(
+            fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
+            company_state_code="", voucher_type_id=vt.id,
+            voucher_type_name=vt.name, slots={}, item_facts=item_facts)
+        for rate in {manual_entry.item_rate(x, facts0) for x in intent.items}:
+            spec = manual_entry.nominal_spec_for(intent.type, rate)
+            nominal_names[rate] = spec.name
+            found = repos.ledgers.find_by_name(company_id, spec.name)
+            nominals[rate] = (manual_entry.LedgerFact(found.id, found.name,
+                                                      "nominal")
+                              if found is not None else None)
+    elif intent.is_invoice:
         spec = intent.nominal_spec()
         nominal_name = spec.name
         found = repos.ledgers.find_by_name(company_id, spec.name)
@@ -125,7 +155,8 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
         fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
         company_state_code=(company.state_code or "") if company else "",
         voucher_type_id=vt.id, voucher_type_name=vt.name, slots=slots,
-        system=system, nominal=nominal, nominal_name=nominal_name)
+        system=system, nominal=nominal, nominal_name=nominal_name,
+        item_facts=item_facts, nominals=nominals, nominal_names=nominal_names)
 
 
 def _compose(intent, facts) -> dict:
@@ -154,7 +185,17 @@ def preview_entry(body: EntryIntentIn, session: WriteCtx,
          for x in preview["lines"] if x["ledger_id"] is not None],
         on=intent.date, fy=fy, ledgers=repos.ledgers, groups=repos.groups,
         entries=entry_repo)
+    preview["stock_checks"] = _stock_checks(intent, facts, fy, repos)
     return {"preview": preview}
+
+
+def _stock_checks(intent, facts, fy, repos: _Repos) -> list:
+    """S5: one row per distinct item of a SALES entry ([] otherwise)."""
+    if intent.type != "sales" or not intent.has_items:
+        return []
+    return stock_valuation.stock_checks(
+        repos.stock, fy, intent.date,
+        [(facts.item_facts[x.stock_item_id], x.qty) for x in intent.items])
 
 
 @router.post("/entries", status_code=201)
@@ -171,18 +212,27 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
     facts = _resolve(intent, company_id, repos)
     preview = _compose(intent, facts)
 
-    nominal_id: Optional[str] = None
-    if any(x["will_create"] for x in preview["lines"]):
-        resolver = (masters_seed.resolve_sales_nominal if intent.type == "sales"
-                    else masters_seed.resolve_purchase_nominal)
-        nominal_id = str(resolver(org_id=org_id, company_id=company_id,
-                                  rate=intent.nominal_rate,
-                                  groups=repos.groups,
-                                  ledgers=repos.ledgers).id)
+    resolver = (masters_seed.resolve_sales_nominal if intent.type == "sales"
+                else masters_seed.resolve_purchase_nominal)
+    rate_by_name = ({name: rate for rate, name in facts.nominal_names.items()}
+                    if intent.has_items else
+                    {facts.nominal_name: intent.gst_rate})
+    created: Dict[str, str] = {}
+    for x in preview["lines"]:
+        if x["will_create"] and x["ledger_name"] not in created:
+            rate = manual_entry._rate_for_name(rate_by_name[x["ledger_name"]])
+            created[x["ledger_name"]] = str(resolver(
+                org_id=org_id, company_id=company_id, rate=rate,
+                groups=repos.groups, ledgers=repos.ledgers).id)
     lines = [DraftLineInput(
-        ledger_id=uuid.UUID(x["ledger_id"] or nominal_id),
+        ledger_id=uuid.UUID(x["ledger_id"] or created[x["ledger_name"]]),
         debit=to_decimal(x["debit"]), credit=to_decimal(x["credit"]))
         for x in preview["lines"]]
+    items = [ItemLineInput(
+        stock_item_id=uuid.UUID(x["stock_item_id"]),
+        qty=to_decimal(x["qty"]), unit=x["unit"], rate=to_decimal(x["rate"]),
+        value=to_decimal(x["taxable_value"]),
+        gst_rate=to_decimal(x["gst_rate"])) for x in preview["items"]]
     try:
         v = vouchers.create_draft(
             voucher_repo, org_id=org_id, company_id=company_id,
@@ -192,7 +242,8 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
             voucher_type_repo=repos.voucher_types, document_repo=document_repo,
             narration=intent.narration
             or manual_entry.default_narration(intent, preview),
-            source="manual", created_by=session.user_id)
+            source="manual", created_by=session.user_id, items=items,
+            stock_repo=repos.stock)
     except vouchers.CrossCompanyReference as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except vouchers.VoucherValidationError as exc:

@@ -47,6 +47,9 @@ GRP_CURRENT_ASSETS = "Current Assets"
 # from these group names (``app.domain.ledger_kind``), so do not rename them.
 GRP_CASH_IN_HAND = "Cash-in-Hand"
 GRP_BANK_ACCOUNTS = "Bank Accounts"
+# Stock-in-Hand (plan 0012, ADR-0030), under Current Assets: holds only the
+# STOCK_IN_HAND system ledger, which only opening vouchers touch.
+GRP_STOCK_IN_HAND = "Stock-in-Hand"
 GRP_CURRENT_LIABILITIES = "Current Liabilities"
 GRP_DUTIES_AND_TAXES = "Duties & Taxes"
 GRP_FIXED_ASSETS = "Fixed Assets"
@@ -78,6 +81,7 @@ DEFAULT_GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(GRP_CURRENT_ASSETS, NATURE_ASSET),
     GroupSpec(GRP_CASH_IN_HAND, NATURE_ASSET, GRP_CURRENT_ASSETS),
     GroupSpec(GRP_BANK_ACCOUNTS, NATURE_ASSET, GRP_CURRENT_ASSETS),
+    GroupSpec(GRP_STOCK_IN_HAND, NATURE_ASSET, GRP_CURRENT_ASSETS),
     # Balance-sheet — liabilities
     GroupSpec(GRP_LOANS_LIABILITY, NATURE_LIABILITY),
     GroupSpec(GRP_CURRENT_LIABILITIES, NATURE_LIABILITY),
@@ -98,6 +102,8 @@ class LedgerSpec:
     code: str          # stable system code (resolution key — never the name)
     name: str          # display name
     group: str         # parent account-group name
+    # used instead of ``name`` when a ledger of that name already exists
+    alt_name: Optional[str] = None
 
 
 # Stable system ledger codes. Referenced from the C5 bridge + reports, so they
@@ -124,6 +130,11 @@ CODE_OPENING_DIFF = "OPENING_DIFF"
 # The owner's Capital ledger (plan 0010 BE10), equity under Capital Account, so
 # opening balances can credit capital without creating ledgers by hand.
 CODE_CAPITAL = "CAPITAL"
+# Stock-in-Hand (plan 0012): the opening stock value. Only opening vouchers may
+# carry it (= Σ opening item values); closing stock is computed, not posted.
+CODE_STOCK_IN_HAND = "STOCK_IN_HAND"
+STOCK_IN_HAND_NAME = "Stock-in-Hand"
+STOCK_IN_HAND_ALT_NAME = "Stock-in-Hand (items)"
 
 # The system ledgers seeded into every company. Tax heads + Round Off mirror the
 # names in ``config`` so the Tally exporters and the engine never disagree.
@@ -141,6 +152,8 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec(CODE_CASH, "Cash", GRP_CASH_IN_HAND),
     LedgerSpec(CODE_OPENING_DIFF, "Opening Balance Difference", GRP_CAPITAL),
     LedgerSpec(CODE_CAPITAL, "Capital", GRP_CAPITAL),
+    LedgerSpec(CODE_STOCK_IN_HAND, STOCK_IN_HAND_NAME, GRP_STOCK_IN_HAND,
+               alt_name=STOCK_IN_HAND_ALT_NAME),
 )
 
 

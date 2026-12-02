@@ -250,7 +250,10 @@ def test_upload_review_bridge_post_trial_balance_reverse_over_the_api(
 
     # --- bridging again, or sending the file again, changes nothing ----------
     before = _books(engine, org_id, company_id)
-    assert all(before[t] for t in TENANT_TABLES)   # not an empty comparison
+    # not an empty comparison (this flow books no stock — plan 0012 tables)
+    assert all(before[t] for t in TENANT_TABLES
+               if t not in ("stock_items", "voucher_item_lines",
+                            "stock_entries"))
     again = _ok(client.post(f"/api/v1/documents/{doc_id}/bridge"))["items"]
     assert [(i["status"], i["voucher_id"], i["voucher_status"],
              i["error_code"]) for i in again] == [

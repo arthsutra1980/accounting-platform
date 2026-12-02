@@ -31,6 +31,9 @@ from app.ports.ledger_entry_repo import (LedgerBalance, LedgerEntryInput,
                                          NamedEntry, StatementLine)
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
+from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
+                                  ItemTotals, MovementRow, StockEntryInput,
+                                  StockItemInUse)
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
 
 from . import models as m
@@ -97,7 +100,33 @@ def _voucher(v: m.Voucher) -> dto.Voucher:
         reverses_voucher_id=v.reverses_voucher_id,
         reversal_voucher_id=v.reversal_voucher_id, created_by=v.created_by,
         posted_by=v.posted_by, posted_at=v.posted_at, created_at=v.created_at,
-        lines=[_voucher_line(ln) for ln in v.lines])
+        lines=[_voucher_line(ln) for ln in v.lines],
+        items=[_voucher_item_line(x) for x in v.items])
+
+
+def _voucher_item_line(x: m.VoucherItemLine) -> dto.VoucherItemLine:
+    return dto.VoucherItemLine(
+        id=x.id, voucher_id=x.voucher_id, line_no=x.line_no,
+        stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit, rate=x.rate,
+        value=x.value, gst_rate=x.gst_rate, is_contra=x.is_contra,
+        offsets_item_line_id=x.offsets_item_line_id,
+        item_name=x.stock_item.name if x.stock_item is not None else None)
+
+
+def _stock_item(x: m.StockItem) -> dto.StockItem:
+    return dto.StockItem(
+        id=x.id, org_id=x.org_id, company_id=x.company_id, name=x.name,
+        unit=x.unit, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
+        reorder_level=x.reorder_level, created_by=x.created_by,
+        created_at=x.created_at)
+
+
+def _stock_entry(e: m.StockEntry) -> dto.StockEntry:
+    return dto.StockEntry(
+        id=e.id, org_id=e.org_id, company_id=e.company_id, fy_id=e.fy_id,
+        voucher_id=e.voucher_id, voucher_item_line_id=e.voucher_item_line_id,
+        stock_item_id=e.stock_item_id, entry_date=e.entry_date, kind=e.kind,
+        qty=e.qty, value=e.value, offsets_entry_id=e.offsets_entry_id)
 
 
 def _ledger_entry(e: m.LedgerEntry) -> dto.LedgerEntry:
@@ -751,6 +780,12 @@ class SqlFinancialYearRepo:
         self._s.refresh(f)
         return _financial_year(f)
 
+    def lock(self, fy_id: uuid.UUID) -> None:
+        """Row-lock the FY until the transaction ends (serialises opening
+        re-posts, plan 0012 S6)."""
+        self._s.execute(select(m.FinancialYear.id)
+                        .where(m.FinancialYear.id == fy_id).with_for_update())
+
     def set_status(self, fy_id: uuid.UUID, status: str) -> dto.FinancialYear:
         f = self._s.get(m.FinancialYear, fy_id)
         if f is None:
@@ -1186,7 +1221,9 @@ class SqlVoucherRepo:
                      narration: Optional[str] = None, source: str = "manual",
                      source_document_id: Optional[uuid.UUID] = None,
                      source_item_key: Optional[int] = None,
-                     created_by: Optional[uuid.UUID] = None) -> dto.Voucher:
+                     created_by: Optional[uuid.UUID] = None,
+                     items: Optional[List[ItemLineInput]] = None
+                     ) -> dto.Voucher:
         v = m.Voucher(
             org_id=org_id, company_id=company_id, fy_id=fy_id,
             voucher_type_id=voucher_type_id, number=None, date=date,
@@ -1194,12 +1231,21 @@ class SqlVoucherRepo:
             source_document_id=source_document_id,
             source_item_key=source_item_key, created_by=created_by,
             lines=self._orm_lines(org_id=org_id, company_id=company_id,
-                                  lines=lines))
+                                  lines=lines),
+            items=[m.VoucherItemLine(
+                org_id=org_id, company_id=company_id, line_no=i,
+                stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit,
+                rate=x.rate, value=x.value, gst_rate=x.gst_rate,
+                is_contra=x.is_contra,
+                offsets_item_line_id=x.offsets_item_line_id)
+                for i, x in enumerate(items or [], start=1)])
         try:
             with self._s.begin_nested():
                 self._s.add(v)
                 self._s.flush()
         except IntegrityError as exc:
+            if _violated(exc).startswith("fk_voucher_item_lines"):
+                raise
             raise DuplicateVoucherSource(
                 "A draft already exists for this source document and voucher "
                 "type in this company.") from exc
@@ -1526,3 +1572,211 @@ class SqlAuditLogRepo:
             stmt = stmt.where(m.AuditLog.entity_id == entity_id)
         stmt = stmt.order_by(m.AuditLog.created_at.desc())
         return [_audit_log(a) for a in self._s.scalars(stmt)]
+
+
+class SqlStockRepo:
+    """Stock items + the append-only stock journal (plan 0012). RLS scopes
+    every statement to the active company."""
+
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    # --- items ---------------------------------------------------------------
+    def get_item(self, item_id: uuid.UUID) -> Optional[dto.StockItem]:
+        x = self._s.get(m.StockItem, item_id)
+        return _stock_item(x) if x else None
+
+    def get_items(self, item_ids: Collection[uuid.UUID]
+                  ) -> Dict[uuid.UUID, dto.StockItem]:
+        ids = list(set(item_ids))
+        if not ids:
+            return {}
+        stmt = select(m.StockItem).where(m.StockItem.id.in_(ids))
+        return {x.id: _stock_item(x) for x in self._s.scalars(stmt)}
+
+    def list_items(self, company_id: uuid.UUID) -> List[dto.StockItem]:
+        stmt = (select(m.StockItem)
+                .where(m.StockItem.company_id == company_id)
+                .order_by(func.lower(m.StockItem.name), m.StockItem.id))
+        return [_stock_item(x) for x in self._s.scalars(stmt)]
+
+    def _flush_named(self, x: m.StockItem, name: str) -> None:
+        try:
+            with self._s.begin_nested():
+                self._s.add(x)
+                self._s.flush()
+        except IntegrityError as exc:
+            if _violated(exc) == "uq_stock_items_company_lower_name":
+                raise DuplicateStockItemName(name) from exc
+            raise
+
+    def create_item(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                    name: str, unit: str, hsn_sac: Optional[str],
+                    gst_rate: Decimal, reorder_level: Optional[Decimal],
+                    created_by: Optional[uuid.UUID]) -> dto.StockItem:
+        x = m.StockItem(org_id=org_id, company_id=company_id, name=name,
+                        unit=unit, hsn_sac=hsn_sac, gst_rate=gst_rate,
+                        reorder_level=reorder_level, created_by=created_by)
+        self._flush_named(x, name)
+        self._s.refresh(x)
+        return _stock_item(x)
+
+    def update_item(self, item_id: uuid.UUID, changes: dict) -> dto.StockItem:
+        x = self._s.get(m.StockItem, item_id)
+        if x is None:
+            raise LookupError(f"stock item {item_id} not found")
+        try:
+            with self._s.begin_nested():
+                for k, v in changes.items():
+                    setattr(x, k, v)
+                self._s.flush()
+        except IntegrityError as exc:
+            # changes made inside the rolled-back savepoint are expired
+            if _violated(exc) == "uq_stock_items_company_lower_name":
+                raise DuplicateStockItemName(changes.get("name")) from exc
+            raise
+        self._s.refresh(x)
+        return _stock_item(x)
+
+    def delete_item(self, item_id: uuid.UUID) -> bool:
+        x = self._s.get(m.StockItem, item_id)
+        if x is None:
+            return False
+        try:
+            with self._s.begin_nested():
+                self._s.delete(x)
+                self._s.flush()
+        except IntegrityError as exc:
+            raise StockItemInUse(f"stock item {item_id} is referenced") from exc
+        return True
+
+    def lock_items(self, item_ids: Collection[uuid.UUID], *,
+                   exclusive: bool) -> None:
+        ids = sorted(set(item_ids))          # one lock order → no deadlock
+        if not ids:
+            return
+        stmt = (select(m.StockItem.id).where(m.StockItem.id.in_(ids))
+                .order_by(m.StockItem.id))
+        stmt = (stmt.with_for_update() if exclusive
+                else stmt.with_for_update(read=True))
+        self._s.execute(stmt).all()
+
+    def used_item_ids(self, company_id: uuid.UUID,
+                      item_ids: Optional[Collection[uuid.UUID]] = None
+                      ) -> set:
+        in_lines = (select(m.VoucherItemLine.id)
+                    .where(m.VoucherItemLine.stock_item_id == m.StockItem.id)
+                    .exists())
+        in_entries = (select(m.StockEntry.id)
+                      .where(m.StockEntry.stock_item_id == m.StockItem.id)
+                      .exists())
+        stmt = select(m.StockItem.id).where(
+            m.StockItem.company_id == company_id, or_(in_lines, in_entries))
+        if item_ids is not None:
+            stmt = stmt.where(m.StockItem.id.in_(list(item_ids)))
+        return set(self._s.scalars(stmt))
+
+    # --- journal -------------------------------------------------------------
+    def add_entries(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+                    fy_id: uuid.UUID, voucher_id: uuid.UUID,
+                    entry_date: date,
+                    entries: List[StockEntryInput]) -> List[dto.StockEntry]:
+        rows = [m.StockEntry(
+            org_id=org_id, company_id=company_id, fy_id=fy_id,
+            voucher_id=voucher_id, voucher_item_line_id=e.voucher_item_line_id,
+            stock_item_id=e.stock_item_id, entry_date=entry_date, kind=e.kind,
+            qty=e.qty, value=e.value, offsets_entry_id=e.offsets_entry_id)
+            for e in entries]
+        self._s.add_all(rows)
+        self._s.flush()
+        return [_stock_entry(r) for r in rows]
+
+    def entries_for_item_lines(self, line_ids: Collection[uuid.UUID]
+                               ) -> Dict[uuid.UUID, dto.StockEntry]:
+        ids = list(set(line_ids))
+        if not ids:
+            return {}
+        stmt = select(m.StockEntry).where(
+            m.StockEntry.voucher_item_line_id.in_(ids))
+        return {e.voucher_item_line_id: _stock_entry(e)
+                for e in self._s.scalars(stmt)}
+
+    def entries_for_voucher(self, voucher_id: uuid.UUID
+                            ) -> List[dto.StockEntry]:
+        stmt = (select(m.StockEntry)
+                .join(m.VoucherItemLine,
+                      m.VoucherItemLine.id == m.StockEntry.voucher_item_line_id)
+                .where(m.StockEntry.voucher_id == voucher_id)
+                .order_by(m.VoucherItemLine.line_no))
+        return [_stock_entry(e) for e in self._s.scalars(stmt)]
+
+    def entries_for_item(self, item_id: uuid.UUID,
+                         fy_id: uuid.UUID) -> List[dto.StockEntry]:
+        stmt = (select(m.StockEntry)
+                .where(m.StockEntry.stock_item_id == item_id,
+                       m.StockEntry.fy_id == fy_id)
+                .order_by(m.StockEntry.entry_date, m.StockEntry.created_at,
+                          m.StockEntry.id))
+        return [_stock_entry(e) for e in self._s.scalars(stmt)]
+
+    def totals(self, fy_id: uuid.UUID, *, as_of: Optional[date] = None,
+               item_ids: Optional[Collection[uuid.UUID]] = None
+               ) -> List[ItemTotals]:
+        se = m.StockEntry
+
+        def s(col, kind):
+            return func.coalesce(func.sum(case((se.kind == kind, col),
+                                               else_=0)), 0)
+        stmt = (select(se.stock_item_id,
+                       s(se.qty, "opening"), s(se.value, "opening"),
+                       s(se.qty, "purchase"), s(se.value, "purchase"),
+                       s(se.qty, "sales"), s(se.value, "sales"))
+                .where(se.fy_id == fy_id))
+        if as_of is not None:
+            stmt = stmt.where(se.entry_date <= as_of)
+        if item_ids is not None:
+            stmt = stmt.where(se.stock_item_id.in_(list(item_ids)))
+        stmt = stmt.group_by(se.stock_item_id)
+        return [ItemTotals(stock_item_id=iid, open_qty=Decimal(oq),
+                           open_value=Decimal(ov), pur_qty=Decimal(pq),
+                           pur_value=Decimal(pv), sales_qty=Decimal(sq),
+                           sales_value=Decimal(sv))
+                for iid, oq, ov, pq, pv, sq, sv in self._s.execute(stmt)]
+
+    def net_qty_before(self, item_id: uuid.UUID, fy_id: uuid.UUID,
+                       before: date) -> Decimal:
+        se = m.StockEntry
+        stmt = select(func.coalesce(func.sum(se.qty), 0)).where(
+            se.stock_item_id == item_id, se.fy_id == fy_id,
+            or_(se.entry_date < before, se.kind == "opening"))
+        return Decimal(self._s.scalar(stmt))
+
+    def movements(self, item_id: uuid.UUID, fy_id: uuid.UUID, *,
+                  date_from: date, date_to: date,
+                  limit: int) -> List[MovementRow]:
+        se, v, vt = m.StockEntry, m.Voucher, m.VoucherType
+        party = (select(m.Ledger.name)
+                 .join(m.VoucherLine, m.VoucherLine.ledger_id == m.Ledger.id)
+                 .where(m.VoucherLine.voucher_id == v.id,
+                        m.Ledger.party_id.is_not(None))
+                 .order_by(m.VoucherLine.line_no).limit(1)
+                 .correlate(v).scalar_subquery())
+        stmt = (select(se.entry_date, v.id, v.number, vt.name, party, se.qty,
+                       se.value, se.offsets_entry_id.is_not(None))
+                .join(v, v.id == se.voucher_id)
+                .join(vt, vt.id == v.voucher_type_id)
+                .join(m.VoucherItemLine,
+                      m.VoucherItemLine.id == se.voucher_item_line_id)
+                .where(se.stock_item_id == item_id, se.fy_id == fy_id,
+                       se.kind != "opening",
+                       se.entry_date >= date_from, se.entry_date <= date_to)
+                .order_by(se.entry_date, v.posted_at,
+                          se.offsets_entry_id.is_not(None), v.created_at,
+                          v.id, m.VoucherItemLine.line_no)
+                .limit(limit))
+        return [MovementRow(entry_date=d, voucher_id=vid, voucher_number=num,
+                            voucher_type_name=tname, party_name=pname,
+                            qty=Decimal(q), value=Decimal(val),
+                            is_contra=bool(contra))
+                for d, vid, num, tname, pname, q, val, contra
+                in self._s.execute(stmt)]
