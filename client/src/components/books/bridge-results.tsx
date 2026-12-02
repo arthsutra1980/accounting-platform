@@ -15,6 +15,17 @@ const LABEL: Record<BridgeItem["status"], string> = {
   error: "Not booked",
 };
 
+/**
+ * Stock refusals (plan 0012b): the server's message names every line; this
+ * adds only what to do next. Never decides anything itself (P4).
+ */
+const HINT: Record<string, string> = {
+  STOCK_UNRESOLVED:
+    "Resolve these lines in the reading above (choose or create an item, or mark not stock), then approve again.",
+  STOCK_TOTAL_MISMATCH:
+    "The stock lines add up to more than the invoice's sales/purchase amount. Check the quantities and amounts, then approve again.",
+};
+
 /** One line per invoice: what the bridge did, and a link to its voucher. */
 export function BridgeResults({
   items,
@@ -59,8 +70,20 @@ export function BridgeResults({
             </Link>
           )}
           {item.message && (
-            <span className="basis-full text-muted">{item.message}</span>
+            <span
+              data-bridge-message
+              className="basis-full whitespace-pre-line break-words text-muted"
+            >
+              {item.message}
+            </span>
           )}
+          {item.status === "error" &&
+            item.error_code &&
+            Object.hasOwn(HINT, item.error_code) && (
+              <span data-bridge-hint className="basis-full text-[12.5px] text-fg">
+                {HINT[item.error_code]}
+              </span>
+            )}
           {item.status === "error" && errorAction?.(item)}
         </li>
       ))}

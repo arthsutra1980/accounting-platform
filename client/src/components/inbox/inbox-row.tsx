@@ -37,8 +37,7 @@ export function InboxRow({
     d.total !== null ? formatInr(d.total) : null,
     d.invoice_count > 1 ? `${d.invoice_count} invoices` : null,
   ].filter(Boolean);
-  // "new item" marker hidden until stock masters exist
-  const { party } = rowIndicators(d);
+  const { party, item } = rowIndicators(d);
   const confidence = confidencePercent(d.confidence);
   const low = confidence !== null && confidence < LOW_CONFIDENCE;
 
@@ -72,7 +71,7 @@ export function InboxRow({
               (title ?? d.filename)
             )}
           </span>
-          {(meta.length > 0 || party) && (
+          {(meta.length > 0 || party || item) && (
             <span className="block truncate text-xs text-muted">
               {meta.join(" · ")}
               {party && (
@@ -89,6 +88,18 @@ export function InboxRow({
                   ) : (
                     <span data-indicator="known-party">known party</span>
                   )}
+                </>
+              )}
+              {item && (
+                <>
+                  {(meta.length > 0 || party) && " · "}
+                  <b
+                    className="font-semibold text-brand"
+                    data-indicator="new-item"
+                    title="A line needs a stock item — open it to choose or create one"
+                  >
+                    New item
+                  </b>
                 </>
               )}
             </span>

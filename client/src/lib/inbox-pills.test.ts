@@ -117,15 +117,29 @@ describe("row indicators", () => {
     expect(rowIndicators(read(null)).party).toBeNull();
   });
 
-  it("never marks new items (hidden until stock masters exist)", () => {
-    expect(rowIndicators(read(false))).toEqual({ party: "known" });
-    expect(rowIndicators(read(true, { invoice_count: 3 }))).toEqual({ party: "new" });
+  it("marks a new item only from has_new_item === true (D-003)", () => {
+    expect(rowIndicators(read(false))).toEqual({ party: "known", item: null });
+    expect(rowIndicators(read(true, { invoice_count: 3 }))).toEqual({
+      party: "new",
+      item: null,
+    });
+    expect(rowIndicators(read(false, { has_new_item: true })).item).toBe("new");
+    expect(rowIndicators(read(false, { has_new_item: false })).item).toBeNull();
+    expect(rowIndicators(read(false, { has_new_item: null })).item).toBeNull();
+    // independent of the party flag
+    expect(rowIndicators(read(null, { has_new_item: true }))).toEqual({
+      party: null,
+      item: "new",
+    });
   });
 
   it("shows nothing once booked or for other kinds", () => {
-    expect(rowIndicators(row("bridged", [], { party_is_new: true }))).toEqual({
-      party: null,
-    });
+    expect(
+      rowIndicators(row("bridged", [], { party_is_new: true, has_new_item: true }))
+    ).toEqual({ party: null, item: null });
+    expect(
+      rowIndicators(read(true, { kind: "gstr2a", has_new_item: true }))
+    ).toEqual({ party: null, item: null });
     expect(rowIndicators(read(true, { kind: "gstr2a" })).party).toBeNull();
   });
 
