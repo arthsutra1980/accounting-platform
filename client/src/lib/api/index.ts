@@ -36,10 +36,16 @@ import type {
   ReconSummary,
   ReverseVoucherInput,
   ReviewedInvoice,
+  StockItemFromLine,
+  StockItemFromLineInput,
   StockItemInput,
   StockItemPatch,
   StockItemRow,
   StockList,
+  StockMapping,
+  StockMappingInput,
+  StockMappingResult,
+  StockMappingsQuery,
   StockMovements,
   TrialBalance,
   UploadResult,
@@ -440,6 +446,45 @@ export const getStockMovements = (itemId: string, q: MovementsQuery = {}) => {
     [404, 409, 422]
   ).then((r) => r.movements);
 };
+
+// ——— Inbox stock items (plan 0012b, ADR-0031) ——————————————————————
+/** T3 — 403 (clerk on an existing mapping) / 404 / 422 shown inline. */
+export const putStockMapping = (input: StockMappingInput) =>
+  apiFetch<StockMappingResult>(
+    "/api/v1/stock-mappings",
+    jsonInit("PUT", input),
+    MASTERS_REFUSALS
+  );
+/** T4 — 204; masters:write. */
+export const deleteStockMapping = (mappingId: string) =>
+  apiFetch<void>(
+    `/api/v1/stock-mappings/${id_(mappingId)}`,
+    { method: "DELETE" },
+    MASTERS_REFUSALS
+  );
+/** T5 */
+export const getStockMappings = (q: StockMappingsQuery = {}) => {
+  const params = new URLSearchParams();
+  if (q.stockItemId) params.set("stock_item_id", q.stockItemId);
+  if (q.notStock) params.set("not_stock", "true");
+  if (q.partyId) params.set("party_id", q.partyId);
+  const qs = params.toString();
+  return apiFetch<{ mappings: StockMapping[] }>(
+    `/api/v1/stock-mappings${qs ? `?${qs}` : ""}`
+  ).then((r) => r.mappings);
+};
+/** T6 — 201 `{item, mapping}`; 403/404/409/422 shown inline. */
+export const createItemFromLine = (
+  documentId: string,
+  invoiceIndex: number,
+  lineIndex: number,
+  input: StockItemFromLineInput
+) =>
+  apiPost<StockItemFromLine>(
+    `/api/v1/documents/${id_(documentId)}/invoices/${invoiceIndex}/items/${lineIndex}/stock-item`,
+    input,
+    MASTERS_REFUSALS
+  );
 
 // ——— exports ————————————————————————————————————————————————————————
 export async function downloadExport(kind: ExportKind, invoices: Invoice[]) {

@@ -11,6 +11,9 @@ import { toast } from "sonner";
 import * as api from "@/lib/api";
 import type {
   MovementsQuery,
+  StockMappingInput,
+  StockMappingsQuery,
+  StockItemFromLineInput,
   OpeningStockInput,
   StockItemInput,
   StockItemPatch,
@@ -21,6 +24,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { bookKeys, useCompany, useCompanyQuery } from "@/lib/books-queries";
 import { withMastersReason } from "@/lib/masters";
 import { stockAccess, stockEnabled } from "@/lib/stock";
+import { mappingRefusal } from "@/lib/stock-inbox";
 
 /** S1; FY/as-at null → the server's defaults. */
 export const useStockItems = (q: StockQuery = {}, enabled = true) =>
@@ -96,4 +100,60 @@ export const useSetOpeningStock = () =>
   useStockMutation(
     (input: OpeningStockInput) => api.setOpeningStock(input),
     () => "Opening stock saved"
+  );
+
+// ——— inbox stock items (plan 0012b) ——————————————————————————————————
+
+/** T5 */
+export const useStockMappings = (q: StockMappingsQuery = {}, enabled = true) =>
+  useCompanyQuery(
+    ["stock-mappings", q.stockItemId ?? null, q.notStock ?? false, q.partyId ?? null],
+    () => api.getStockMappings(q),
+    enabled
+  );
+
+/**
+ * A mapping change: a refusal (403 "only an accountant…", 404, 409, 422) is
+ * returned as `{kind: "refused"}` with the server's text. Success refreshes
+ * the open documents (the chip comes from the server), the mappings list and
+ * stock.
+ */
+function useMappingMutation<I, T>(fn: (input: I) => Promise<T>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      input: I
+    ): Promise<{ kind: "done"; value: T } | { kind: "refused"; message: string }> => {
+      try {
+        return { kind: "done", value: await fn(input) };
+      } catch (err) {
+        const message = mappingRefusal(err);
+        if (message === null) throw err;
+        return { kind: "refused", message };
+      }
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["documents"] });
+      qc.invalidateQueries({ queryKey: bookKeys.all });
+    },
+  });
+}
+
+/** T3 */
+export const usePutMapping = () =>
+  useMappingMutation((input: StockMappingInput) => api.putStockMapping(input));
+
+/** T4 */
+export const useForgetMapping = () =>
+  useMappingMutation((id: string) => api.deleteStockMapping(id));
+
+/** T6 */
+export const useCreateItemFromLine = () =>
+  useMappingMutation(
+    (i: {
+      documentId: string;
+      invoiceIndex: number;
+      lineIndex: number;
+      body: StockItemFromLineInput;
+    }) => api.createItemFromLine(i.documentId, i.invoiceIndex, i.lineIndex, i.body)
   );
