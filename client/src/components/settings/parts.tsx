@@ -83,6 +83,7 @@ export function Dialog({
   busy,
   disabled,
   error,
+  wide,
 }: {
   title: string;
   children?: React.ReactNode;
@@ -93,6 +94,8 @@ export function Dialog({
   busy?: boolean;
   disabled?: boolean;
   error?: string | null;
+  /** a wider panel (tables inside the dialog) */
+  wide?: boolean;
 }) {
   return (
     <div
@@ -109,7 +112,10 @@ export function Dialog({
           if (!disabled && !busy) onConfirm();
         }}
         onMouseDown={(e) => e.stopPropagation()}
-        className="w-full max-w-md space-y-3 rounded-[16px] border border-border bg-surface p-5 shadow-2xl"
+        className={cn(
+          "max-h-[90vh] w-full space-y-3 overflow-y-auto rounded-[16px] border border-border bg-surface p-5 shadow-2xl",
+          wide ? "max-w-2xl" : "max-w-md"
+        )}
       >
         <h2 className="font-display text-[17px] font-semibold">{title}</h2>
         {children}
