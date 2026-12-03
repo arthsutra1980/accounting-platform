@@ -1,6 +1,7 @@
 import { apiDownload, apiFetch, apiPost, apiUpload } from "./client";
 import type {
   AccountGroup,
+  BalanceSheet,
   BridgeItem,
   CancelVoucherInput,
   ChartOfAccounts,
@@ -11,6 +12,7 @@ import type {
   CompanyView,
   CreatedFinancialYear,
   CreateLedgerInput,
+  DayBook,
   DocumentDetail,
   EntryIntent,
   EntryPreview,
@@ -33,6 +35,7 @@ import type {
   PartyInput,
   PartyPatch,
   PartyRow,
+  ProfitAndLoss,
   ReconSummary,
   ReverseVoucherInput,
   ReviewedInvoice,
@@ -485,6 +488,75 @@ export const createItemFromLine = (
     input,
     MASTERS_REFUSALS
   );
+
+// ——— Reports (plan 0014, ADR-0033) ——————————————————————————————————
+/** 404 (FY not found) / 409 (no FY) / 422 (dates, page, q) shown inline. */
+const REPORT_REFUSALS = [404, 409, 422];
+/** `?k=v` for the values that are set; omitted ones take the server default. */
+const reportQuery = (values: Record<string, string | null | undefined>) => {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(values)) if (v) params.set(k, v);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+};
+
+export interface DayBookQuery {
+  fyId?: string | null;
+  from?: string | null;
+  to?: string | null;
+  q?: string | null;
+  /** default true; only `false` is sent */
+  includeCancelled?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+/** R1 */
+export const getDayBook = (q: DayBookQuery = {}) =>
+  apiFetch<{ day_book: DayBook }>(
+    `/api/v1/reports/day-book${reportQuery({
+      fy_id: q.fyId,
+      from: q.from,
+      to: q.to,
+      q: q.q,
+      include_cancelled: q.includeCancelled === false ? "false" : null,
+      page: q.page?.toString(),
+      page_size: q.pageSize?.toString(),
+    })}`,
+    undefined,
+    REPORT_REFUSALS
+  ).then((r) => r.day_book);
+
+export interface ProfitAndLossQuery {
+  fyId?: string | null;
+  from?: string | null;
+  to?: string | null;
+}
+/** R2 */
+export const getProfitAndLoss = (q: ProfitAndLossQuery = {}) =>
+  apiFetch<{ profit_and_loss: ProfitAndLoss }>(
+    `/api/v1/reports/profit-and-loss${reportQuery({
+      fy_id: q.fyId,
+      from: q.from,
+      to: q.to,
+    })}`,
+    undefined,
+    REPORT_REFUSALS
+  ).then((r) => r.profit_and_loss);
+
+export interface BalanceSheetQuery {
+  fyId?: string | null;
+  asOf?: string | null;
+}
+/** R3 */
+export const getBalanceSheet = (q: BalanceSheetQuery = {}) =>
+  apiFetch<{ balance_sheet: BalanceSheet }>(
+    `/api/v1/reports/balance-sheet${reportQuery({
+      fy_id: q.fyId,
+      as_of: q.asOf,
+    })}`,
+    undefined,
+    REPORT_REFUSALS
+  ).then((r) => r.balance_sheet);
 
 // ——— exports ————————————————————————————————————————————————————————
 export async function downloadExport(kind: ExportKind, invoices: Invoice[]) {

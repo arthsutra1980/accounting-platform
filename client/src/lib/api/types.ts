@@ -1061,3 +1061,127 @@ export interface StockItemFromLine {
   item: StockItemRow;
   mapping: StockMapping;
 }
+
+// ——— Reports (plan 0014 contract_version 1: R1–R3) ———————————————————
+// Money is a 2-dp decimal string and every total is the server's; the client
+// never adds money. Percentages are 2-dp strings or null.
+
+export type DayBookRole = "normal" | "cancelled" | "cancel_contra" | "reversal";
+
+export interface DayBookVoucher {
+  id: string;
+  /** null when the voucher has no number */
+  number: string | null;
+  date: string;
+  type_code: string;
+  type_name: string;
+  status: VoucherStatus;
+  role: DayBookRole;
+  /** the party's name when `parties == 1`, else null */
+  party: string | null;
+  /** distinct party ledgers on the journal lines */
+  parties: number;
+  narration: string | null;
+  /** Σ journal debit */
+  amount: string;
+  /** voucher ids */
+  reversed_by: string | null;
+  reverses: string | null;
+  cancelled_by: string | null;
+}
+
+/** R1: one page; `count` and `total` cover the whole filtered set. */
+export interface DayBook {
+  fy_id: string;
+  from: string;
+  to: string;
+  q: string | null;
+  include_cancelled: boolean;
+  page: number;
+  page_size: number;
+  count: number;
+  total: string;
+  vouchers: DayBookVoucher[];
+}
+
+export interface ReportAmountLedger {
+  ledger_id: string;
+  name: string;
+  code: string | null;
+  amount: string;
+}
+
+export interface ReportSection {
+  total: string;
+  ledgers: ReportAmountLedger[];
+}
+
+export interface StockNotCounted {
+  stock_item_id: string;
+  name: string;
+  close_qty: string;
+}
+
+/** R2 */
+export interface ProfitAndLoss {
+  fy_id: string;
+  from: string;
+  to: string;
+  revenue: ReportSection;
+  direct_incomes: ReportSection;
+  opening_stock: string;
+  purchases: ReportSection;
+  direct_expenses: ReportSection;
+  closing_stock: string;
+  cogs: string;
+  gross_profit: string;
+  other_incomes: ReportSection;
+  indirect_expenses: ReportSection;
+  net_profit: string;
+  gross_margin_pct: string | null;
+  net_margin_pct: string | null;
+  stock_tracking: boolean;
+  stock_not_counted: StockNotCounted[];
+}
+
+export interface BalanceSheetLedger extends ReportAmountLedger {
+  is_party: boolean;
+  /** `stock_items`: the Stock-in-Hand line, valued from stock items */
+  source: "journal" | "stock_items";
+}
+
+export interface BalanceSheetGroup {
+  group_id: string;
+  name: string;
+  /** holds ledgers moved here from the other side (negative balances) */
+  moved: boolean;
+  /** includes `children` */
+  amount: string;
+  /** Σ of this group's `is_party` ledgers */
+  party_total: string;
+  ledgers: BalanceSheetLedger[];
+  /** at most one level */
+  children: BalanceSheetGroup[];
+}
+
+export interface BalanceSheetSide {
+  total: string;
+  groups: BalanceSheetGroup[];
+}
+
+/** R3 */
+export interface BalanceSheet {
+  fy_id: string;
+  as_of: string;
+  assets: BalanceSheetSide;
+  liabilities: BalanceSheetSide;
+  equity: BalanceSheetSide;
+  current_profit: string;
+  closing_stock: string;
+  equity_and_liabilities_total: string;
+  balanced: boolean;
+  difference: string;
+  opening_difference: string;
+  stock_tracking: boolean;
+  stock_not_counted: StockNotCounted[];
+}
