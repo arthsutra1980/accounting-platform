@@ -34,6 +34,28 @@ export const readAsOfParams = (p: Query): AsOfParams => ({
   as_of: date(p, "as_of"),
 });
 
+/** Day Book: the range plus its own filters. */
+export interface DayBookParams extends RangeParams {
+  q: string;
+  /** "false" = hide cancelled pairs */
+  include_cancelled: "" | "false";
+  /** "" = page 1 */
+  page: string;
+}
+
+/** The server's `q` limit (D10). */
+export const SEARCH_MAX = 100;
+
+export const readDayBookParams = (p: Query): DayBookParams => {
+  const page = p.get("page") ?? "";
+  return {
+    ...readRangeParams(p),
+    q: (p.get("q") ?? "").trim().slice(0, SEARCH_MAX),
+    include_cancelled: p.get("include_cancelled") === "false" ? "false" : "",
+    page: /^[1-9]\d{0,6}$/.test(page) && page !== "1" ? page : "",
+  };
+};
+
 /** The query string for a set of params (no "?"; unset ones left out). */
 export function reportSearch(params: object): string {
   const q = new URLSearchParams();
