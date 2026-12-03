@@ -35,9 +35,13 @@ REPORTS_READ = "reports:read"      # trial balance, ledger view
 # from the Masters screens. Reads use REPORTS_READ. New entry's inline ledger
 # create (C3) stays on VOUCHERS_WRITE.
 MASTERS_WRITE = "masters:write"
+# Stock (plan 0012b, ADR-0031): create an item, map a `needs_item` inbox line.
+# Held by the data-entry operator and every role that holds MASTERS_WRITE;
+# changing/deleting a mapping stays MASTERS_WRITE.
+STOCK_WRITE = "stock:write"
 
 _ENGINE_ALL = {VOUCHERS_READ, VOUCHERS_WRITE, VOUCHERS_POST, PERIODS_MANAGE,
-               REPORTS_READ, FY_FINALIZE, MASTERS_WRITE}
+               REPORTS_READ, FY_FINALIZE, MASTERS_WRITE, STOCK_WRITE}
 
 _ALL = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ, USERS_MANAGE,
         ORG_MANAGE} | _ENGINE_ALL
@@ -45,7 +49,8 @@ _BOOKKEEPER = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ}
 # Maker: capture + edit drafts and read; cannot post/correct or lock periods.
 _MAKER = _BOOKKEEPER | {VOUCHERS_READ, VOUCHERS_WRITE, REPORTS_READ}
 # Checker: everything a maker can do, plus post/cancel/reverse + period control.
-_CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE, MASTERS_WRITE}
+_CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE, MASTERS_WRITE,
+                     STOCK_WRITE}
 
 # role key -> permission set. FY_FINALIZE is deliberately outside _CHECKER:
 # ADR-0025 #6 reserves lock authority for CA/Admin.
@@ -54,11 +59,12 @@ ROLE_PERMISSIONS: dict[str, Set[str]] = {
     "org_admin": set(_ALL),
     "ca_professional": _CHECKER | {FY_FINALIZE},
     # An accountant is a maker who may also maintain masters (plan 0011);
-    # the data-entry operator stays a plain maker (read-only masters).
-    "accountant": _MAKER | {MASTERS_WRITE},
+    # the data-entry operator stays a plain maker (read-only masters) but may
+    # write stock (plan 0012b).
+    "accountant": _MAKER | {MASTERS_WRITE, STOCK_WRITE},
     "business_owner": set(_CHECKER),
     "finance_manager": set(_CHECKER),
-    "data_entry_operator": set(_MAKER),
+    "data_entry_operator": _MAKER | {STOCK_WRITE},
     # Read-only: can view vouchers + reports, but change nothing.
     "auditor": {DOCUMENTS_READ, COMPANY_READ, VOUCHERS_READ, REPORTS_READ},
 }

@@ -1,7 +1,7 @@
 """Stock API — items master, opening stock, movements (plan 0012 S1–S4, S6, S7).
 
-Tenant-scoped (``tenant_context``). Reads need ``reports:read``; item writes
-``masters:write``; opening stock ``periods:manage``. Bodies are taken raw so the
+Tenant-scoped (``tenant_context``). Reads need ``reports:read``; item create ``stock:write``
+(plan 0012b), edit/delete ``masters:write``; opening stock ``periods:manage``. Bodies are taken raw so the
 service owns validation (every 4xx ``detail`` is a string; unknown keys → 422).
 Another company's id is 404.
 """
@@ -17,7 +17,8 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_company_repo, get_financial_period_repo,
                       get_financial_year_repo, get_ledger_entry_repo,
                       get_ledger_repo, get_numbering_repo, get_party_repo,
-                      get_stock_repo, get_voucher_repo, get_voucher_type_repo)
+                      get_stock_mapping_repo, get_stock_repo,
+                      get_voucher_repo, get_voucher_type_repo)
 from app.ports.session_store import SessionData
 from app.services import authz, corrections, fy_close, opening_balances, posting
 from app.services import ledger_balances as lb
@@ -94,7 +95,7 @@ def _item_out(stock_repo, fy_repo, company_id, item) -> dict:
 
 @router.post("/stock-items", status_code=201)
 def create_stock_item(session: Ctx, body: Any = Body(None),
-                      _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                      _perm=Depends(require_permission(authz.STOCK_WRITE)),
                       stock_repo=Depends(get_stock_repo),
                       company_repo=Depends(get_company_repo),
                       fy_repo=Depends(get_financial_year_repo),
@@ -128,13 +129,14 @@ def update_stock_item(item_id: str, session: Ctx, body: Any = Body(None),
 def delete_stock_item(item_id: str, session: Ctx,
                       _perm=Depends(require_permission(authz.MASTERS_WRITE)),
                       stock_repo=Depends(get_stock_repo),
+                      mapping_repo=Depends(get_stock_mapping_repo),
                       audit_repo=Depends(get_audit_log_repo)):
-    """S4: delete while unused."""
+    """S4: delete while unused (its mappings go with it, one audit row)."""
     company_id = _company(session)
     with _errors():
         si.delete_item(stock_repo=stock_repo, company_id=company_id,
                        item_id=item_id, actor_user_id=session.user_id,
-                       audit_repo=audit_repo)
+                       audit_repo=audit_repo, mapping_repo=mapping_repo)
     return Response(status_code=204)
 
 

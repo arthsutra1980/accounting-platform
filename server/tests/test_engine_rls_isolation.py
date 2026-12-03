@@ -61,7 +61,8 @@ ENGINE_TABLES = (
     "parties", "voucher_types", "voucher_number_sequences", "vouchers",
     "voucher_lines", "ledger_entries", "audit_logs",
     # plan 0012 — stock items, draft item lines, the immutable stock journal
-    "stock_items", "voucher_item_lines", "stock_entries")
+    "stock_items", "voucher_item_lines", "stock_entries",
+    "stock_item_mappings")
 _IMMUTABLE = ("ledger_entries", "stock_entries")
 # every table under tenant RLS: the engine's, plus the documents they come from
 TENANT_TABLES = ENGINE_TABLES + ("documents",)
@@ -157,6 +158,11 @@ def _populate(db, org_id, company_id):
         stock_repo=stock)
     h.post(db, stocked.id, stock_repo=stock,
            account_group_repo=repo.SqlAccountGroupRepo(db))
+    # plan 0012b: a company-wide mapping description -> item
+    repo.SqlStockMappingRepo(db).upsert(
+        org_id=org_id, company_id=company_id, party_id=None,
+        description_key="widget", stock_item_id=item.id,
+        source_document_id=None, actor_user_id=None)
     group = repo.SqlAccountGroupRepo(db).get(control.account_group_id)
     period = repo.SqlFinancialPeriodRepo(db).find(fy.id, 1)
     return SimpleNamespace(
@@ -658,6 +664,9 @@ _PROBES = {
     # (409), so only the cross-company 404 is probed for re-queue
     "discard": ("DELETE", "documents/{b_doc}", None),
     "requeue": ("POST", "documents/{b_doc}/requeue", None),
+    "stock-item-from-line": (
+        "POST", "documents/{b_doc}/invoices/0/items/0/stock-item",
+        {"description_key": "widget", "party_scoped": False}),
     "fy-lock": ("POST", "financial-years/{b_prior}/lock",
                 {"confirm_label": "FY 2026-27", "reason": _WHY}),
     "regenerate": ("POST", "financial-years/{b_prior}/regenerate-opening",
@@ -766,6 +775,8 @@ def test_every_id_addressed_document_and_year_route_is_covered(client):
 
     def generic(path):
         return (path.replace("{b_doc}", "{document_id}")
+                .replace("/invoices/0/items/0",
+                         "/invoices/{invoice_index}/items/{line_index}")
                 .replace("{b_prior}", "{fy_id}")
                 .replace("{a_prior}", "{fy_id}"))
 

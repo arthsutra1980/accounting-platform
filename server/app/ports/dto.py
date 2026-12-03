@@ -209,6 +209,23 @@ class StockItem:
 
 
 @dataclass(frozen=True)
+class StockMapping:
+    """A description → item (or → not stock when ``stock_item_id`` is None)
+    mapping, company-wide (``party_id`` None) or for one party (plan 0012b)."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    party_id: Optional[uuid.UUID]
+    description_key: str
+    stock_item_id: Optional[uuid.UUID]
+    source_document_id: Optional[uuid.UUID]
+    created_by: Optional[uuid.UUID]
+    created_at: Optional[datetime]
+    updated_by: Optional[uuid.UUID]
+    updated_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
 class VoucherItemLine:
     """One stock item line of a voucher (draft tier, plan 0012). ``qty`` and
     ``value`` are positive; ``is_contra`` lines undo ``offsets_item_line_id``."""

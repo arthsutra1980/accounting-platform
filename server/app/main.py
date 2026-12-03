@@ -26,7 +26,7 @@ from .adapters.persistence import repositories as repo
 from .adapters.persistence.bootstrap import ensure_seed_org_company
 from .api import (accounting, auth, company, documents, entries, exports, invitations,
                   masters,
-                  orgs, session_ctx, stock)
+                  orgs, session_ctx, stock, stock_mappings)
 from .api.upload_limit import UploadSizeLimitMiddleware
 from .deps import get_session_factory, get_settings
 
@@ -85,3 +85,4 @@ app.include_router(entries.router)
 app.include_router(company.router)
 app.include_router(masters.router)
 app.include_router(stock.router)
+app.include_router(stock_mappings.router)

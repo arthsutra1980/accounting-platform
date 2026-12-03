@@ -103,3 +103,13 @@ def require_permission(permission: str):
         return session
 
     return dependency
+
+
+def get_permissions(session: SessionData = Depends(get_current_session),
+                    memberships=Depends(get_membership_repo)) -> set:
+    """The permissions the caller holds in the active company (for handlers
+    that vary their answer by permission, e.g. ``can_add_mapping``)."""
+    if session.active_org_id is None:
+        return set()
+    return set(permissions_for(memberships.list_for_user_in_org(
+        session.user_id, session.active_org_id), session.active_company_id))

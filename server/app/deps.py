@@ -57,6 +57,7 @@ from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
 from .ports.session_store import SessionStore
+from .ports.stock_mapping_repo import StockMappingRepo
 from .ports.stock_repo import StockRepo
 from .ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from .ports.user_repo import UserRepo
@@ -396,3 +397,8 @@ def requeue_stale_extractions(
 # Stock core (plan 0012): items master + the append-only stock journal.
 def get_stock_repo(db=Depends(get_db)) -> StockRepo:
     return repo.SqlStockRepo(db)
+
+
+# Stock item mappings (plan 0012b): description -> item / not-stock.
+def get_stock_mapping_repo(db=Depends(get_db)) -> StockMappingRepo:
+    return repo.SqlStockMappingRepo(db)

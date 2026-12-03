@@ -16,6 +16,10 @@ from .dto import User
 class UserRepo(Protocol):
     def get(self, user_id: uuid.UUID) -> Optional[User]: ...
 
+    def get_many(self, user_ids) -> "dict[uuid.UUID, User]":
+        """The users among ``user_ids`` (one query)."""
+        ...
+
     def get_by_google_sub(self, google_sub: str) -> Optional[User]: ...
 
     def get_by_email(self, email: str) -> Optional[User]:

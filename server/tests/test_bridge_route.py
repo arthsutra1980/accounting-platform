@@ -58,7 +58,7 @@ def _reading(party="Seller One", *, rate=18.0, number="INV-1",
         source_file="inv.pdf", direction="purchase",
         party_gstin=SELLER_GSTIN, party_name=party,
         invoice_number=number, invoice_date=day,
-        items=[LineItem(description="Widget", quantity=1, unit="Nos",
+        items=[LineItem(description="Widget", hsn_sac="9983", quantity=1, unit="Nos",
                         rate=amount, amount=amount, taxable_value=amount,
                         gst_rate=rate)],
         taxable_total=amount)
@@ -223,7 +223,7 @@ def test_the_draft_follows_the_reviewed_reading(client, env):
     doc = _document(client, _reading())
     r = client.put(f"/api/v1/documents/{doc}/extraction", json={"invoices": [
         {"party_name": "Corrected Seller", "invoice_date": "2026-05-20",
-         "items": [{"description": "Widget", "quantity": 1,
+         "items": [{"description": "Widget", "hsn_sac": "9983", "quantity": 1,
                     "taxable_value": 500, "gst_rate": 18}],
          "invoice_total": 590}]})
     assert r.status_code == 200, r.text

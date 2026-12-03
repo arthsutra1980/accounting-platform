@@ -18,6 +18,7 @@ from types import EllipsisType
 from typing import Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, case, func, null, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -31,6 +32,7 @@ from app.ports.ledger_entry_repo import (LedgerBalance, LedgerEntryInput,
                                          NamedEntry, StatementLine)
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
+from app.ports.stock_mapping_repo import UpsertResult
 from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
                                   ItemTotals, MovementRow, StockEntryInput,
                                   StockItemInUse)
@@ -119,6 +121,15 @@ def _stock_item(x: m.StockItem) -> dto.StockItem:
         unit=x.unit, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
         reorder_level=x.reorder_level, created_by=x.created_by,
         created_at=x.created_at)
+
+
+def _stock_mapping(x: m.StockItemMapping) -> dto.StockMapping:
+    return dto.StockMapping(
+        id=x.id, org_id=x.org_id, company_id=x.company_id, party_id=x.party_id,
+        description_key=x.description_key, stock_item_id=x.stock_item_id,
+        source_document_id=x.source_document_id, created_by=x.created_by,
+        created_at=x.created_at, updated_by=x.updated_by,
+        updated_at=x.updated_at)
 
 
 def _stock_entry(e: m.StockEntry) -> dto.StockEntry:
@@ -210,6 +221,13 @@ class SqlUserRepo:
     def get(self, user_id: uuid.UUID) -> Optional[dto.User]:
         u = self._s.get(m.User, user_id)
         return _user(u) if u else None
+
+    def get_many(self, user_ids) -> Dict[uuid.UUID, dto.User]:
+        ids = list(set(user_ids))
+        if not ids:
+            return {}
+        return {u.id: _user(u) for u in self._s.scalars(
+            select(m.User).where(m.User.id.in_(ids)))}
 
     def get_by_google_sub(self, google_sub: str) -> Optional[dto.User]:
         u = self._s.scalar(select(m.User).where(m.User.google_sub == google_sub))
@@ -1572,6 +1590,86 @@ class SqlAuditLogRepo:
             stmt = stmt.where(m.AuditLog.entity_id == entity_id)
         stmt = stmt.order_by(m.AuditLog.created_at.desc())
         return [_audit_log(a) for a in self._s.scalars(stmt)]
+
+
+class SqlStockMappingRepo:
+    """Stock item mappings (plan 0012b). RLS scopes every statement."""
+
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, mapping_id: uuid.UUID) -> Optional[dto.StockMapping]:
+        x = self._s.get(m.StockItemMapping, mapping_id)
+        return _stock_mapping(x) if x else None
+
+    @staticmethod
+    def _scope(company_id, party_id, key):
+        M = m.StockItemMapping
+        return [M.company_id == company_id, M.description_key == key,
+                M.party_id.is_(None) if party_id is None
+                else M.party_id == party_id]
+
+    def find(self, company_id, party_id, description_key):
+        x = self._s.scalar(select(m.StockItemMapping).where(
+            *self._scope(company_id, party_id, description_key)))
+        return _stock_mapping(x) if x else None
+
+    def list_for_company(self, company_id, *, stock_item_id=None,
+                         not_stock=False, party_id=None):
+        M = m.StockItemMapping
+        stmt = select(M).where(M.company_id == company_id)
+        if stock_item_id is not None:
+            stmt = stmt.where(M.stock_item_id == stock_item_id)
+        if not_stock:
+            stmt = stmt.where(M.stock_item_id.is_(None))
+        if party_id is not None:
+            stmt = stmt.where(M.party_id == party_id)
+        stmt = stmt.order_by(M.description_key, M.party_id.is_not(None),
+                             M.id)
+        return [_stock_mapping(x) for x in self._s.scalars(stmt)]
+
+    def list_for_item(self, item_id):
+        M = m.StockItemMapping
+        stmt = (select(M).where(M.stock_item_id == item_id)
+                .order_by(M.description_key, M.id))
+        return [_stock_mapping(x) for x in self._s.scalars(stmt)]
+
+    def upsert(self, *, org_id, company_id, party_id, description_key,
+               stock_item_id, source_document_id, actor_user_id):
+        M = m.StockItemMapping
+        # Lock an existing row so the returned ``before`` is the row we update.
+        existing = self._s.scalar(select(M).where(
+            *self._scope(company_id, party_id, description_key)
+        ).with_for_update())
+        before = _stock_mapping(existing) if existing else None
+        if existing is not None and existing.stock_item_id == stock_item_id:
+            return UpsertResult(before, before, False)
+        scope_where = (M.party_id.is_(None) if party_id is None
+                       else M.party_id.is_not(None))
+        index_elements = (["company_id", "description_key"] if party_id is None
+                          else ["company_id", "party_id", "description_key"])
+        ins = pg_insert(M).values(
+            org_id=org_id, company_id=company_id, party_id=party_id,
+            description_key=description_key, stock_item_id=stock_item_id,
+            source_document_id=source_document_id, created_by=actor_user_id,
+            updated_by=actor_user_id)
+        ins = ins.on_conflict_do_update(
+            index_elements=index_elements, index_where=scope_where,
+            set_={"stock_item_id": stock_item_id,
+                  "source_document_id": source_document_id,
+                  "updated_by": actor_user_id, "updated_at": func.now()})
+        row = self._s.execute(ins.returning(M.id)).scalar_one()
+        self._s.expire_all()
+        x = self._s.get(M, row)
+        return UpsertResult(_stock_mapping(x), before, True)
+
+    def delete(self, mapping_id):
+        x = self._s.get(m.StockItemMapping, mapping_id)
+        if x is None:
+            return False
+        self._s.delete(x)
+        self._s.flush()
+        return True
 
 
 class SqlStockRepo:

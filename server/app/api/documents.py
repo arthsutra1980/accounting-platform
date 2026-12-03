@@ -36,8 +36,9 @@ from app.deps import (get_account_group_repo, get_blob_storage,
                       get_document_repo, get_financial_period_repo,
                       get_financial_year_repo, get_ledger_repo, get_on_commit,
                       get_on_rollback, get_party_repo, get_savepoint,
-                      get_settings, get_task_queue, get_voucher_repo,
-                      get_voucher_type_repo)
+                      get_company_repo, get_settings,
+                      get_stock_mapping_repo, get_stock_repo, get_task_queue,
+                      get_voucher_repo, get_voucher_type_repo)
 from app.domain import document_status, upload_types
 from app.domain.config import CompanyConfig, use_company
 from app.domain.reconcile import reconcile
@@ -46,17 +47,18 @@ from app.ports.blob_storage import BlobStorage, BlobStorageError
 from app.ports.session_store import SessionData
 from app.ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from app.services import (authz, document_review, document_storage,
-                          extraction_bridge, extraction_job)
+                          extraction_bridge, extraction_job, stock_inbox)
 from app.services.extraction import (flag_duplicates, flag_stock_conflicts,
                                      recompute)
 from app.settings import Settings
 
 from .schemas import (BridgeResultOut, InvoiceBatch, ReviewedExtractionIn,
                       UploadedDocumentOut, UploadResultOut)
-from .serializers import (document_detail_dict, document_summary_dict,
+from .serializers import (_shown_invoices, document_detail_dict,
+                          document_summary_dict,
                           party_gstins_to_check, party_names_to_check)
 from .security import (active_company_cfg, get_current_session,
-                       require_permission, tenant_context)
+                       get_permissions, require_permission, tenant_context)
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
 _log = logging.getLogger(__name__)
@@ -277,12 +279,16 @@ def list_documents(session: WriteCtx,
                    _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
                    docs=Depends(get_document_repo),
                    voucher_repo=Depends(get_voucher_repo),
-                   party_repo=Depends(get_party_repo)):
+                   party_repo=Depends(get_party_repo),
+                   company_repo=Depends(get_company_repo),
+                   stock_repo=Depends(get_stock_repo),
+                   mapping_repo=Depends(get_stock_mapping_repo)):
     """The active company's inbox: one light row per document, with the
     vouchers made from it, whether bridging it would create a party
-    (``party_is_new``) and whether it is stuck being read (``stale``: it may
+    (``party_is_new``), whether any line needs a stock item
+    (``has_new_item``) and whether it is stuck being read (``stale``: it may
     then be re-queued). The query count does not grow with the number of
-    documents. RLS scopes the queries, so a user in company A can never see
+    documents, lines or mappings. RLS scopes the queries, so a user in company A can never see
     company B's documents."""
     company_id = session.active_company_id
     rows = docs.list_for_company(company_id)
@@ -295,15 +301,21 @@ def list_documents(session: WriteCtx,
     known_gstins = party_repo.existing_gstins(
         company_id, set().union(*map(party_gstins_to_check, rows)))
     stale = _stale_ids(docs, rows)
+    ctx = stock_inbox.load_context(
+        company_repo=company_repo, stock_repo=stock_repo,
+        mapping_repo=mapping_repo, party_repo=party_repo,
+        company_id=company_id)
     return {"documents": [
-        document_summary_dict(d, linked[d.id], known_party_names=known,
-                              known_party_gstins=known_gstins,
-                              stale=d.id in stale)
+        document_summary_dict(
+            d, linked[d.id], known_party_names=known,
+            known_party_gstins=known_gstins, stale=d.id in stale,
+            has_new_item=stock_inbox.has_new_item(
+                _shown_invoices(d), ctx, kind=d.kind))
         for d in rows]}
 
 
 def _document_detail(d: dto.Document, docs, voucher_repo, party_repo,
-                     ledger_repo) -> dict:
+                     ledger_repo, stock_ctx, perms) -> dict:
     linked = voucher_repo.list_for_source_document(
         company_id=d.company_id, source_document_id=d.id)
     original = None
@@ -315,7 +327,15 @@ def _document_detail(d: dto.Document, docs, voucher_repo, party_repo,
     return document_detail_dict(
         d, linked, party_repo.list_for_company(d.company_id), original,
         stale=d.id in _stale_ids(docs, [d]),
-        ledgers=ledger_repo.list_for_company(d.company_id) if linked else [])
+        ledgers=ledger_repo.list_for_company(d.company_id) if linked else [],
+        stock_ctx=stock_ctx, perms=frozenset(perms))
+
+
+def _stock_ctx(company_id, company_repo, stock_repo, mapping_repo, party_repo):
+    return stock_inbox.load_context(
+        company_repo=company_repo, stock_repo=stock_repo,
+        mapping_repo=mapping_repo, party_repo=party_repo,
+        company_id=company_id)
 
 
 @router.get("/documents/{document_id}")
@@ -324,7 +344,11 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
                  docs=Depends(get_document_repo),
                  voucher_repo=Depends(get_voucher_repo),
                  party_repo=Depends(get_party_repo),
-                 ledger_repo=Depends(get_ledger_repo)):
+                 ledger_repo=Depends(get_ledger_repo),
+                 company_repo=Depends(get_company_repo),
+                 stock_repo=Depends(get_stock_repo),
+                 mapping_repo=Depends(get_stock_mapping_repo),
+                 perms=Depends(get_permissions)):
     """One document: its reading (``extraction`` as stored, ``invoices`` as the
     inbox shows it), status, the vouchers made from it, whether bridging would
     create each party, why a duplicate was rejected, and whether it is stuck
@@ -332,7 +356,10 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
     d = docs.get(document_id)
     if d is None:          # RLS hides other tenants' rows → they read as 404
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    return _document_detail(d, docs, voucher_repo, party_repo, ledger_repo)
+    return _document_detail(
+        d, docs, voucher_repo, party_repo, ledger_repo,
+        _stock_ctx(d.company_id, company_repo, stock_repo, mapping_repo,
+                   party_repo), perms)
 
 
 @router.put("/documents/{document_id}/extraction", responses={
@@ -355,7 +382,11 @@ def save_reviewed_extraction(
         docs=Depends(get_document_repo),
         voucher_repo=Depends(get_voucher_repo),
         party_repo=Depends(get_party_repo),
-        ledger_repo=Depends(get_ledger_repo)):
+        ledger_repo=Depends(get_ledger_repo),
+        company_repo=Depends(get_company_repo),
+        stock_repo=Depends(get_stock_repo),
+        mapping_repo=Depends(get_stock_mapping_repo),
+        perms=Depends(get_permissions)):
     """Save the human-reviewed reading. Send one entry per stored invoice, in
     the stored order; only printed fields are taken, and tax, journal and
     warnings are recomputed on the server. Existing vouchers are not changed.
@@ -391,7 +422,10 @@ def save_reviewed_extraction(
             "original": {"id": str(exc.original.id),
                          "filename": exc.original.filename,
                          "status": exc.original.status}}) from exc
-    return _document_detail(d, docs, voucher_repo, party_repo, ledger_repo)
+    return _document_detail(
+        d, docs, voucher_repo, party_repo, ledger_repo,
+        _stock_ctx(d.company_id, company_repo, stock_repo, mapping_repo,
+                   party_repo), perms)
 
 
 # ---- discard / re-queue (plan 0008, BE2) -----------------------------------
@@ -498,6 +532,9 @@ def bridge_reviewed_document(
         _read=Depends(require_permission(authz.DOCUMENTS_READ)),
         savepoint=Depends(get_savepoint),
         docs=Depends(get_document_repo),
+        company_repo=Depends(get_company_repo),
+        stock_repo=Depends(get_stock_repo),
+        mapping_repo=Depends(get_stock_mapping_repo),
         voucher_repo=Depends(get_voucher_repo),
         voucher_type_repo=Depends(get_voucher_type_repo),
         ledger_repo=Depends(get_ledger_repo),
@@ -521,7 +558,9 @@ def bridge_reviewed_document(
         document_repo=docs, voucher_repo=voucher_repo,
         voucher_type_repo=voucher_type_repo, ledger_repo=ledger_repo,
         account_group_repo=group_repo, party_repo=party_repo,
-        financial_year_repo=fy_repo, period_repo=period_repo)
+        financial_year_repo=fy_repo, period_repo=period_repo,
+        stock_repo=stock_repo, mapping_repo=mapping_repo,
+        company_repo=company_repo)
     try:
         with use_company(company):
             items = extraction_bridge.bridge_document(

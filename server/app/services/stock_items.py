@@ -24,6 +24,7 @@ from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.company_repo import CompanyRepo
+from app.ports.stock_mapping_repo import StockMappingRepo
 from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
                                   StockItemInUse, StockRepo)
 from app.ports.voucher_repo import DraftLineInput
@@ -158,18 +159,26 @@ def update_item(*, stock_repo: StockRepo, company_id: uuid.UUID,
 
 def delete_item(*, stock_repo: StockRepo, company_id: uuid.UUID,
                 item_id: Any, actor_user_id: Optional[uuid.UUID],
-                audit_repo: Optional[AuditLogRepo] = None) -> None:
+                audit_repo: Optional[AuditLogRepo] = None,
+                mapping_repo: Optional[StockMappingRepo] = None) -> None:
     item = company_item(stock_repo, company_id, item_id)
     stock_repo.lock_items([item.id], exclusive=True)
     in_use = StockConflict(f'"{item.name}" is used in vouchers')
     if stock_repo.used_item_ids(company_id, [item.id]):
         raise in_use
+    # The item's mappings are removed by the DB (ON DELETE CASCADE); list them
+    # first so the one audit row says what went with it (plan 0012b T7).
+    gone = mapping_repo.list_for_item(item.id) if mapping_repo else []
     try:
         stock_repo.delete_item(item.id)
     except StockItemInUse as exc:
         raise in_use from exc
-    _audit(audit_repo, item, ACTION_DELETE, actor_user_id,
-           before=_snapshot(item))
+    before = _snapshot(item)
+    if gone:
+        before["mappings"] = [{"id": str(x.id), "description_key":
+                               x.description_key, "party_id": str(x.party_id)
+                               if x.party_id else None} for x in gone]
+    _audit(audit_repo, item, ACTION_DELETE, actor_user_id, before=before)
 
 
 # --- S6 opening stock ------------------------------------------------------------
