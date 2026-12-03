@@ -60,11 +60,11 @@ describe("stock formatting (strings only)", () => {
 });
 
 describe("stock permissions", () => {
-  it("items need masters:write; opening needs periods:manage", () => {
-    expect(stockAccess("accountant")).toEqual({ writeItems: true, setOpening: false });
-    expect(stockAccess("finance_manager")).toEqual({ writeItems: true, setOpening: true });
-    expect(stockAccess("data_entry_operator")).toEqual({ writeItems: false, setOpening: false });
-    expect(stockAccess("auditor")).toEqual({ writeItems: false, setOpening: false });
+  it("create = stock:write; edit/delete = masters:write; opening = periods:manage", () => {
+    expect(stockAccess("accountant")).toEqual({ createItems: true, writeItems: true, setOpening: false });
+    expect(stockAccess("finance_manager")).toEqual({ createItems: true, writeItems: true, setOpening: true });
+    expect(stockAccess("data_entry_operator")).toEqual({ createItems: true, writeItems: false, setOpening: false });
+    expect(stockAccess("auditor")).toEqual({ createItems: false, writeItems: false, setOpening: false });
   });
 });
 

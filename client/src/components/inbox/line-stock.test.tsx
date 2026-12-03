@@ -155,9 +155,12 @@ describe("actions send the right T3 / T4 / T6 bodies", () => {
     expect(vi.mocked(api.putStockMapping).mock.calls[0][0].party_id).toBeNull();
   });
 
-  it("Forget mapping → T4 with the mapping id", async () => {
+  it("Forget mapping asks first, then → T4 with the mapping id", async () => {
     await show(T1_STOCK);
     await click(button("Forget mapping"));
+    expect(api.deleteStockMapping).not.toHaveBeenCalled();
+    expect($("[data-forget-confirm]")).not.toBeNull();
+    await click(button("Yes, forget"));
     expect(api.deleteStockMapping).toHaveBeenCalledWith("map-1");
   });
 
@@ -221,6 +224,7 @@ describe("refusals show inline", () => {
     vi.mocked(api.deleteStockMapping).mockRejectedValue(new ApiError("x", 404, "Mapping not found"));
     await show(T1_STOCK);
     await click(button("Forget mapping"));
+    await click(button("Yes, forget"));
     expect($('[data-stock-actions] [role="alert"]')?.textContent).toBe("Mapping not found");
   });
 });

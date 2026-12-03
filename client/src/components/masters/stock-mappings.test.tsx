@@ -82,13 +82,17 @@ describe("Mappings list on the Stock page (T5)", () => {
     expect(host.textContent).toContain("No mappings match");
   });
 
-  it("Forget (masters:write) calls T4 and shows a refusal inline", async () => {
+  it("Forget (masters:write) asks first, calls T4 and shows a refusal inline", async () => {
     await mount(<StockItemsView />);
+    await click(button("Forget", rows()[0]));
+    expect(api.deleteStockMapping).not.toHaveBeenCalled();
+    expect(rows()[0].textContent).toContain("Forget for");
     await click(button("Forget", rows()[0]));
     expect(api.deleteStockMapping).toHaveBeenCalledWith("map-1");
     vi.mocked(api.deleteStockMapping).mockRejectedValue(
       new ApiError("x", 403, "Only an accountant can change an existing mapping")
     );
+    await click(button("Forget", rows()[1]));
     await click(button("Forget", rows()[1]));
     expect(host.textContent).toContain("Only an accountant can change an existing mapping");
   });

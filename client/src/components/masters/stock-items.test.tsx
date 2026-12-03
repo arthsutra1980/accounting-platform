@@ -138,8 +138,17 @@ describe("Stock items page (FE2)", () => {
     expect(button("Add item")).toBeTruthy();
   });
 
-  it("is read-only without masters:write", async () => {
+  it("a clerk (stock:write) can add but not edit", async () => {
     auth.role = "data_entry_operator";
+    await mount(<StockItemsView />);
+    expect(button("Add item")).toBeDefined();
+    expect(host.querySelector('[aria-label^="Edit "]')).toBeNull();
+    expect(host.textContent).not.toContain("Read-only");
+    expect(host.textContent).toContain("needs a Masters role");
+  });
+
+  it("is read-only without stock:write", async () => {
+    auth.role = "auditor";
     await mount(<StockItemsView />);
     expect(button("Add item")).toBeUndefined();
     expect(host.querySelector('[aria-label^="Edit "]')).toBeNull();
