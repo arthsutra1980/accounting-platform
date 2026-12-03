@@ -7,7 +7,6 @@ Another company's id is 404.
 """
 from __future__ import annotations
 
-import uuid
 from contextlib import contextmanager
 from typing import Annotated, Any, Optional
 
@@ -26,17 +25,13 @@ from app.services import stock_items as si
 from app.services import stock_valuation as sv
 from app.services import vouchers
 
+from .fy_param import active_company as _company
+from .fy_param import fy_from_query as _fy
 from .security import require_permission, tenant_context
 
 router = APIRouter(prefix="/api/v1", tags=["stock"])
 
 Ctx = Annotated[SessionData, Depends(tenant_context)]
-
-
-def _company(session: SessionData) -> uuid.UUID:
-    if session.active_company_id is None:
-        raise HTTPException(400, "Select a company first")
-    return session.active_company_id
 
 
 @contextmanager
@@ -54,18 +49,6 @@ def _errors():
             opening_balances.OpeningNotEditable,
             corrections.CorrectionError, posting.PostingError) as exc:
         raise HTTPException(409, str(exc)) from exc
-
-
-def _fy(fy_repo, company_id: uuid.UUID, fy_id: Optional[str]):
-    if fy_id:
-        try:
-            fid = uuid.UUID(fy_id)
-        except ValueError as exc:
-            raise HTTPException(404, "Financial year not found") from exc
-    else:
-        fid = None
-    with _errors():
-        return lb.resolve_fy(fy_repo, company_id, fid, today=sv.today_ist())
 
 
 # --- S1 / S2 / S3 / S4 ---------------------------------------------------------
