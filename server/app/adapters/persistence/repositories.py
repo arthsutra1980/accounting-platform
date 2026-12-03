@@ -20,7 +20,7 @@ from typing import Collection, Dict, List, Optional, Tuple
 from sqlalchemy import and_, case, func, null, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.domain import document_status
 from app.domain.clients import fill_state_code
@@ -28,8 +28,9 @@ from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
 from app.ports.company_repo import DuplicateGSTIN
-from app.ports.ledger_entry_repo import (LedgerBalance, LedgerEntryInput,
-                                         NamedEntry, StatementLine)
+from app.ports.ledger_entry_repo import (DayBookRow, LedgerBalance,
+                                         LedgerEntryInput, NamedEntry,
+                                         StatementLine)
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
 from app.ports.stock_mapping_repo import UpsertResult
@@ -51,6 +52,14 @@ def _violated(exc: IntegrityError) -> str:
 # ---------------------------------------------------------------------------
 # ORM -> DTO mappers
 # ---------------------------------------------------------------------------
+def _cancel_contra_ids():
+    """The ids of cancellation contras: every voucher's
+    ``cancelled_by_voucher_id`` (uncorrelated, so evaluated once)."""
+    other = aliased(m.Voucher)
+    return (select(other.cancelled_by_voucher_id)
+            .where(other.cancelled_by_voucher_id.is_not(None)))
+
+
 def _org(o: m.Organization) -> dto.Org:
     return dto.Org(id=o.id, name=o.name, org_type=o.org_type, pan=o.pan,
                    address=o.address, created_at=o.created_at)
@@ -1553,6 +1562,77 @@ class SqlLedgerEntryRepo:
         return [NamedEntry(voucher_id=a, line_no=b, ledger_id=c, ledger_name=d,
                            debit=e, credit=f)
                 for a, b, c, d, e, f in self._s.execute(stmt)]
+
+    @staticmethod
+    def _day_book_filter(stmt, fy_id: uuid.UUID, date_from: date,
+                         date_to: date, q: Optional[str],
+                         include_cancelled: bool):
+        """The Day Book's voucher set (plan 0014 D7/D10) on a statement over
+        ``ledger_entries``. ``q`` is a bound ILIKE parameter with ``\``, ``%``
+        and ``_`` escaped, so it only ever matches literally. It selects whole
+        vouchers, never single lines (the amount stays the voucher's)."""
+        le, v, vt = m.LedgerEntry, m.Voucher, m.VoucherType
+        stmt = (stmt.join(v, v.id == le.voucher_id)
+                .join(vt, vt.id == v.voucher_type_id)
+                .where(le.fy_id == fy_id, le.entry_date >= date_from,
+                       le.entry_date <= date_to))
+        if not include_cancelled:
+            stmt = stmt.where(v.status != "cancelled",
+                              v.id.not_in(_cancel_contra_ids()))
+        if q:
+            escaped = (q.replace("\\", "\\\\").replace("%", "\\%")
+                       .replace("_", "\\_"))
+            pattern = f"%{escaped}%"
+            pl, led, party = aliased(le), aliased(m.Ledger), aliased(m.Party)
+            by_party = (select(pl.voucher_id)
+                        .join(led, led.id == pl.ledger_id)
+                        .join(party, party.id == led.party_id)
+                        .where(pl.fy_id == fy_id,
+                               party.name.ilike(pattern, escape="\\")))
+            stmt = stmt.where(or_(v.number.ilike(pattern, escape="\\"),
+                                  vt.name.ilike(pattern, escape="\\"),
+                                  v.narration.ilike(pattern, escape="\\"),
+                                  v.id.in_(by_party)))
+        return stmt
+
+    def day_book_rows(self, fy_id: uuid.UUID, *, date_from: date,
+                      date_to: date, q: Optional[str],
+                      include_cancelled: bool, limit: int,
+                      offset: int) -> List[DayBookRow]:
+        le, v, vt = m.LedgerEntry, m.Voucher, m.VoucherType
+        # a ledger counts once however many lines it has on the voucher
+        party_ledger = case((m.Ledger.party_id.is_not(None), m.Ledger.id))
+        stmt = select(
+            v.id, v.number, le.entry_date, vt.code, vt.name, v.status,
+            v.narration, func.sum(le.debit),
+            func.count(party_ledger.distinct()), func.max(m.Party.name),
+            v.id.in_(_cancel_contra_ids()), v.reversal_voucher_id,
+            v.reverses_voucher_id, v.cancelled_by_voucher_id)
+        stmt = self._day_book_filter(stmt, fy_id, date_from, date_to, q,
+                                     include_cancelled)
+        stmt = (stmt.join(m.Ledger, m.Ledger.id == le.ledger_id)
+                .outerjoin(m.Party, m.Party.id == m.Ledger.party_id)
+                .group_by(v.id, vt.id, le.entry_date)
+                .order_by(le.entry_date, v.posted_at,
+                          v.number.asc().nulls_last(), v.id)
+                .limit(limit).offset(offset))
+        return [DayBookRow(
+            voucher_id=r[0], number=r[1], entry_date=r[2], type_code=r[3],
+            type_name=r[4], status=r[5], narration=r[6], amount=Decimal(r[7]),
+            parties=r[8], party_name=r[9] if r[8] == 1 else None,
+            is_cancel_contra=bool(r[10]), reversed_by=r[11], reverses=r[12],
+            cancelled_by=r[13]) for r in self._s.execute(stmt)]
+
+    def day_book_totals(self, fy_id: uuid.UUID, *, date_from: date,
+                        date_to: date, q: Optional[str],
+                        include_cancelled: bool) -> Tuple[int, Decimal]:
+        le = m.LedgerEntry
+        stmt = select(func.count(le.voucher_id.distinct()),
+                      func.coalesce(func.sum(le.debit), 0)).select_from(le)
+        stmt = self._day_book_filter(stmt, fy_id, date_from, date_to, q,
+                                     include_cancelled)
+        count, total = self._s.execute(stmt).one()
+        return count, Decimal(total)
 
 
 # ---------------------------------------------------------------------------
