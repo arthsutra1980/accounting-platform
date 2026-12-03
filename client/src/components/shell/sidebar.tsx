@@ -5,14 +5,17 @@ import { usePathname } from "next/navigation";
 import {
   BookOpen,
   BookText,
+  CalendarDays,
   Contact,
   FilePlus2,
   Inbox,
+  Landmark,
   ListTree,
   LogOut,
   Package,
   Scale,
   Settings,
+  TrendingUp,
   Users,
   Zap,
 } from "lucide-react";
@@ -36,6 +39,8 @@ interface NavItem {
   adminOnly?: boolean;
   /** needs vouchers:write (hidden for the auditor) */
   writeOnly?: boolean;
+  /** needs reports:read */
+  reportsOnly?: boolean;
   /** shows the Document inbox count badge */
   inboxBadge?: boolean;
   /** only while the company has stock turned on (K1 `stock_enabled`) */
@@ -71,6 +76,24 @@ const NAV_GROUPS: NavGroup[] = [
       // the mockup's report tabs: Ledger before Trial balance
       { href: "/books/ledger", label: "Ledger", icon: BookText },
       { href: "/books/trial-balance", label: "Trial balance", icon: Scale },
+      {
+        href: "/books/day-book",
+        label: "Day book",
+        icon: CalendarDays,
+        reportsOnly: true,
+      },
+      {
+        href: "/books/profit-and-loss",
+        label: "Profit & Loss",
+        icon: TrendingUp,
+        reportsOnly: true,
+      },
+      {
+        href: "/books/balance-sheet",
+        label: "Balance sheet",
+        icon: Landmark,
+        reportsOnly: true,
+      },
       { href: "/books/vouchers", label: "Vouchers", icon: BookOpen },
       {
         href: "/books/new-entry",
@@ -115,6 +138,7 @@ export function Sidebar() {
   const { data: inboxDocs } = useInboxDocuments(activeCompany?.id ?? null);
   const badge = inboxBadgeCount(inboxDocs);
   const canWrite = useCan("vouchers:write");
+  const canReport = useCan("reports:read");
   const stockOn = useStockEnabled() === true;
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
@@ -195,6 +219,7 @@ export function Sidebar() {
               (i) =>
                 (!i.adminOnly || isAdmin) &&
                 (!i.writeOnly || canWrite) &&
+                (!i.reportsOnly || canReport) &&
                 (!i.stockOnly || stockOn)
             );
             if (items.length === 0) return null;

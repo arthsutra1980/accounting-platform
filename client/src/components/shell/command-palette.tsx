@@ -5,9 +5,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   BookText,
+  CalendarDays,
   Contact,
   FilePlus2,
   Inbox,
+  Landmark,
   ListTree,
   LogOut,
   Package,
@@ -15,6 +17,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  TrendingUp,
   Users,
   Zap,
 } from "lucide-react";
@@ -43,6 +46,7 @@ export function CommandPalette() {
   const router = useRouter();
   const { logout, isAdmin } = useAuth();
   const canWrite = useCan("vouchers:write");
+  const canReport = useCan("reports:read");
   const stockOn = useStockEnabled() === true;
   const clearBatch = useBatch((s) => s.clear);
   const addBatch = useBatch((s) => s.add);
@@ -99,6 +103,28 @@ export function CommandPalette() {
         icon: Scale,
         run: () => router.push("/books/trial-balance"),
       },
+      ...(canReport
+        ? [
+            {
+              id: "day-book",
+              label: "Go to Day book",
+              icon: CalendarDays,
+              run: () => router.push("/books/day-book"),
+            },
+            {
+              id: "profit-and-loss",
+              label: "Go to Profit & Loss",
+              icon: TrendingUp,
+              run: () => router.push("/books/profit-and-loss"),
+            },
+            {
+              id: "balance-sheet",
+              label: "Go to Balance sheet",
+              icon: Landmark,
+              run: () => router.push("/books/balance-sheet"),
+            },
+          ]
+        : []),
       {
         id: "vouchers",
         label: "Go to Vouchers",
@@ -156,7 +182,7 @@ export function CommandPalette() {
       }
     );
     return cmds;
-  }, [router, logout, isAdmin, canWrite, stockOn, clearBatch, addBatch]);
+  }, [router, logout, isAdmin, canWrite, canReport, stockOn, clearBatch, addBatch]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
