@@ -135,19 +135,22 @@ def stock_carry(prior_fy: dto.FinancialYear,
     vals = stock_valuation.stock_valuation(ports.stock_repo, prior_fy,
                                            prior_fy.end_date)
     items = ports.stock_repo.get_items(vals)
-    for iid in sorted(vals, key=lambda i: (items[i].name.lower(), str(i))):
-        v, it = vals[iid], items[iid]
-        if v.close_qty > 0 and v.close_value >= 0:
-            out["items"].append(ItemLineInput(
-                stock_item_id=iid, qty=v.close_qty, unit=it.unit,
-                rate=(v.close_value / v.close_qty).quantize(
-                    Decimal("0.0001"), rounding=ROUND_HALF_UP),
-                value=v.close_value))
-            out["carried"] += v.close_value
-        elif v.close_qty < 0:
-            out["not_carried"].append({"stock_item_id": str(iid),
-                                       "name": it.name,
-                                       "close_qty": sd.fmt_qty(v.close_qty)})
+
+    def by_name(row):
+        return (items[row[0]].name.lower(), str(row[0]))
+
+    for iid, v in sorted(stock_valuation.counted_items(vals), key=by_name):
+        out["items"].append(ItemLineInput(
+            stock_item_id=iid, qty=v.close_qty, unit=items[iid].unit,
+            rate=(v.close_value / v.close_qty).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP),
+            value=v.close_value))
+        out["carried"] += v.close_value
+    for iid, close_qty in sorted(stock_valuation.not_counted(vals),
+                                 key=by_name):
+        out["not_carried"].append({"stock_item_id": str(iid),
+                                   "name": items[iid].name,
+                                   "close_qty": sd.fmt_qty(close_qty)})
     return out
 
 

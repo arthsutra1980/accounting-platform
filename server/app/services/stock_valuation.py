@@ -9,56 +9,32 @@ Every quantity and value is a sum over the immutable ``stock_entries`` (P4):
     statements, whatever the number of items.
   * ``stock_movements`` — S7: opening row, the FY's non-opening rows in a date
     range with a running balance, closing qty.
+  * ``counted_items`` / ``not_counted`` / ``closing_stock_value`` — THE rule for
+    what stock is worth (plan 0014 D3), shared by FY close and the reports so
+    the P&L equals what close credits to Retained Earnings.
 
 ORM-free (P3); runs in the request's RLS-scoped transaction.
 """
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from decimal import Decimal
-from typing import Collection, Dict, List, Optional
+from typing import Collection, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from app.domain import stock as sd
 from app.domain.money import ZERO
 from app.ports import dto
 from app.ports.stock_repo import StockRepo
+# resolve_as_of / today_ist live in fy_dates; re-exported for existing callers.
+from app.services.fy_dates import parse_date as _parse_date
+from app.services.fy_dates import QueryInputError, resolve_as_of, today_ist
 
 MOVEMENTS_CAP = 5000
 TOO_MANY = "Too many entries for one page; choose a shorter date range"
-_IST = timezone(timedelta(hours=5, minutes=30))
 
-
-class StockQueryError(ValueError):
-    """A bad as_of / date range (→ 422)."""
-
-
-def today_ist() -> date:
-    return datetime.now(_IST).date()
-
-
-def resolve_as_of(fy: dto.FinancialYear, raw: Optional[str], *,
-                  today: Optional[date] = None) -> date:
-    """S1 ``as_of``: given → must lie in the FY (else 422); omitted → today in
-    Asia/Kolkata clamped into [FY start, FY end]."""
-    if raw is None or raw == "":
-        d = today or today_ist()
-        return min(max(d, fy.start_date), fy.end_date)
-    d = _parse_date(raw, "as_of")
-    if not (fy.start_date <= d <= fy.end_date):
-        raise StockQueryError(
-            f"as_of must lie in {fy.label} ({fy.start_date.isoformat()} to "
-            f"{fy.end_date.isoformat()})")
-    return d
-
-
-def _parse_date(raw: str, field: str) -> date:
-    try:
-        if not isinstance(raw, str) or len(raw) != 10:
-            raise ValueError
-        return date.fromisoformat(raw)
-    except ValueError as exc:
-        raise StockQueryError(f"{field} must be a date (YYYY-MM-DD)") from exc
+# A bad as_of / date range (→ 422).
+StockQueryError = QueryInputError
 
 
 def stock_valuation(stock_repo: StockRepo, fy: dto.FinancialYear, as_of: date,
@@ -72,6 +48,32 @@ def stock_valuation(stock_repo: StockRepo, fy: dto.FinancialYear, as_of: date,
             open_qty=t.open_qty, open_value=t.open_value, pur_qty=t.pur_qty,
             pur_value=t.pur_value, sold_qty=-t.sales_qty)
     return out
+
+
+def counted_items(vals: Mapping[uuid.UUID, sd.Valuation]
+                  ) -> Iterator[Tuple[uuid.UUID, sd.Valuation]]:
+    """The items whose stock has a value: ``close_qty > 0`` and
+    ``close_value >= 0``."""
+    for iid, v in vals.items():
+        if v.close_qty > 0 and v.close_value >= 0:
+            yield iid, v
+
+
+def not_counted(vals: Mapping[uuid.UUID, sd.Valuation]
+                ) -> List[Tuple[uuid.UUID, Decimal]]:
+    """``[(item_id, close_qty)]`` for items below zero (they count ₹0)."""
+    return [(iid, v.close_qty) for iid, v in vals.items() if v.close_qty < 0]
+
+
+def counted_value(vals: Mapping[uuid.UUID, sd.Valuation]) -> Decimal:
+    """Σ ``close_value`` over ``counted_items``."""
+    return sum((v.close_value for _, v in counted_items(vals)), ZERO)
+
+
+def closing_stock_value(stock_repo: StockRepo, fy: dto.FinancialYear,
+                        as_of: date) -> Decimal:
+    """What the stock is worth at ``as_of`` in ``fy`` (one statement)."""
+    return counted_value(stock_valuation(stock_repo, fy, as_of))
 
 
 _EMPTY = sd.valuation()
