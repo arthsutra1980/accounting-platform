@@ -291,7 +291,10 @@ export function DetailView({
         {detail ? (
           <>
             {detail.invoices.length > 0 ? (
-              <ExtractedFields invoices={detail.invoices} />
+              <ExtractedFields
+                invoices={detail.invoices}
+                documentId={detail.id}
+              />
             ) : (
               <p className="text-[13px] text-muted">
                 No fields have been read from this file.

@@ -165,6 +165,11 @@ export interface DocumentRow {
    * null when unknown (not an invoice, or nothing read yet) — show nothing
    */
   party_is_new: boolean | null;
+  /**
+   * plan 0012b T2: true if any line of any invoice still needs a stock item;
+   * null for non-invoices, no reading or stock off (absent on older payloads)
+   */
+  has_new_item?: boolean | null;
   /** queued/processing and untouched for over 30 min: it may be re-queued */
   stale: boolean;
 }

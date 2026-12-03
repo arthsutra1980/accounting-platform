@@ -37,6 +37,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { FySelect, NoYear, PILL, SearchBox, SELECT, TH, THEAD_ROW } from "./parts";
+import { StockMappings } from "./stock-mappings";
 import {
   DeleteStockItemDialog,
   EditStockItemDialog,
@@ -136,6 +137,7 @@ export function StockItemsView() {
     (years.data && years.data.length === 0) || isNoYear(stock.error);
   const refusal = stockRefusal(stock.error);
   const canWrite = access.writeItems;
+  const canCreate = access.createItems;
 
   const rows = data ? filterStock(data.items, query) : [];
   const current =
@@ -179,7 +181,7 @@ export function StockItemsView() {
           icon={Package}
           title="No stock items yet"
           action={
-            canWrite && (
+            canCreate && (
               <Button size="sm" onClick={() => setOpen({ kind: "new" })}>
                 <Plus className="size-4" /> Add item
               </Button>
@@ -381,7 +383,7 @@ export function StockItemsView() {
               >
                 Opening stock
               </Button>
-              {canWrite && (
+              {canCreate && (
                 <Button size="sm" onClick={() => setOpen({ kind: "new" })}>
                   <Plus className="size-4" /> Add item
                 </Button>
@@ -392,9 +394,16 @@ export function StockItemsView() {
       >
         Closing = opening + purchases − sales, valued at weighted average cost
         for <b className="text-fg">{activeCompany?.name ?? "this company"}</b>.
-        {!canWrite && " Read-only — your role can view stock but not change it."}
+        {!canCreate &&
+          " Read-only — your role can view stock but not change it."}
+        {canCreate &&
+          !canWrite &&
+          " You can add items; editing or deleting them needs a Masters role."}
       </BooksHeader>
       {body}
+      {activeCompany && enabled === true && (
+        <StockMappings items={data?.items ?? []} />
+      )}
       {open?.kind === "new" && <NewStockItemDialog onClose={close} />}
       {open?.kind === "edit" && (
         <EditStockItemDialog item={open.item} onClose={close} />

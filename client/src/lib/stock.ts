@@ -139,10 +139,13 @@ export const stockEnabled = (company: CompanyView | undefined) =>
 
 /**
  * What the caller's role may do with stock (UI mirror; the server enforces):
- * items = masters:write; opening stock = periods:manage; reads = everyone.
+ * create items = stock:write (clerks too, ADR-0031); edit/delete items and
+ * change/forget mappings = masters:write; opening stock = periods:manage;
+ * reads = everyone.
  */
 export function stockAccess(role: Role | null | undefined) {
   return {
+    createItems: can(role, "stock:write"),
     writeItems: can(role, "masters:write"),
     setOpening: can(role, "periods:manage"),
   };

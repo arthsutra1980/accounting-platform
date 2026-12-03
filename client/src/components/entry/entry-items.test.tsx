@@ -217,8 +217,15 @@ describe("New entry — With items (FE5)", () => {
     expect(field<HTMLSelectElement>("gst-0").value).toBe("12");
   });
 
-  it("hides ＋ New item without masters:write", async () => {
+  it("shows ＋ New item to a clerk (stock:write)", async () => {
     auth.role = "data_entry_operator";
+    await mount();
+    await click(modeButton("items"));
+    expect(host.querySelector('[data-new-item="0"]')).not.toBeNull();
+  });
+
+  it("hides ＋ New item without stock:write", async () => {
+    auth.role = "auditor";
     await mount();
     await click(modeButton("items"));
     expect(host.querySelector('[data-new-item="0"]')).toBeNull();

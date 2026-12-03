@@ -212,16 +212,16 @@ export const needsMastersCheck = (d: Pick<DocumentRow, "status" | "kind">) =>
   d.kind === "invoice" && (d.status === "extracted" || d.status === "reviewed");
 
 /**
- * The row's new-party hint, from the list row alone (no detail fetch).
- * `party` follows the list's `party_is_new` (null → nothing), shown only while
- * the file can still be booked. A "new item" marker is hidden until stock
- * masters exist: without them every invoice would show one.
+ * The row's hints, from the list row alone (no detail fetch). `party` follows
+ * the list's `party_is_new` (null → nothing); `item` follows `has_new_item`
+ * (plan 0012b T2, closes D-003: true only when a line needs a stock item;
+ * null/absent → nothing). Both show only while the file can still be booked.
  */
 export function rowIndicators(
-  d: Pick<DocumentRow, "status" | "kind" | "party_is_new">
-): { party: "new" | "known" | null } {
-  if (!needsMastersCheck(d)) return { party: null };
+  d: Pick<DocumentRow, "status" | "kind" | "party_is_new" | "has_new_item">
+): { party: "new" | "known" | null; item: "new" | null } {
+  if (!needsMastersCheck(d)) return { party: null, item: null };
   const party =
     d.party_is_new === true ? "new" : d.party_is_new === false ? "known" : null;
-  return { party };
+  return { party, item: d.has_new_item === true ? "new" : null };
 }

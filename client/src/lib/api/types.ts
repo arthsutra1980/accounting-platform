@@ -184,7 +184,7 @@ export interface DocumentInvoice
   igst: number | null;
   cess: number | null;
   round_off: number | null;
-  items: Pick<
+  items: (Pick<
     LineItem,
     | "description"
     | "hsn_sac"
@@ -193,7 +193,14 @@ export interface DocumentInvoice
     | "rate"
     | "taxable_value"
     | "gst_rate"
-  >[];
+  > & {
+    /** plan 0012b T1: absent on older payloads and non-invoice kinds */
+    stock?: LineStock | null;
+  })[];
+  /** plan 0012b T1: the party the bridge would use; null → it would create one */
+  party_id?: string | null;
+  /** plan 0012b T1: a live (not cancelled) draft exists for this invoice */
+  has_live_draft?: boolean;
   /** null for non-invoice kinds, and without a GSTIN */
   party_gstin_known: boolean | null;
   /** whether bridging would create the party; null for non-invoice kinds */
@@ -968,4 +975,88 @@ export interface FyCloseResult {
   opening_voucher: Voucher | null;
   /** absent from a pre-0012 server */
   stock?: FyCloseStock;
+}
+
+// ——— inbox stock items (plan 0012b, ADR-0031; contract_version 1) ————————
+
+export type LineStockStatus =
+  | "matched"
+  | "needs_item"
+  | "needs_unit"
+  | "needs_qty"
+  | "not_stock";
+export type LineStockVia =
+  | "mapping_party"
+  | "mapping"
+  | "name"
+  | "sac"
+  | "disabled";
+
+/** T1 `invoices[].items[].stock` — every field is the server's decision. */
+export interface LineStock {
+  status: LineStockStatus;
+  /** null for `needs_item` */
+  via: LineStockVia | null;
+  description_key: string;
+  stock_item_id: string | null;
+  stock_item_name: string | null;
+  stock_item_unit: string | null;
+  mapping_id: string | null;
+  mapping_party_id: string | null;
+  can_add_mapping: boolean;
+  can_change_mapping: boolean;
+  message: string | null;
+}
+
+/** T3 body — all four keys are required. */
+export interface StockMappingInput {
+  description: string;
+  /** null = "not a stock item" */
+  stock_item_id: string | null;
+  /** null = company-wide */
+  party_id: string | null;
+  document_id: string | null;
+}
+
+/** T5 row (also in T3/T6 responses). */
+export interface StockMapping {
+  id: string;
+  description_key: string;
+  party_id: string | null;
+  party_name: string | null;
+  stock_item_id: string | null;
+  stock_item_name: string | null;
+  updated_at: string;
+  updated_by_name: string | null;
+  created_by_name: string | null;
+  source_document_id: string | null;
+}
+
+/** T3 response. */
+export interface StockMappingResult {
+  mapping: StockMapping;
+  replaced: StockMapping | null;
+}
+
+/** T5 query. */
+export interface StockMappingsQuery {
+  stockItemId?: string | null;
+  notStock?: boolean;
+  partyId?: string | null;
+}
+
+/** T6 body: the optional keys are left out when not chosen. */
+export interface StockItemFromLineInput {
+  description_key: string;
+  party_scoped: boolean;
+  name?: string;
+  unit?: string;
+  hsn_sac?: string;
+  gst_rate?: string;
+}
+
+/** T6 response. */
+export interface StockItemFromLine {
+  item: StockItemRow;
+  mapping: StockMapping;
 }

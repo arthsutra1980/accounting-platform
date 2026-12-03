@@ -73,8 +73,33 @@ describe("InboxRow", () => {
     expect(a.querySelector('[data-indicator="new-party"]')).not.toBeNull();
     expect(b.querySelector('[data-indicator="known-party"]')).not.toBeNull();
     expect(c.querySelector("[data-indicator$=party]")).toBeNull();
-    // hidden until stock masters exist
+    // no has_new_item on these rows → no marker
     expect(host.querySelector('[data-indicator="new-item"]')).toBeNull();
-    expect(host.textContent).not.toContain("new item");
+  });
+
+  it("shows New item from has_new_item, with or without the party hint (D-003)", async () => {
+    const rows = [
+      row("a", { has_new_item: true, party_is_new: true }),
+      row("b", { has_new_item: true }),
+      row("c", { has_new_item: false, party_is_new: false }),
+      row("d", { has_new_item: null }),
+      row("e", { has_new_item: true, status: "bridged" }),
+    ];
+    act(() => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ul>
+            {rows.map((d) => (
+              <InboxRow key={d.id} doc={d} selected={false} onSelect={() => {}} />
+            ))}
+          </ul>
+        </QueryClientProvider>
+      );
+    });
+    const marks = [...host.querySelectorAll("li")].map(
+      (li) => li.querySelector('[data-indicator="new-item"]')?.textContent ?? null
+    );
+    expect(marks).toEqual(["New item", "New item", null, null, null]);
+    expect(host.querySelector("li")?.textContent).toContain("new party · New item");
   });
 });
