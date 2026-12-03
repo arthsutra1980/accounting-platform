@@ -124,3 +124,27 @@ body {
 ::selection {
   background: var(--brand-subtle);
 }
+
+/* Print (reports, plan 0014): paper is white, no toasts, tables not clipped,
+   amount colours kept. The shell hides sidebar / top bar with `print:hidden`. */
+@media print {
+  html,
+  body {
+    height: auto;
+  }
+  body {
+    background: #ffffff;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  [data-sonner-toaster] {
+    display: none !important;
+  }
+  .overflow-hidden,
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+  tr {
+    break-inside: avoid;
+  }
+}
