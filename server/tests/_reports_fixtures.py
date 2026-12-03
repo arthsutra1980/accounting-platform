@@ -1,5 +1,6 @@
-"""Plan 0014 Fixture A (the plan 0012 V1 numbers), built through the API, plus a
-service-level handle on the committed books. Shared by the report tests."""
+"""Plan 0014 Fixtures A (the plan 0012 V1 numbers) and B (edge cases), built
+through the API, plus a service-level handle on the committed books. Shared by
+the report tests."""
 from __future__ import annotations
 
 import uuid
@@ -76,6 +77,58 @@ class FixtureA:
             "party_ledger_id": party, "items": [
                 {"stock_item_id": item or self.item, "qty": qty,
                  "rate": rate}]})
+
+
+def report(client, path, **params):
+    """The body of ``GET /reports/<path>``."""
+    r = client.get(f"/api/v1/reports/{path}", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()[path.replace("-", "_")]
+
+
+class FixtureB(FixtureA):
+    """Fixture A plus: a cash receipt and cash rent, a sale rounding off by
+    Cr 0.01, P0001 reversed (P0002), an item below zero mid-November, an
+    overdrawn bank and a customer advance."""
+
+    def __init__(self, client):
+        super().__init__(client)
+        rows = client.get("/api/v1/ledgers").json()["ledgers"]
+        self.cash = next(x["id"] for x in rows if x["code"] == "CASH")
+        self.rent = ledger(client, {"kind": "expense", "name": "Rent"})
+        self.bank = ledger(client, {"kind": "bank", "name": "HDFC Current"})
+        self.zed = ledger(client, {"kind": "customer", "name": "Zed Retail",
+                                   "state_code": "29"})
+        self.receipt(self.acme, "100000.00", "2026-12-01")
+        entry(client, {"type": "payment", "fy_id": self.fy,
+                       "date": "2026-12-02", "pay_to": "expense",
+                       "expense_ledger_id": self.rent, "amount": "5000.00",
+                       "cash_bank_ledger_id": self.cash})
+        entry(client, {"type": "sales", "fy_id": self.fy,
+                       "date": "2026-12-02", "party_ledger_id": self.acme,
+                       "taxable_value": "999.99", "gst_rate": "18",
+                       "place_of_supply": "auto"})
+        self.november_before_reversal = report(
+            client, "profit-and-loss", fy_id=self.fy,
+            **{"from": "2026-11-01", "to": "2026-11-30"})
+        reverse(client, self.p1["id"], "2026-12-03")
+        r = client.post("/api/v1/stock-items",
+                        json={"name": "Cable", "gst_rate": "18"})
+        assert r.status_code == 201, r.text
+        self.cable = r.json()["item"]["id"]
+        self.trade("sales", "2026-11-20", "5", "100", item=self.cable)
+        self.trade("purchase", "2026-11-25", "10", "80", item=self.cable)
+        entry(client, {"type": "payment", "fy_id": self.fy,
+                       "date": "2026-12-04", "pay_to": "party",
+                       "party_ledger_id": self.supplier, "amount": "10000.00",
+                       "cash_bank_ledger_id": self.bank})
+        self.receipt(self.zed, "2000.00", "2026-12-05")
+
+    def receipt(self, party, amount, day):
+        return entry(self.client, {
+            "type": "receipt", "fy_id": self.fy, "date": day,
+            "party_ledger_id": party, "amount": amount,
+            "cash_bank_ledger_id": self.cash})
 
 
 @contextmanager
