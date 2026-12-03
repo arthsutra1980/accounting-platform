@@ -19,7 +19,8 @@ export const REGISTRATION_TYPES: RegistrationType[] = [
 ];
 
 /** The editable K2 fields, as the form holds them. */
-export type CompanyForm = Required<CompanyPatch>;
+/** The profile form; `stock_enabled` is a separate switch (plan 0013 D2). */
+export type CompanyForm = Required<Omit<CompanyPatch, "stock_enabled">>;
 const FIELDS: (keyof CompanyForm)[] = [
   "name",
   "gstin",

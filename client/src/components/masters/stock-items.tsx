@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { History, Package, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import {
+  History,
+  Package,
+  Pencil,
+  Plus,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 
 import {
   BooksHeader,
@@ -17,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/errors";
 import type { StockItemRow, StockList, StockStatus } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
+import { useCan } from "@/lib/auth/use-can";
 import { useFinancialYears } from "@/lib/books-queries";
 import { isNoYear } from "@/lib/masters";
 import {
@@ -36,7 +44,15 @@ import {
 } from "@/lib/stock-queries";
 import { cn } from "@/lib/utils";
 
-import { FySelect, NoYear, PILL, SearchBox, SELECT, TH, THEAD_ROW } from "./parts";
+import {
+  FySelect,
+  NoYear,
+  PILL,
+  SearchBox,
+  SELECT,
+  TH,
+  THEAD_ROW,
+} from "./parts";
 import { StockMappings } from "./stock-mappings";
 import {
   DeleteStockItemDialog,
@@ -56,7 +72,8 @@ export function StockStatusPill({ item }: { item: StockItemRow }) {
     <span
       className={cn(
         PILL,
-        STATUS_TONE[item.status as StockStatus] ?? "bg-surface-muted text-muted"
+        STATUS_TONE[item.status as StockStatus] ??
+          "bg-surface-muted text-muted",
       )}
     >
       {statusLabel(item)}
@@ -89,10 +106,15 @@ function Explainer({ item, stock }: { item: StockItemRow; stock: StockList }) {
     <Panel title={`How the ${item.name} figure is worked out`}>
       <div className="space-y-1.5 text-[13.5px] text-fg">
         <p>
-          Opening <b>{formatQty(item.open_qty)} {u}</b> worth{" "}
-          {formatValue(item.open_value)}, plus purchases{" "}
-          <b>{formatQty(item.pur_qty)} {u}</b> worth{" "}
-          {formatValue(item.pur_value)} (taxable value, GST excluded).
+          Opening{" "}
+          <b>
+            {formatQty(item.open_qty)} {u}
+          </b>{" "}
+          worth {formatValue(item.open_value)}, plus purchases{" "}
+          <b>
+            {formatQty(item.pur_qty)} {u}
+          </b>{" "}
+          worth {formatValue(item.pur_value)} (taxable value, GST excluded).
         </p>
         {item.avg_cost === null ? (
           <p>Nothing is available yet, so there is no average cost.</p>
@@ -103,11 +125,22 @@ function Explainer({ item, stock }: { item: StockItemRow; stock: StockList }) {
           </p>
         )}
         <p>
-          Sold <b>{formatQty(item.sold_qty)} {u}</b>, leaving{" "}
-          <b>{formatQty(item.close_qty)} {u}</b>.{" "}
-          {item.status === "negative"
-            ? "That is below zero, so its closing value counts as ₹0."
-            : <>Closing value <b>{formatValue(item.close_value)}</b>.</>}
+          Sold{" "}
+          <b>
+            {formatQty(item.sold_qty)} {u}
+          </b>
+          , leaving{" "}
+          <b>
+            {formatQty(item.close_qty)} {u}
+          </b>
+          .{" "}
+          {item.status === "negative" ? (
+            "That is below zero, so its closing value counts as ₹0."
+          ) : (
+            <>
+              Closing value <b>{formatValue(item.close_value)}</b>.
+            </>
+          )}
         </p>
         <p className="text-[12.5px] text-muted">
           Total closing stock {formatValue(stock.totals.close_value)} as at{" "}
@@ -130,7 +163,10 @@ export function StockItemsView() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [open, setOpen] = useState<Open>(null);
-  const stock = useStockItems({ fyId: fy || null, asOf: asOf || null }, enabled === true);
+  const stock = useStockItems(
+    { fyId: fy || null, asOf: asOf || null },
+    enabled === true,
+  );
   const data = stock.data;
   const fyId = data?.fy_id ?? null;
   const noYear =
@@ -138,19 +174,38 @@ export function StockItemsView() {
   const refusal = stockRefusal(stock.error);
   const canWrite = access.writeItems;
   const canCreate = access.createItems;
+  const canManageCompany = useCan("org:manage");
 
   const rows = data ? filterStock(data.items, query) : [];
   const current =
     data?.items.find((i) => i.id === selected) ?? data?.items[0] ?? null;
 
   let body: React.ReactNode;
-  if (!activeCompany) body = <Card><NoCompany /></Card>;
+  if (!activeCompany)
+    body = (
+      <Card>
+        <NoCompany />
+      </Card>
+    );
   else if (enabled === false)
     body = (
       <Card>
         <EmptyPanel icon={Package} title="Stock is turned off for this company">
-          Turn stock on for the company to keep stock items. Existing stock is
-          still valued and carried at year end.
+          {canManageCompany ? (
+            <>
+              Turn it on in{" "}
+              <Link
+                href="/settings?tab=company"
+                className="font-medium text-brand hover:underline"
+              >
+                Settings → Company
+              </Link>{" "}
+              to keep stock items.
+            </>
+          ) : (
+            "Ask an admin to turn it on in Settings → Company to keep stock items."
+          )}{" "}
+          Existing stock is still valued and carried at year end.
         </EmptyPanel>
       </Card>
     );
@@ -160,8 +215,7 @@ export function StockItemsView() {
         <NoYear what="yet, so there is no stock to value" />
       </Card>
     );
-  else if (refusal)
-    body = <Notice tone="bad">{refusal}</Notice>;
+  else if (refusal) body = <Notice tone="bad">{refusal}</Notice>;
   else if (stock.isError)
     body = (
       <Card>
@@ -236,7 +290,10 @@ export function StockItemsView() {
               <tbody>
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={13} className="px-4 py-4 text-[13px] text-muted">
+                    <td
+                      colSpan={13}
+                      className="px-4 py-4 text-[13px] text-muted"
+                    >
                       No items match “{query.trim()}”.
                     </td>
                   </tr>
@@ -249,7 +306,7 @@ export function StockItemsView() {
                     onClick={() => setSelected(i.id)}
                     className={cn(
                       "cursor-pointer border-b border-line-soft last:border-0 hover:bg-surface-muted",
-                      current?.id === i.id && "bg-brand-subtle/50"
+                      current?.id === i.id && "bg-brand-subtle/50",
                     )}
                   >
                     <td className="px-3 py-2.5">
@@ -277,7 +334,7 @@ export function StockItemsView() {
                       className={cn(
                         NUM,
                         "font-semibold",
-                        i.status === "negative" && "text-danger-fg"
+                        i.status === "negative" && "text-danger-fg",
                       )}
                     >
                       {formatQty(i.close_qty)}
@@ -333,7 +390,9 @@ export function StockItemsView() {
                   <td />
                   <td className={NUM}>{formatValue(data.totals.pur_value)}</td>
                   <td colSpan={3} />
-                  <td className={NUM}>{formatValue(data.totals.close_value)}</td>
+                  <td className={NUM}>
+                    {formatValue(data.totals.close_value)}
+                  </td>
                   <td colSpan={2} />
                 </tr>
               </tfoot>

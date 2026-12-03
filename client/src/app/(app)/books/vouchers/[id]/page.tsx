@@ -19,6 +19,7 @@ import {
   VoucherStatusPill,
 } from "@/components/books/pills";
 import { PostVoucher } from "@/components/books/post-voucher";
+import { VoucherCorrections } from "@/components/books/voucher-corrections";
 import { VoucherItems } from "@/components/books/voucher-items";
 import { VoucherJournal } from "@/components/books/voucher-journal";
 import { ApiError, getDocument, type Voucher } from "@/lib/api";
@@ -73,7 +74,8 @@ export default function VoucherDetailPage() {
   }
 
   const v = voucher.data;
-  const type = types.data?.find((t) => t.id === v.voucher_type_id)?.name;
+  const voucherType = types.data?.find((t) => t.id === v.voucher_type_id);
+  const type = voucherType?.name;
 
   return (
     <div className="space-y-5">
@@ -93,6 +95,7 @@ export default function VoucherDetailPage() {
       </BooksHeader>
 
       <PostVoucher voucher={v} />
+      <VoucherCorrections voucher={v} typeCode={voucherType?.code} />
 
       <Card>
         <VoucherJournal voucher={v} ledgers={ledgerMap(ledgers.data)} />
