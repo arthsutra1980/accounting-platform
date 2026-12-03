@@ -19,8 +19,11 @@ from app.ports.company_repo import CompanyRepo, DuplicateGSTIN
 ENTITY_COMPANY = "company"
 ACTION_COMPANY_UPDATE = "company.update"
 
-EDITABLE_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
-                   "address", "pincode")
+TEXT_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
+               "address", "pincode")
+# plan 0013 D1: the stock feature switch (boolean, not a profile string)
+BOOL_FIELDS = ("stock_enabled",)
+EDITABLE_FIELDS = TEXT_FIELDS + BOOL_FIELDS
 REGISTRATION_TYPES = pf.REGISTRATION_TYPES
 MAX_NAME_LEN = 200
 
@@ -53,7 +56,7 @@ def _snapshot(c: dto.Company) -> dict:
     return {k: getattr(c, k) for k in EDITABLE_FIELDS}
 
 
-def _clean(body: Dict[str, Any]) -> Dict[str, str]:
+def _clean(body: Dict[str, Any]) -> Dict[str, Any]:
     """Validate the field set + types and normalise each value (K2 rules that
     need no other state)."""
     if not isinstance(body, dict):
@@ -63,8 +66,13 @@ def _clean(body: Dict[str, Any]) -> Dict[str, str]:
         raise CompanyInputError(
             f"unknown field(s): {', '.join(unknown)}; editable fields are "
             f"{', '.join(EDITABLE_FIELDS)}")
-    out: Dict[str, str] = {}
+    out: Dict[str, Any] = {}
     for key, value in body.items():
+        if key in BOOL_FIELDS:
+            if not isinstance(value, bool):
+                raise CompanyInputError(f"{key} must be true or false")
+            out[key] = value
+            continue
         if value is None:
             value = ""
         if not isinstance(value, str):

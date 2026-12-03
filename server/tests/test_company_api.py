@@ -93,7 +93,8 @@ def test_patch_422_rules(client):
                  {"gstin": GSTIN_KA, "state_code": "27"},  # conflicts
                  {"registration_type": "SEZ"}, {"pincode": "5600"},
                  {"pan": "123"}, {"state_code": "99"},
-                 {"fy_start": "2026-04-01"}, {"stock_enabled": False},
+                 {"fy_start": "2026-04-01"}, {"stock_enabled": "no"},
+                 {"stock_enabled": None}, {"stock_enabled": 0},
                  {"bogus": 1}, {"name": 5}):
         r = _patch(client, body)
         assert r.status_code == 422, (body, r.text)
@@ -141,3 +142,33 @@ def test_patch_audit_and_permissions(client):
     _signin(other, "acc", "acc@x.com")
     assert other.get("/api/v1/company").status_code == 200
     assert _patch(other, {"address": "B"}).status_code == 403
+
+
+def test_patch_stock_enabled_toggle(client):
+    """Plan 0013 D1: K2 switches stock off/on; audited; stock routes follow."""
+    org_id, company_id = _org_company(client, gstin=GSTIN_MH)
+    assert client.get("/api/v1/company").json()["company"]["stock_enabled"]
+    r = _patch(client, {"stock_enabled": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["company"]["stock_enabled"] is False
+    assert client.get("/api/v1/company").json()["company"][
+        "stock_enabled"] is False
+    r = client.post("/api/v1/stock-items",
+                    json={"name": "Widget", "gst_rate": "18", "unit": "NOS"})
+    assert r.status_code == 409, r.text
+    r = _patch(client, {"stock_enabled": "no"})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "stock_enabled must be true or false"
+    assert _patch(client, {"stock_enabled": True}).status_code == 200
+    assert client.get("/api/v1/company").json()["company"]["stock_enabled"]
+
+    from app import deps
+    from app.adapters.persistence import repositories as repo
+    from app.adapters.persistence.db import set_rls_context
+    with Session(deps.get_engine()) as s, s.begin():
+        set_rls_context(s, uuid.UUID(org_id), uuid.UUID(company_id))
+        rows = repo.SqlAuditLogRepo(s).list_for_company(
+            uuid.UUID(company_id), entity_type="company")
+    flips = [(r.before_json["stock_enabled"], r.after_json["stock_enabled"])
+             for r in rows]
+    assert sorted(flips) == [(False, True), (True, False)]
