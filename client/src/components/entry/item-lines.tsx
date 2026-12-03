@@ -82,7 +82,7 @@ export function ItemLines({
                           On hand {formatQty(item.close_qty)} {item.unit}
                         </span>
                       )}
-                      {access.writeItems && (
+                      {access.createItems && (
                         <button
                           type="button"
                           data-new-item={i}

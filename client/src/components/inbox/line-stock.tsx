@@ -82,6 +82,15 @@ export function StockChip({ stock }: { stock: LineStock }) {
           {stock.message}
         </span>
       )}
+      {(stock.status === "needs_unit" || stock.status === "needs_qty") && (
+        <span
+          data-stock-fix-hint
+          className="basis-full break-words text-[12px] text-muted"
+        >
+          Fix the {stock.status === "needs_unit" ? "unit" : "quantity"} with{" "}
+          <b className="text-fg">✎ Edit OCR</b>.
+        </span>
+      )}
     </span>
   );
 }
@@ -159,7 +168,9 @@ function LineStockActions({
   const put = usePutMapping();
   const forget = useForgetMapping();
   const create = useCreateItemFromLine();
-  const [mode, setMode] = useState<null | "choose" | "create">(null);
+  const [mode, setMode] = useState<null | "choose" | "create" | "forget">(
+    null
+  );
   const [scoped, setScoped] = useState(
     !!invoice.party_id && stock.mapping_party_id !== null
   );
@@ -224,12 +235,40 @@ function LineStockActions({
             type="button"
             className={cn(BTN, "text-danger-fg")}
             disabled={busy}
-            onClick={() =>
-              forget.mutate(stock.mapping_id!, { onSuccess: settle })
-            }
+            onClick={() => setMode(mode === "forget" ? null : "forget")}
           >
             Forget mapping
           </button>
+        )}
+        {mode === "forget" && (
+          <span
+            data-forget-confirm
+            className="inline-flex items-center gap-1.5 text-[12.5px]"
+          >
+            <span className="text-muted">
+              {stock.mapping_party_id
+                ? "Forget this mapping for this party?"
+                : "Forget this mapping for all parties?"}
+            </span>
+            <button
+              type="button"
+              className={cn(BTN, "text-danger-fg")}
+              disabled={busy}
+              onClick={() =>
+                forget.mutate(stock.mapping_id!, { onSuccess: settle })
+              }
+            >
+              Yes, forget
+            </button>
+            <button
+              type="button"
+              className={BTN}
+              disabled={busy}
+              onClick={() => setMode(null)}
+            >
+              Cancel
+            </button>
+          </span>
         )}
         {(acts.choose || acts.create || acts.notStock) && (
           <label

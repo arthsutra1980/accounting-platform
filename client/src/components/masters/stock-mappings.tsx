@@ -35,6 +35,7 @@ export function StockMappings({ items }: { items: StockItemRow[] }) {
     notStock,
   });
   const forget = useForgetMapping();
+  const [confirming, setConfirming] = useState<string | null>(null);
   const rows = mappings.data ?? [];
   const filtered = notStock || !!itemId;
 
@@ -131,17 +132,51 @@ export function StockMappings({ items }: { items: StockItemRow[] }) {
                       </td>
                       <td className="px-3 py-2.5 text-muted">{changedBy(m)}</td>
                       <td className="whitespace-nowrap px-2 py-2 text-right">
-                        {access.writeItems && (
+                        {access.writeItems && confirming === m.id && (
+                          <span
+                            data-forget-confirm
+                            className="inline-flex items-center gap-1.5 text-[12.5px]"
+                          >
+                            <span className="text-muted">
+                              {m.party_id
+                                ? "Forget for this party?"
+                                : "Forget for all parties?"}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={forget.isPending}
+                              aria-label={`Confirm forget mapping ${m.description_key}`}
+                              onClick={() => {
+                                setError(null);
+                                forget.mutate(m.id, {
+                                  onSuccess: (o) => {
+                                    setConfirming(null);
+                                    if (o.kind === "refused") setError(o.message);
+                                  },
+                                });
+                              }}
+                              className="rounded-md px-2 py-1 font-medium text-danger-fg hover:bg-surface-muted disabled:opacity-50"
+                            >
+                              Forget
+                            </button>
+                            <button
+                              type="button"
+                              disabled={forget.isPending}
+                              onClick={() => setConfirming(null)}
+                              className="rounded-md px-2 py-1 font-medium text-muted hover:bg-surface-muted"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        )}
+                        {access.writeItems && confirming !== m.id && (
                           <button
                             type="button"
                             disabled={forget.isPending}
                             aria-label={`Forget mapping ${m.description_key}`}
                             onClick={() => {
                               setError(null);
-                              forget.mutate(m.id, {
-                                onSuccess: (o) =>
-                                  o.kind === "refused" && setError(o.message),
-                              });
+                              setConfirming(m.id);
                             }}
                             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] font-medium text-muted hover:bg-surface-muted hover:text-danger-fg disabled:opacity-50"
                           >
