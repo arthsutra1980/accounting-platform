@@ -45,25 +45,111 @@ export function CompanyTab() {
     return <CompanyEditor company={c} onDone={() => setEditing(false)} />;
 
   return (
+    <div className="space-y-4">
+      <Panel
+        title="Company profile"
+        className="max-w-2xl"
+        aside={
+          canEdit ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setEditing(true)}
+            >
+              <Pencil className="size-3.5" /> Edit
+            </Button>
+          ) : null
+        }
+      >
+        <ReadRow label="Name" value={c.name} />
+        <ReadRow label="GSTIN" value={c.gstin} />
+        <ReadRow label="State" value={stateLabel(c.state_code)} />
+        <ReadRow label="PAN" value={c.pan} />
+        <ReadRow label="Registration" value={c.registration_type} />
+        <ReadRow label="Address" value={c.address} />
+        <ReadRow label="PIN code" value={c.pincode} />
+        <ReadRow label="Financial year starts" value={c.fy_start} />
+      </Panel>
+      <StockSwitch company={c} />
+    </div>
+  );
+}
+
+/**
+ * Plan 0013 D2: the stock feature switch (K2 `stock_enabled`). Turning it
+ * off is confirmed first; data is kept either way.
+ */
+export function StockSwitch({ company }: { company: CompanyProfile }) {
+  const canEdit = useCan("org:manage");
+  const update = useUpdateCompany();
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const on = company.stock_enabled;
+
+  function apply(stock_enabled: boolean) {
+    setError(null);
+    update.mutate(
+      { stock_enabled },
+      {
+        onSuccess: (o) =>
+          o.kind === "refused" ? setError(o.message) : setConfirming(false),
+      },
+    );
+  }
+
+  return (
     <Panel
-      title="Company profile"
+      title="Stock items"
       className="max-w-2xl"
       aside={
-        canEdit ? (
-          <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-            <Pencil className="size-3.5" /> Edit
+        canEdit && !confirming ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={update.isPending}
+            onClick={() => (on ? setConfirming(true) : apply(true))}
+          >
+            {update.isPending && <Loader2 className="size-4 animate-spin" />}
+            {on ? "Turn off" : "Turn on"}
           </Button>
         ) : null
       }
     >
-      <ReadRow label="Name" value={c.name} />
-      <ReadRow label="GSTIN" value={c.gstin} />
-      <ReadRow label="State" value={stateLabel(c.state_code)} />
-      <ReadRow label="PAN" value={c.pan} />
-      <ReadRow label="Registration" value={c.registration_type} />
-      <ReadRow label="Address" value={c.address} />
-      <ReadRow label="PIN code" value={c.pincode} />
-      <ReadRow label="Financial year starts" value={c.fy_start} />
+      <ReadRow label="Stock items" value={on ? "On" : "Off"} />
+      <p className="pt-2 text-[13px] text-muted">
+        {on
+          ? "Items, quantities and stock value are kept for this company."
+          : "Stock items are hidden for this company."}
+      </p>
+      {confirming && (
+        <div className="mt-3 space-y-2 rounded-lg bg-surface-muted px-4 py-3">
+          <p className="text-[13px] text-fg">
+            Turn stock off? Stock items, New entry &ldquo;With items&rdquo; and
+            the inbox item step are hidden. Existing stock stays valued and is
+            carried at year end. You can turn it back on any time.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={update.isPending}
+              onClick={() => setConfirming(false)}
+            >
+              Keep on
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={update.isPending}
+              onClick={() => apply(false)}
+            >
+              {update.isPending && <Loader2 className="size-4 animate-spin" />}
+              Turn stock off
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && <Notice tone="bad">{error}</Notice>}
     </Panel>
   );
 }

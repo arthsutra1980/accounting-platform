@@ -623,6 +623,7 @@ export type CompanyPatch = Partial<
     | "registration_type"
     | "address"
     | "pincode"
+    | "stock_enabled"
   >
 >;
 

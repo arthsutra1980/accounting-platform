@@ -19,7 +19,7 @@ export function Panel({
     <section
       className={cn(
         "rounded-[var(--radius)] border border-border bg-surface p-5 shadow-[var(--shadow-card)]",
-        className
+        className,
       )}
     >
       {(title || aside) && (
@@ -50,7 +50,7 @@ export function Notice({
         "rounded-lg px-3.5 py-2.5 text-[13px]",
         tone === "bad" && "bg-danger-bg text-danger-fg",
         tone === "warn" && "bg-warning-bg text-warning-fg",
-        tone === "muted" && "bg-surface-muted text-muted"
+        tone === "muted" && "bg-surface-muted text-muted",
       )}
     >
       {children}
@@ -84,6 +84,7 @@ export function Dialog({
   disabled,
   error,
   wide,
+  hideCancel,
 }: {
   title: string;
   children?: React.ReactNode;
@@ -96,6 +97,8 @@ export function Dialog({
   error?: string | null;
   /** a wider panel (tables inside the dialog) */
   wide?: boolean;
+  /** no Cancel button — for a result step where nothing is left to cancel */
+  hideCancel?: boolean;
 }) {
   return (
     <div
@@ -114,16 +117,18 @@ export function Dialog({
         onMouseDown={(e) => e.stopPropagation()}
         className={cn(
           "max-h-[90vh] w-full space-y-3 overflow-y-auto rounded-[16px] border border-border bg-surface p-5 shadow-2xl",
-          wide ? "max-w-2xl" : "max-w-md"
+          wide ? "max-w-2xl" : "max-w-md",
         )}
       >
         <h2 className="font-display text-[17px] font-semibold">{title}</h2>
         {children}
         {error && <Notice tone="bad">{error}</Notice>}
         <div className="flex justify-end gap-2 pt-1">
-          <Button type="button" variant="outline" size="sm" onClick={onClose}>
-            Cancel
-          </Button>
+          {!hideCancel && (
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+          )}
           <Button
             type="submit"
             size="sm"

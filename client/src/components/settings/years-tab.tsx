@@ -397,6 +397,7 @@ function CloseDialog({
       <Dialog
         title={`${fy.label} closed`}
         confirmLabel="Done"
+        hideCancel
         onClose={onClose}
         onConfirm={onClose}
       >

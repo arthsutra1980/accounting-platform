@@ -163,11 +163,11 @@ export const postVoucher = (id: string) =>
     unwrapVoucher
   );
 export const cancelVoucher = (id: string, input: CancelVoucherInput) =>
-  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/cancel`, input).then(
+  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/cancel`, input, [409, 422]).then(
     unwrapVoucher
   );
 export const reverseVoucher = (id: string, input: ReverseVoucherInput) =>
-  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/reverse`, input).then(
+  apiPost<OneVoucher>(`/api/v1/vouchers/${id_(id)}/reverse`, input, [409, 422]).then(
     unwrapVoucher
   );
 

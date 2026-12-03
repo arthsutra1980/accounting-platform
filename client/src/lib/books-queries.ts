@@ -37,7 +37,7 @@ export const bookKeys = {
 export function useCompanyQuery<T>(
   parts: readonly unknown[],
   queryFn: () => Promise<T>,
-  enabled = true
+  enabled = true,
 ) {
   const { activeCompany } = useAuth();
   const companyId = activeCompany?.id ?? null;
@@ -55,12 +55,12 @@ export const useTrialBalance = (fyId: string | null) =>
   useCompanyQuery(
     ["trial-balance", fyId],
     () => api.getTrialBalance(fyId!),
-    !!fyId
+    !!fyId,
   );
 
 export const useVouchers = (status?: VoucherStatus) =>
   useCompanyQuery(["vouchers", status ?? "all"], () =>
-    api.listVouchers(status)
+    api.listVouchers(status),
   );
 
 export const useVoucher = (id: string) =>
@@ -79,6 +79,47 @@ export function usePostVoucher() {
       toast.success(`Posted ${voucher.number ?? "voucher"}`),
     // also after a failure: the voucher may have changed under us. The inbox
     // shows voucher statuses, so it goes stale too.
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: bookKeys.all }),
+        qc.invalidateQueries({ queryKey: ["documents"] }),
+      ]),
+  });
+}
+
+/** Cancel / reverse a posted voucher (plan 0013 D3). Refusals are outcomes. */
+export function useCorrectVoucher() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      input:
+        | { kind: "cancel"; id: string; reason: string }
+        | {
+            kind: "reverse";
+            id: string;
+            reason: string;
+            reversal_date: string;
+          },
+    ) =>
+      withReason(
+        input.kind === "cancel"
+          ? api.cancelVoucher(input.id, { reason: input.reason })
+          : api.reverseVoucher(input.id, {
+              reason: input.reason,
+              reversal_date: input.reversal_date,
+            }),
+      ),
+    // cancel answers the original (now cancelled); reverse answers the new
+    // reversal voucher
+    onSuccess: (outcome, input) => {
+      if (outcome.kind !== "done") return;
+      const number = outcome.value.number ?? "";
+      toast.success(
+        input.kind === "cancel"
+          ? `Cancelled ${number}`.trim()
+          : `Reversed — reversal voucher ${number} posted`.replace("  ", " "),
+      );
+    },
     onSettled: () =>
       Promise.all([
         qc.invalidateQueries({ queryKey: bookKeys.all }),
@@ -135,7 +176,9 @@ function useDebounced(value: string | null, ms: number): string | null {
 export function useEntryPreview(intent: EntryIntent | null) {
   const key = intent ? JSON.stringify(intent) : null;
   const settledKey = useDebounced(key, PREVIEW_DEBOUNCE_MS);
-  const settled: EntryIntent | null = settledKey ? JSON.parse(settledKey) : null;
+  const settled: EntryIntent | null = settledKey
+    ? JSON.parse(settledKey)
+    : null;
   const { activeCompany } = useAuth();
   const companyId = activeCompany?.id ?? null;
   const query = useQuery({
@@ -162,7 +205,7 @@ export function useCreateLedger() {
       const key = [...bookKeys.company(activeCompany?.id ?? null), "ledgers"];
       // in the list at once, so the picker can select it before the refetch
       qc.setQueryData<Ledger[]>(key, (old) =>
-        old ? [...old, outcome.ledger] : [outcome.ledger]
+        old ? [...old, outcome.ledger] : [outcome.ledger],
       );
       return qc.invalidateQueries({ queryKey: key });
     },
@@ -211,7 +254,7 @@ export const usePeriods = (fyId: string | null) =>
 /** Any FY/period change: years, periods, opening and the books' status. */
 function usePeriodMutation<I, T>(
   fn: (input: I) => Promise<T>,
-  success?: (input: I) => string
+  success?: (input: I) => string,
 ) {
   const qc = useQueryClient();
   return useMutation({
@@ -226,21 +269,21 @@ function usePeriodMutation<I, T>(
 export const useSetUpYear = () =>
   usePeriodMutation(
     (input: FinancialYearInput) => api.createFinancialYear(input),
-    (input) => `${input.label} created`
+    (input) => `${input.label} created`,
   );
 
 export const usePeriodLock = () =>
   usePeriodMutation(
     (i: { fyId: string; month: number; lock: boolean; reason?: string }) =>
       (i.lock ? api.lockPeriod : api.unlockPeriod)(i.fyId, i.month, i.reason),
-    (i) => (i.lock ? "Month locked" : "Month unlocked")
+    (i) => (i.lock ? "Month locked" : "Month unlocked"),
   );
 
 export const useCloseYear = () =>
   usePeriodMutation(
     (i: { fyId: string; newFyId: string }) =>
       api.closeFinancialYear(i.fyId, i.newFyId),
-    () => "Year closed; opening balances carried forward"
+    () => "Year closed; opening balances carried forward",
   );
 
 export const useFinalLockYear = () =>
@@ -250,7 +293,7 @@ export const useFinalLockYear = () =>
         confirm_label: i.confirm_label,
         reason: i.reason,
       }),
-    () => "Year finally locked"
+    () => "Year finally locked",
   );
 
 /** K7 */
@@ -258,7 +301,7 @@ export const useOpeningBalances = (fyId: string | null) =>
   useCompanyQuery(
     ["opening-balances", fyId],
     () => api.getOpeningBalances(fyId!),
-    !!fyId
+    !!fyId,
   );
 
 /** K8 — the response (with the server's difference) replaces the cached K7. */
@@ -271,8 +314,12 @@ export function useSetOpeningBalances(fyId: string | null) {
     onSuccess: (outcome) => {
       if (outcome.kind !== "done") return;
       qc.setQueryData(
-        [...bookKeys.company(activeCompany?.id ?? null), "opening-balances", fyId],
-        outcome.value
+        [
+          ...bookKeys.company(activeCompany?.id ?? null),
+          "opening-balances",
+          fyId,
+        ],
+        outcome.value,
       );
       toast.success("Opening balances saved");
     },
