@@ -46,6 +46,12 @@ export function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
     return { group: "Masters", crumbs: [{ label: "Parties" }] };
   if (pathname === "/books/trial-balance")
     return { group: "Books", crumbs: [{ label: "Trial balance" }] };
+  if (pathname === "/books/day-book")
+    return { group: "Books", crumbs: [{ label: "Day book" }] };
+  if (pathname === "/books/profit-and-loss")
+    return { group: "Books", crumbs: [{ label: "Profit & Loss" }] };
+  if (pathname === "/books/balance-sheet")
+    return { group: "Books", crumbs: [{ label: "Balance sheet" }] };
   if (pathname === "/books/vouchers")
     return { group: "Books", crumbs: [{ label: "Vouchers" }] };
   if (pathname === "/books/new-entry")

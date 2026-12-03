@@ -45,12 +45,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex h-dvh overflow-hidden">
-      <Sidebar />
+    // print: no chrome, and the page grows instead of scrolling inside <main>
+    <div className="flex h-dvh overflow-hidden print:block print:h-auto print:overflow-visible">
+      <div className="contents print:hidden">
+        <Sidebar />
+      </div>
       <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar />
-        <main className="relative flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
+        <div className="contents print:hidden">
+          <Topbar />
+        </div>
+        <main className="relative flex-1 overflow-y-auto print:overflow-visible">
+          <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8 print:max-w-none print:p-0">
             {children}
           </div>
         </main>

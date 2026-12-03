@@ -13,11 +13,17 @@ export type EngineAction =
   | "fy:finalize"
   | "org:manage"
   | "masters:write"
+  // plan 0014: Day Book, Profit & Loss, Balance Sheet
+  | "reports:read"
   // plan 0012b: create stock items + add a mapping to a line that has none
   | "stock:write";
 
 // every role but the auditor may change documents (discard, re-queue, edit)
-const MAKER: EngineAction[] = ["documents:write", "vouchers:write"];
+const MAKER: EngineAction[] = [
+  "documents:write",
+  "vouchers:write",
+  "reports:read",
+];
 // masters:write (plan 0011 M10): accountant and above; never the data-entry
 // operator or the auditor (mockup: clerks read Masters only)
 const CHECKER: EngineAction[] = [
@@ -38,7 +44,7 @@ const ALLOWED: Record<Role, EngineAction[]> = {
   finance_manager: CHECKER,
   accountant: [...MAKER, "masters:write", "stock:write"],
   data_entry_operator: [...MAKER, "stock:write"],
-  auditor: [],
+  auditor: ["reports:read"],
 };
 
 export function can(role: Role | null | undefined, action: EngineAction) {
