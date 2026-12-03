@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date as date_t
 from datetime import datetime
 from decimal import Decimal
-from typing import Collection, List, Optional, Protocol
+from typing import Collection, List, Optional, Protocol, Tuple
 
 from .dto import LedgerEntry
 
@@ -65,6 +65,29 @@ class NamedEntry:
     ledger_name: str
     debit: Decimal
     credit: Decimal
+
+
+@dataclass(frozen=True)
+class DayBookRow:
+    """One voucher with journal entries in a date range (the Day Book, plan
+    0014 R1). ``amount`` is the voucher's Σ journal debit; ``parties`` counts
+    the distinct party ledgers on its lines; ``party_name`` is set only when
+    that count is 1."""
+
+    voucher_id: uuid.UUID
+    number: Optional[str]
+    entry_date: date_t
+    type_code: str
+    type_name: str
+    status: str
+    narration: Optional[str]
+    amount: Decimal
+    parties: int
+    party_name: Optional[str]
+    is_cancel_contra: bool              # some voucher's cancelled_by_voucher_id
+    reversed_by: Optional[uuid.UUID]
+    reverses: Optional[uuid.UUID]
+    cancelled_by: Optional[uuid.UUID]
 
 
 @dataclass(frozen=True)
@@ -143,4 +166,23 @@ class LedgerEntryRepo(Protocol):
                       ) -> List[NamedEntry]:
         """Every posted line of these vouchers with its ledger name, ordered
         by voucher then line_no (one query)."""
+        ...
+
+    def day_book_rows(self, fy_id: uuid.UUID, *, date_from: date_t,
+                      date_to: date_t, q: Optional[str],
+                      include_cancelled: bool, limit: int,
+                      offset: int) -> List[DayBookRow]:
+        """One page of the vouchers with entries in the FY dated
+        ``date_from..date_to``, ordered by date, ``posted_at``, number (NULLs
+        last), id — ONE query. ``q`` is a literal substring (no wildcards),
+        matched case-insensitively against voucher number, type name,
+        narration and party names. ``include_cancelled=False`` drops cancelled
+        vouchers and cancellation contras."""
+        ...
+
+    def day_book_totals(self, fy_id: uuid.UUID, *, date_from: date_t,
+                        date_to: date_t, q: Optional[str],
+                        include_cancelled: bool) -> Tuple[int, Decimal]:
+        """``(voucher count, Σ journal debit)`` over the whole set
+        ``day_book_rows`` pages through — ONE aggregate query."""
         ...

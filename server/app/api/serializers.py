@@ -428,3 +428,92 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
         "stock_masters": "deferred",
         "duplicate": duplicate,
     }
+
+
+# --- reports (plan 0014, contract R1-R3). Money is already 2 dp -----------------
+def _opt_str(value):
+    return None if value is None else str(value)
+
+
+def day_book_dict(book) -> dict:
+    """R1; ``book`` is app.services.reports.DayBook."""
+    return {
+        "fy_id": str(book.fy_id), "from": book.date_from.isoformat(),
+        "to": book.date_to.isoformat(), "q": book.q,
+        "include_cancelled": book.include_cancelled, "page": book.page,
+        "page_size": book.page_size, "count": book.count,
+        "total": str(book.total),
+        "vouchers": [{
+            "id": str(v.id), "number": v.number, "date": v.date.isoformat(),
+            "type_code": v.type_code, "type_name": v.type_name,
+            "status": v.status, "role": v.role, "party": v.party,
+            "parties": v.parties, "narration": v.narration,
+            "amount": str(v.amount), "reversed_by": _opt_str(v.reversed_by),
+            "reverses": _opt_str(v.reverses),
+            "cancelled_by": _opt_str(v.cancelled_by)} for v in book.vouchers]}
+
+
+def _not_counted(rows) -> list:
+    return [{"stock_item_id": str(x.stock_item_id), "name": x.name,
+             "close_qty": sd.fmt_qty(x.close_qty)} for x in rows]
+
+
+def _pnl_section(section) -> dict:
+    return {"total": str(section.total), "ledgers": [
+        {"ledger_id": str(x.ledger_id), "name": x.name, "code": x.code,
+         "amount": str(x.amount)} for x in section.ledgers]}
+
+
+def profit_and_loss_dict(report) -> dict:
+    """R2; ``report`` is app.services.reports.ProfitAndLossReport."""
+    p = report.statement
+    return {
+        "fy_id": str(report.fy_id), "from": report.date_from.isoformat(),
+        "to": report.date_to.isoformat(),
+        "revenue": _pnl_section(p.revenue),
+        "direct_incomes": _pnl_section(p.direct_incomes),
+        "opening_stock": str(p.opening_stock),
+        "purchases": _pnl_section(p.purchases),
+        "direct_expenses": _pnl_section(p.direct_expenses),
+        "closing_stock": str(p.closing_stock), "cogs": str(p.cogs),
+        "gross_profit": str(p.gross_profit),
+        "other_incomes": _pnl_section(p.other_incomes),
+        "indirect_expenses": _pnl_section(p.indirect_expenses),
+        "net_profit": str(p.net_profit),
+        "gross_margin_pct": _opt_str(p.gross_margin_pct),
+        "net_margin_pct": _opt_str(p.net_margin_pct),
+        "stock_tracking": report.stock_tracking,
+        "stock_not_counted": _not_counted(report.stock_not_counted)}
+
+
+def _sheet_group(g) -> dict:
+    return {
+        "group_id": str(g.group_id), "name": g.name, "moved": g.moved,
+        "amount": str(g.amount), "party_total": str(g.party_total),
+        "ledgers": [{
+            "ledger_id": str(x.ledger_id), "name": x.name, "code": x.code,
+            "amount": str(x.amount), "is_party": x.is_party,
+            "source": x.source} for x in g.ledgers],
+        "children": [_sheet_group(c) for c in g.children]}
+
+
+def _sheet_side(side) -> dict:
+    return {"total": str(side.total),
+            "groups": [_sheet_group(g) for g in side.groups]}
+
+
+def balance_sheet_dict(report) -> dict:
+    """R3; ``report`` is app.services.reports.BalanceSheetReport."""
+    b = report.sheet
+    return {
+        "fy_id": str(report.fy_id), "as_of": report.as_of.isoformat(),
+        "assets": _sheet_side(b.assets),
+        "liabilities": _sheet_side(b.liabilities),
+        "equity": _sheet_side(b.equity),
+        "current_profit": str(b.current_profit),
+        "closing_stock": str(b.closing_stock),
+        "equity_and_liabilities_total": str(b.equity_and_liabilities_total),
+        "balanced": b.balanced, "difference": str(b.difference),
+        "opening_difference": str(b.opening_difference),
+        "stock_tracking": report.stock_tracking,
+        "stock_not_counted": _not_counted(report.stock_not_counted)}
