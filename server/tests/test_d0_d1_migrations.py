@@ -25,6 +25,7 @@ _CAPITAL = "a2d7e4b9c013"       # plan 0010 BE10 data backfill
 _MASTERS = "c7e3f1a9b2d4"       # plan 0011 BE2 case-insensitive names + GSTIN
 _STOCK = "e8b4d2f6a1c3"         # plan 0012 BE1 stock core
 _MAPPINGS = "b7c4e9a2d6f1"      # plan 0012b BE1 stock_item_mappings
+_STOCK_GROUPS = "d2a6f8c4b1e7"  # plan 0015 B2 stock_groups
 
 
 def _tenant_ids():
@@ -73,7 +74,8 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_MAPPINGS]
+    assert scripts.get_heads() == [_STOCK_GROUPS]
+    assert scripts.get_revision(_STOCK_GROUPS).down_revision == _MAPPINGS
     assert scripts.get_revision(_MAPPINGS).down_revision == _STOCK
     assert scripts.get_revision(_STOCK).down_revision == _MASTERS
     assert scripts.get_revision(_MASTERS).down_revision == _CAPITAL

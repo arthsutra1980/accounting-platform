@@ -206,6 +206,20 @@ class StockItem:
     reorder_level: Optional[Decimal]
     created_by: Optional[uuid.UUID] = None
     created_at: Optional[datetime] = None
+    group_id: Optional[uuid.UUID] = None           # stock group (plan 0015)
+
+
+@dataclass(frozen=True)
+class StockGroup:
+    """A stock group (plan 0015, ADR-0035). ``hsn_sac`` / ``gst_rate`` are the
+    defaults copied into items created in it."""
+    id: uuid.UUID
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+    parent_id: Optional[uuid.UUID]
+    name: str
+    hsn_sac: Optional[str]
+    gst_rate: Optional[Decimal]
 
 
 @dataclass(frozen=True)

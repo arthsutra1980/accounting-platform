@@ -659,6 +659,39 @@ class VoucherLine(Base):
 # Stock core (plan 0012, ADR-0030): items master, draft item lines (mutable with
 # their voucher) and the immutable signed stock journal written at POST.
 # ---------------------------------------------------------------------------
+class StockGroup(Base):
+    """A node in a company's stock-group tree (plan 0015, ADR-0035). ``name`` is
+    stored NFC-normalised, unique per company case-insensitively. ``hsn_sac`` /
+    ``gst_rate`` are defaults copied into items created in the group. The
+    composite parent FK keeps the tree inside the company."""
+
+    __tablename__ = "stock_groups"
+    __table_args__ = (
+        UniqueConstraint("company_id", "id",
+                         name="uq_stock_groups_company_id_id"),
+        ForeignKeyConstraint(
+            ["company_id", "parent_id"],
+            ["stock_groups.company_id", "stock_groups.id"],
+            name="fk_stock_groups_company_parent", ondelete="RESTRICT"),
+        Index("uq_stock_groups_company_lower_name", "company_id",
+              text("lower(name)"), unique=True),
+        Index("ix_stock_groups_company_parent", "company_id", "parent_id"),
+        CheckConstraint("gst_rate >= 0", name="gst_rate"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    parent_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    hsn_sac: Mapped[Optional[str]] = mapped_column(String(8))
+    gst_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class StockItem(Base):
     """A stock item of a company. ``name`` is stored NFC-normalised (see
     ``app.domain.stock``) and unique per company case-insensitively.
@@ -669,6 +702,11 @@ class StockItem(Base):
     __tablename__ = "stock_items"
     __table_args__ = (
         UniqueConstraint("company_id", "id", name="uq_stock_items_company_id_id"),
+        ForeignKeyConstraint(
+            ["company_id", "group_id"],
+            ["stock_groups.company_id", "stock_groups.id"],
+            name="fk_stock_items_company_group", ondelete="RESTRICT"),
+        Index("ix_stock_items_company_group", "company_id", "group_id"),
         Index("uq_stock_items_company_lower_name", "company_id",
               text("lower(name)"), unique=True),
         CheckConstraint("gst_rate >= 0", name="gst_rate"),
@@ -680,6 +718,7 @@ class StockItem(Base):
     org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
     company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    group_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
     unit: Mapped[str] = mapped_column(String(8), nullable=False,
                                       server_default=text("'NOS'"))
     hsn_sac: Mapped[Optional[str]] = mapped_column(String(8))

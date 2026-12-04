@@ -35,6 +35,7 @@ from app.ports.ledger_entry_repo import (DayBookRow, LedgerBalance,
                                          StatementLine)
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
+from app.ports.stock_group_repo import DuplicateStockGroupName, StockGroupInUse
 from app.ports.stock_mapping_repo import UpsertResult
 from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
                                   ItemTotals, MovementRow, StockEntryInput,
@@ -131,7 +132,14 @@ def _stock_item(x: m.StockItem) -> dto.StockItem:
         id=x.id, org_id=x.org_id, company_id=x.company_id, name=x.name,
         unit=x.unit, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
         reorder_level=x.reorder_level, created_by=x.created_by,
-        created_at=x.created_at)
+        created_at=x.created_at, group_id=x.group_id)
+
+
+def _stock_group(x: m.StockGroup) -> dto.StockGroup:
+    return dto.StockGroup(
+        id=x.id, org_id=x.org_id, company_id=x.company_id,
+        parent_id=x.parent_id, name=x.name, hsn_sac=x.hsn_sac,
+        gst_rate=x.gst_rate)
 
 
 def _stock_mapping(x: m.StockItemMapping) -> dto.StockMapping:
@@ -1801,6 +1809,79 @@ class SqlStockMappingRepo:
         return True
 
 
+class SqlStockGroupRepo:
+    """Stock groups (plan 0015). RLS scopes every statement to the active
+    company."""
+
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def lock_company(self, company_id: uuid.UUID) -> None:
+        self._s.execute(select(m.Company.id).where(m.Company.id == company_id)
+                        .with_for_update(key_share=True))
+
+    def get(self, group_id: uuid.UUID) -> Optional[dto.StockGroup]:
+        x = self._s.get(m.StockGroup, group_id)
+        return _stock_group(x) if x else None
+
+    def list_for_company(self,
+                         company_id: uuid.UUID) -> List[dto.StockGroup]:
+        stmt = (select(m.StockGroup)
+                .where(m.StockGroup.company_id == company_id)
+                .order_by(func.lower(m.StockGroup.name), m.StockGroup.id))
+        return [_stock_group(x) for x in self._s.scalars(stmt)]
+
+    def _save(self, x: m.StockGroup, changes: dict) -> None:
+        name = changes.get("name", x.name)
+        try:
+            with self._s.begin_nested():
+                for k, v in changes.items():
+                    setattr(x, k, v)
+                self._s.add(x)
+                self._s.flush()
+        except IntegrityError as exc:
+            if _violated(exc) == "uq_stock_groups_company_lower_name":
+                raise DuplicateStockGroupName(name) from exc
+            raise
+
+    def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
+               parent_id: Optional[uuid.UUID], name: str,
+               hsn_sac: Optional[str], gst_rate: Optional[Decimal],
+               created_by: Optional[uuid.UUID]) -> dto.StockGroup:
+        x = m.StockGroup(org_id=org_id, company_id=company_id,
+                         parent_id=parent_id, name=name, hsn_sac=hsn_sac,
+                         gst_rate=gst_rate, created_by=created_by)
+        self._save(x, {})
+        self._s.refresh(x)
+        return _stock_group(x)
+
+    def update(self, group_id: uuid.UUID, changes: dict) -> dto.StockGroup:
+        x = self._s.get(m.StockGroup, group_id)
+        if x is None:
+            raise LookupError(f"stock group {group_id} not found")
+        self._save(x, changes)
+        self._s.refresh(x)
+        return _stock_group(x)
+
+    def delete(self, group_id: uuid.UUID) -> None:
+        x = self._s.get(m.StockGroup, group_id)
+        if x is None:
+            return
+        try:
+            with self._s.begin_nested():
+                self._s.delete(x)
+                self._s.flush()
+        except IntegrityError as exc:      # the RESTRICT foreign keys
+            raise StockGroupInUse(str(group_id)) from exc
+
+    def item_counts(self, company_id: uuid.UUID) -> Dict[uuid.UUID, int]:
+        stmt = (select(m.StockItem.group_id, func.count())
+                .where(m.StockItem.company_id == company_id,
+                       m.StockItem.group_id.is_not(None))
+                .group_by(m.StockItem.group_id))
+        return {gid: n for gid, n in self._s.execute(stmt)}
+
+
 class SqlStockRepo:
     """Stock items + the append-only stock journal (plan 0012). RLS scopes
     every statement to the active company."""
@@ -1840,10 +1921,12 @@ class SqlStockRepo:
     def create_item(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                     name: str, unit: str, hsn_sac: Optional[str],
                     gst_rate: Decimal, reorder_level: Optional[Decimal],
-                    created_by: Optional[uuid.UUID]) -> dto.StockItem:
+                    created_by: Optional[uuid.UUID],
+                    group_id: Optional[uuid.UUID] = None) -> dto.StockItem:
         x = m.StockItem(org_id=org_id, company_id=company_id, name=name,
                         unit=unit, hsn_sac=hsn_sac, gst_rate=gst_rate,
-                        reorder_level=reorder_level, created_by=created_by)
+                        reorder_level=reorder_level, created_by=created_by,
+                        group_id=group_id)
         self._flush_named(x, name)
         self._s.refresh(x)
         return _stock_item(x)

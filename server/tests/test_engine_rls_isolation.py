@@ -62,7 +62,9 @@ ENGINE_TABLES = (
     "voucher_lines", "ledger_entries", "audit_logs",
     # plan 0012 — stock items, draft item lines, the immutable stock journal
     "stock_items", "voucher_item_lines", "stock_entries",
-    "stock_item_mappings")
+    "stock_item_mappings",
+    # plan 0015 — stock groups
+    "stock_groups")
 _IMMUTABLE = ("ledger_entries", "stock_entries")
 # every table under tenant RLS: the engine's, plus the documents they come from
 TENANT_TABLES = ENGINE_TABLES + ("documents",)
@@ -141,10 +143,13 @@ def _populate(db, org_id, company_id):
 
     # plan 0012: an item + a posted purchase with an item line (stock row)
     stock = repo.SqlStockRepo(db)
+    group = repo.SqlStockGroupRepo(db).create(
+        org_id=org_id, company_id=company_id, parent_id=None, name="Steel",
+        hsn_sac=None, gst_rate=None, created_by=None)
     item = stock.create_item(org_id=org_id, company_id=company_id,
                              name="Widget", unit="NOS", hsn_sac=None,
                              gst_rate=Decimal("18"), reorder_level=None,
-                             created_by=None)
+                             created_by=None, group_id=group.id)
     nominal = ledgers.find_by_name(company_id, cfg.purchase_ledger(18.0))
     stocked = vouchers.create_draft(
         repo.SqlVoucherRepo(db), org_id=org_id, company_id=company_id,
