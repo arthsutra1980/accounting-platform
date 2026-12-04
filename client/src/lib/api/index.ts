@@ -43,6 +43,9 @@ import type {
   ReviewedInvoice,
   StockItemFromLine,
   StockItemFromLineInput,
+  StockGroup,
+  StockGroupInput,
+  StockGroupPatch,
   StockItemInput,
   StockItemPatch,
   StockItemRow,
@@ -407,12 +410,15 @@ export const deleteAccountGroup = (groupId: string) =>
 export interface StockQuery {
   fyId?: string | null;
   asOf?: string | null;
+  /** plan 0015: that stock group and everything under it */
+  groupId?: string | null;
 }
 /** S1 — 409 (no FY) / 422 (as_of outside the FY). */
 export const getStockItems = (q: StockQuery = {}) => {
   const params = new URLSearchParams();
   if (q.fyId) params.set("fy_id", q.fyId);
   if (q.asOf) params.set("as_of", q.asOf);
+  if (q.groupId) params.set("group_id", q.groupId);
   const qs = params.toString();
   return apiFetch<{ stock: StockList }>(
     `/api/v1/stock-items${qs ? `?${qs}` : ""}`,
@@ -441,6 +447,36 @@ export const deleteStockItem = (itemId: string) =>
     { method: "DELETE" },
     MASTERS_REFUSALS
   );
+// ——— Stock groups (plan 0015 SG1–SG4, ADR-0035) ———————————————————
+/** SG1 — ordered by name; 409 when stock is off. */
+export const listStockGroups = () =>
+  apiFetch<{ stock_groups: StockGroup[] }>(
+    "/api/v1/stock-groups",
+    undefined,
+    [409]
+  ).then((r) => r.stock_groups);
+/** SG2 — 409 (name taken) / 422. */
+export const createStockGroup = (input: StockGroupInput) =>
+  apiPost<{ stock_group: StockGroup }>(
+    "/api/v1/stock-groups",
+    input,
+    MASTERS_REFUSALS
+  ).then((r) => r.stock_group);
+/** SG3 — only the changed keys. */
+export const updateStockGroup = (groupId: string, patch: StockGroupPatch) =>
+  apiFetch<{ stock_group: StockGroup }>(
+    `/api/v1/stock-groups/${id_(groupId)}`,
+    jsonInit("PATCH", patch),
+    MASTERS_REFUSALS
+  ).then((r) => r.stock_group);
+/** SG4 — 204; refused (409) while it has items or sub-groups. */
+export const deleteStockGroup = (groupId: string) =>
+  apiFetch<void>(
+    `/api/v1/stock-groups/${id_(groupId)}`,
+    { method: "DELETE" },
+    MASTERS_REFUSALS
+  );
+
 /** S6 GET — the earliest FY's opening stock. */
 export const getOpeningStock = () =>
   apiFetch<{ opening_stock: OpeningStock }>(

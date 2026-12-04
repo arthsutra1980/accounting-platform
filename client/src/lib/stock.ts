@@ -178,6 +178,8 @@ export interface StockItemForm {
   hsn_sac: string;
   gst_rate: string;
   reorder_level: string;
+  /** "" = no group */
+  group_id: string;
 }
 
 export const emptyStockItemForm = (): StockItemForm => ({
@@ -186,6 +188,7 @@ export const emptyStockItemForm = (): StockItemForm => ({
   hsn_sac: "",
   gst_rate: "18",
   reorder_level: "",
+  group_id: "",
 });
 
 /** Trailing-zero-free reorder ("5.000" → "5") so an untouched field compares equal. */
@@ -195,6 +198,7 @@ export const stockItemForm = (i: StockItemRow): StockItemForm => ({
   hsn_sac: i.hsn_sac ?? "",
   gst_rate: i.gst_rate,
   reorder_level: i.reorder_level ? formatQty(i.reorder_level).replace(/,/g, "") : "",
+  group_id: i.group_id ?? "",
 });
 
 /** The first thing wrong with the form, or null (server re-validates all). */
@@ -218,6 +222,11 @@ export function stockItemInput(form: StockItemForm): StockItemInput {
   };
   if (form.hsn_sac.trim()) input.hsn_sac = form.hsn_sac.trim();
   if (form.reorder_level.trim()) input.reorder_level = form.reorder_level.trim();
+  if (form.group_id) {
+    input.group_id = form.group_id;
+    // an absent HSN would be copied from the group; the form's blank wins
+    if (!input.hsn_sac) input.hsn_sac = null;
+  }
   return input;
 }
 
@@ -236,6 +245,7 @@ export function stockItemPatch(
   if (hsn !== before.hsn_sac) patch.hsn_sac = hsn || null;
   const reorder = form.reorder_level.trim();
   if (reorder !== before.reorder_level) patch.reorder_level = reorder || null;
+  if (form.group_id !== before.group_id) patch.group_id = form.group_id || null;
   return patch;
 }
 

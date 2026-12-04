@@ -15,6 +15,8 @@ import type {
   StockMappingsQuery,
   StockItemFromLineInput,
   OpeningStockInput,
+  StockGroupInput,
+  StockGroupPatch,
   StockItemInput,
   StockItemPatch,
   StockItemRow,
@@ -26,10 +28,14 @@ import { withMastersReason } from "@/lib/masters";
 import { stockAccess, stockEnabled } from "@/lib/stock";
 import { mappingRefusal } from "@/lib/stock-inbox";
 
+/** SG1 */
+export const useStockGroups = (enabled = true) =>
+  useCompanyQuery(["stock-groups"], api.listStockGroups, enabled);
+
 /** S1; FY/as-at null → the server's defaults. */
 export const useStockItems = (q: StockQuery = {}, enabled = true) =>
   useCompanyQuery(
-    ["stock-items", q.fyId ?? null, q.asOf ?? null],
+    ["stock-items", q.fyId ?? null, q.asOf ?? null, q.groupId ?? null],
     () => api.getStockItems(q),
     enabled
   );
@@ -76,6 +82,25 @@ function useStockMutation<I, T>(
     onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
   });
 }
+
+export const useCreateStockGroup = () =>
+  useStockMutation(
+    (input: StockGroupInput) => api.createStockGroup(input),
+    (i) => `Stock group “${i.name}” created`
+  );
+
+export const useUpdateStockGroup = () =>
+  useStockMutation(
+    (i: { id: string; patch: StockGroupPatch }) =>
+      api.updateStockGroup(i.id, i.patch),
+    () => "Stock group saved"
+  );
+
+export const useDeleteStockGroup = () =>
+  useStockMutation(
+    (i: { id: string; name: string }) => api.deleteStockGroup(i.id),
+    (i) => `Stock group “${i.name}” deleted`
+  );
 
 export const useCreateStockItem = () =>
   useStockMutation(

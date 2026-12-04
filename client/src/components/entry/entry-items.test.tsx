@@ -22,6 +22,7 @@ vi.mock("@/lib/api", async (original) => ({
   listLedgers: vi.fn(),
   previewEntry: vi.fn(),
   getStockItems: vi.fn(),
+  listStockGroups: vi.fn(),
   createStockItem: vi.fn(),
   createEntry: vi.fn(),
 }));
@@ -76,6 +77,7 @@ const click = async (el: Element | null | undefined) => {
 const modeButton = (m: string) => host.querySelector(`[data-mode="${m}"]`);
 
 beforeEach(() => {
+  vi.mocked(api.listStockGroups).mockReset().mockResolvedValue([]);
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-01T10:00:00"));
   auth.role = "accountant";

@@ -71,7 +71,7 @@ describe("stock permissions", () => {
 describe("item form", () => {
   it("S2 body leaves blanks out", () => {
     expect(
-      stockItemInput({ name: "  Pen  ", unit: "BOX", hsn_sac: "", gst_rate: "12", reorder_level: "" })
+      stockItemInput({ name: "  Pen  ", unit: "BOX", hsn_sac: "", gst_rate: "12", reorder_level: "", group_id: "" })
     ).toEqual({ name: "Pen", unit: "BOX", gst_rate: "12" });
   });
   it("S3 patch is only the changed keys; untouched = {}", () => {

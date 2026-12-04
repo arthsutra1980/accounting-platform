@@ -861,6 +861,9 @@ export interface StockItemRow {
   status: StockStatus | (string & {});
   can_edit_unit: boolean;
   can_delete: boolean;
+  /** plan 0015: the item's stock group, if any */
+  group_id: string | null;
+  group_name: string | null;
 }
 
 /** S1 `stock`. */
@@ -879,8 +882,13 @@ export interface StockItemInput {
   name: string;
   gst_rate: string;
   unit?: string;
-  hsn_sac?: string;
+  /**
+   * With a `group_id`, an absent key is copied from the group (plan 0015
+   * D-B1), so "no HSN" is sent as an explicit null.
+   */
+  hsn_sac?: string | null;
   reorder_level?: string;
+  group_id?: string;
 }
 
 /** S3 body: changed keys only (`hsn_sac`/`reorder_level` null clears). */
@@ -890,6 +898,34 @@ export type StockItemPatch = Partial<{
   unit: string;
   hsn_sac: string | null;
   reorder_level: string | null;
+  group_id: string | null;
+}>;
+
+/** SG1 row (plan 0015); counts are direct. */
+export interface StockGroup {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  hsn_sac: string | null;
+  gst_rate: string | null;
+  item_count: number;
+  child_count: number;
+}
+
+/** SG2 body: blanks left out. */
+export interface StockGroupInput {
+  name: string;
+  parent_id?: string;
+  hsn_sac?: string;
+  gst_rate?: string;
+}
+
+/** SG3 body: changed keys only; null clears a default (or the parent). */
+export type StockGroupPatch = Partial<{
+  name: string;
+  parent_id: string | null;
+  hsn_sac: string | null;
+  gst_rate: string | null;
 }>;
 
 /** S5 intent `items[]`. */
