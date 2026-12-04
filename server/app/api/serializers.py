@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 
 from app.domain import document_status
 from app.domain import stock as sd
@@ -343,10 +344,32 @@ def stock_line_dict(ls: sm.LineStock, *, can_add: bool,
     }
 
 
+# The company-GSTIN guard's code (ADR-0034), and how many of an invoice's
+# printed GSTINs are looked up for the "whose invoice is this?" hint.
+_COMPANY_NOT_ON_INVOICE = "COMPANY_NOT_ON_INVOICE"
+_HINT_GSTINS = 2
+
+
+def _matching_company_part(invoice: dict,
+                           find_company: Callable[[str], dict | None] | None
+                           ) -> dict:
+    """Plan 0015 A6: for an invoice the guard flagged, ``matching_company`` is
+    the first other company of the org holding a GSTIN printed on it, or None.
+    Other invoices get no such field. Looked up when read, never stored."""
+    if find_company is None or not any(
+            e.get("code") == _COMPANY_NOT_ON_INVOICE
+            for e in invoice.get("exceptions") or []):
+        return {}
+    found = (find_company(g)
+             for g in (invoice.get("printed_gstins") or [])[:_HINT_GSTINS])
+    return {"matching_company": next((c for c in found if c), None)}
+
+
 def _invoice_fields_dict(index: int, invoice: dict, kind: str,
                          parties: list[dto.Party],
                          matched_party: dict | None = None,
-                         stock: tuple | None = None) -> dict:
+                         stock: tuple | None = None,
+                         find_company=None) -> dict:
     tax = invoice.get("tax")
     tax = tax if isinstance(tax, dict) else {}
     items = invoice.get("items")
@@ -375,6 +398,7 @@ def _invoice_fields_dict(index: int, invoice: dict, kind: str,
                              name, gstin, parties)),
         # plan 0011 M11: the party the live bridged voucher uses
         "matched_party": matched_party,
+        **_matching_company_part(invoice, find_company),
     }
 
 
@@ -397,11 +421,13 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
                          original: dto.Document | None, *,
                          stale: bool = False,
                          ledgers: list[dto.Ledger] | None = None,
-                         stock_ctx=None, perms: frozenset = frozenset()
+                         stock_ctx=None, perms: frozenset = frozenset(),
+                         find_company: Callable[[str], dict | None] | None = None
                          ) -> dict:
     """``original`` is the document a ``rejected_duplicate`` one repeats, if it
     is still in the inbox. ``stock_ctx`` (``services.stock_inbox.StockCtx``)
-    adds each line's stock status (plan 0012b T1)."""
+    adds each line's stock status (plan 0012b T1). ``find_company`` maps a GSTIN
+    to the ``{id, name}`` of another company of the org (plan 0015 A6)."""
     duplicate = None
     if d.status == document_status.REJECTED_DUPLICATE:
         reason = next(
@@ -423,7 +449,8 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
         "invoices": [_invoice_fields_dict(
             n, i, d.kind, parties,
             _matched_party(n, i, vouchers, ledger_map, party_map),
-            _stock_part(n, i, d.kind, vouchers, stock_ctx, perms))
+            _stock_part(n, i, d.kind, vouchers, stock_ctx, perms),
+            find_company)
             for n, i in enumerate(_shown_invoices(d))],
         "stock_masters": "deferred",
         "duplicate": duplicate,

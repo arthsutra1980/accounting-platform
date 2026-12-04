@@ -1,10 +1,15 @@
-"""Plan 0015 A5 (ADR-0034) — a reviewer's sale/purchase choice survives edits
-and unblocks the bridge. Postgres."""
+"""Plan 0015 A5/A6 (ADR-0034) — a reviewer's sale/purchase choice survives
+edits and unblocks the bridge; the other-company hint. Postgres."""
 from __future__ import annotations
+
+import uuid
 
 import pytest
 
+from app.adapters.persistence import repositories as repo
+from app.adapters.persistence.db import make_session_factory
 from shared.models import Invoice, LineItem
+from test_accounting_api import _new_client, _signin
 from test_bridge_route import (GSTIN_A, _bridge, _document, _drafts,
                                _org_two_companies, env)  # noqa: F401
 
@@ -91,3 +96,59 @@ def test_the_client_cannot_lift_the_guard_directly(client, env, edit):
     saved = _put(client, doc, **edit)
     assert saved["printed_gstins"] == [NARSINGH, YB]
     assert (saved["direction_source"], _severity(saved)) == ("gstin", ["error"])
+
+
+# --- A6: "this looks like another company's invoice" -------------------------
+def _add_company(client, env, name, gstin):
+    r = client.post(f"/api/v1/orgs/{env['org']}/companies",
+                    json={"name": name, "gstin": gstin})
+    assert r.status_code in (200, 201), r.text
+    client.post("/api/v1/session/active-company", json={"company_id": env["a"]})
+    return r.json()["company"]["id"]
+
+
+def _shown(client, doc):
+    [invoice] = client.get(f"/api/v1/documents/{doc}").json()["invoices"]
+    return invoice
+
+
+def test_no_other_company_holds_a_printed_gstin(client, env):
+    doc = _document(client, _foreign_invoice())
+    assert _shown(client, doc)["matching_company"] is None
+
+
+def test_the_company_the_invoice_belongs_to_is_named(client, env):
+    doc = _document(client, _foreign_invoice())
+    theirs = _add_company(client, env, "Narsingh Prasad", NARSINGH)
+    expected = {"id": theirs, "name": "Narsingh Prasad"}
+    assert _shown(client, doc)["matching_company"] == expected
+    # it stays on the warning, and on the save response
+    r = client.put(f"/api/v1/documents/{doc}/extraction",
+                   json={"invoices": [{"direction": "purchase"}]})
+    assert r.json()["invoices"][0]["matching_company"] == expected
+
+
+def test_an_unflagged_invoice_has_no_hint_field(client, env):
+    doc = _document(client, _foreign_invoice().model_copy(
+        update={"printed_gstins": [GSTIN_A, NARSINGH]}))
+    _add_company(client, env, "Narsingh Prasad", NARSINGH)
+    assert "matching_company" not in _shown(client, doc)
+
+
+def test_a_company_the_user_cannot_open_is_named_without_its_id(client, engine,
+                                                                env):
+    doc = _document(client, _foreign_invoice())
+    _add_company(client, env, "Narsingh Prasad", NARSINGH)
+    worker = _new_client(client)
+    _signin(worker, "worker", "worker@x.com")
+    with make_session_factory(engine)() as s, s.begin():
+        user = repo.SqlUserRepo(s).get_by_email("worker@x.com")
+        repo.SqlMembershipRepo(s).create(
+            user_id=user.id, org_id=uuid.UUID(env["org"]),
+            company_id=uuid.UUID(env["a"]), role="accountant")
+    worker.post("/api/v1/session/active-org", json={"org_id": env["org"]})
+    r = worker.post("/api/v1/session/active-company",
+                    json={"company_id": env["a"]})
+    assert r.status_code == 200, r.text
+    assert _shown(worker, doc)["matching_company"] == {
+        "id": None, "name": "Narsingh Prasad"}
