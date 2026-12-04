@@ -1,6 +1,8 @@
 import { apiDownload, apiFetch, apiPost, apiUpload } from "./client";
 import type {
   AccountGroup,
+  AccountGroupInput,
+  AccountGroupPatch,
   BalanceSheet,
   BridgeItem,
   CancelVoucherInput,
@@ -377,6 +379,29 @@ export const getLedgerStatement = (ledgerId: string, q: StatementQuery = {}) => 
     [404, 409, 422]
   ).then((r) => r.statement);
 };
+
+// ——— Account groups (plan 0015 G2–G4, ADR-0035) ———————————————————
+/** G2 — 409 (name taken) / 422 (no parent, locked parent). */
+export const createAccountGroup = (input: AccountGroupInput) =>
+  apiPost<{ account_group: AccountGroup }>(
+    "/api/v1/masters/account-groups",
+    input,
+    MASTERS_REFUSALS
+  ).then((r) => r.account_group);
+/** G3 — only the changed keys. */
+export const updateAccountGroup = (groupId: string, patch: AccountGroupPatch) =>
+  apiFetch<{ account_group: AccountGroup }>(
+    `/api/v1/masters/account-groups/${id_(groupId)}`,
+    jsonInit("PATCH", patch),
+    MASTERS_REFUSALS
+  ).then((r) => r.account_group);
+/** G4 — 204; built-in or non-empty groups are refused (409). */
+export const deleteAccountGroup = (groupId: string) =>
+  apiFetch<void>(
+    `/api/v1/masters/account-groups/${id_(groupId)}`,
+    { method: "DELETE" },
+    MASTERS_REFUSALS
+  );
 
 // ——— Stock (plan 0012, ADR-0030) ——————————————————————————————————
 export interface StockQuery {

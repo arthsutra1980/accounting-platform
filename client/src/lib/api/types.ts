@@ -378,14 +378,31 @@ export interface Ledger {
   kind: LedgerKind;
 }
 
-/** C2 `GET /account-groups` item. */
+/** C2 `GET /account-groups` item, with plan 0015 G1's additive fields. */
 export interface AccountGroup {
   id: string;
   parent_id: string | null;
   name: string;
   nature: LedgerNature;
   is_system: boolean;
+  /** direct ledgers */
+  ledger_count: number;
+  /** direct sub-groups */
+  child_count: number;
+  /** any ledger in its subtree has ledger entries (blocks a move) */
+  used: boolean;
+  /** Cash-in-Hand, Bank Accounts, Stock-in-Hand: no sub-groups */
+  locked_children: boolean;
 }
+
+/** G2 body (`nature` is always the parent's: never sent). */
+export interface AccountGroupInput {
+  name: string;
+  parent_id: string;
+}
+
+/** G3 body: changed keys only. */
+export type AccountGroupPatch = Partial<AccountGroupInput>;
 
 /** C3 `POST /ledgers`: the kinds a user may create. */
 export type CreatableLedgerKind = "bank" | "expense" | "customer" | "supplier";

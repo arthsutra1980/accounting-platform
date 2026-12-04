@@ -10,6 +10,8 @@ import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import type {
+  AccountGroupInput,
+  AccountGroupPatch,
   MasterLedgerInput,
   MasterLedgerPatch,
   PartyInput,
@@ -72,6 +74,25 @@ export const useDeleteMasterLedger = () =>
   useMastersMutation(
     (i: { id: string; name: string }) => api.deleteMasterLedger(i.id),
     (i) => `Ledger “${i.name}” deleted`
+  );
+
+export const useCreateAccountGroup = () =>
+  useMastersMutation(
+    (input: AccountGroupInput) => api.createAccountGroup(input),
+    (i) => `Group “${i.name}” created`
+  );
+
+export const useUpdateAccountGroup = () =>
+  useMastersMutation(
+    (i: { id: string; patch: AccountGroupPatch }) =>
+      api.updateAccountGroup(i.id, i.patch),
+    (i) => (i.patch.parent_id ? "Group moved" : "Group renamed")
+  );
+
+export const useDeleteAccountGroup = () =>
+  useMastersMutation(
+    (i: { id: string; name: string }) => api.deleteAccountGroup(i.id),
+    (i) => `Group “${i.name}” deleted`
   );
 
 export const useCreateParty = () =>
