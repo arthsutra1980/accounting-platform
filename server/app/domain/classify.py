@@ -37,6 +37,7 @@ BLOCKED_ITC_HSN_PREFIX = ("8703",)  # motor vehicles for personal use, etc.
 
 def classify(inv: Invoice) -> Invoice:
     _validate_company(inv)
+    _check_company_on_invoice(inv)
     _total_from_items(inv)
     _infer_place_of_supply(inv)
     _determine_nature(inv)
@@ -102,6 +103,34 @@ def _validate_company(inv: Invoice):
         inv.exceptions.append(Exception_(
             code="COMPANY_REG_TYPE_MISSING", severity="error",
             message="Company GST Registration Type is not specified."))
+
+
+def _check_company_on_invoice(inv: Invoice):
+    """An invoice showing GSTINs, none of them the company's, is stopped until a
+    reviewer says it is a sale or a purchase (ADR-0034).
+
+    Decided here from the printed facts on the reading, because ``recompute``
+    clears every exception and classifies again after each edit. GSTR-2A rows
+    are inward by definition.
+    """
+    if inv.source == "gstr2a" or not inv.printed_gstins:
+        return
+    company = COMPANY.gstin.strip().upper()
+    if not validate_gstin(company)[0] or company in inv.printed_gstins:
+        return
+    if inv.direction_source == "reviewer":
+        inv.exceptions.append(Exception_(
+            code="COMPANY_NOT_ON_INVOICE", severity="warning",
+            message=f"Your company's GSTIN isn't on this invoice; booked as "
+                    f"{inv.direction} because a reviewer chose it."))
+        return
+    inv.direction = "unknown"
+    inv.exceptions.append(Exception_(
+        code="COMPANY_NOT_ON_INVOICE", severity="error",
+        message=f"Your company's GSTIN ({company}) isn't on this invoice (it "
+                f"shows {', '.join(inv.printed_gstins)}). It may belong to "
+                f"another company. Upload it under the right company, or, if "
+                f"it really is yours, set Sale or Purchase in Edit OCR."))
 
 
 def _determine_nature(inv: Invoice):

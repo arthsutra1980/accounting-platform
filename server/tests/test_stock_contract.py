@@ -17,7 +17,8 @@ from test_accounting_api import _create_fy, _org_company
 
 S1_KEYS = {"fy_id", "fy_label", "as_of", "units", "items", "totals",
            "negative_count"}
-S1_ITEM_KEYS = {"id", "name", "unit", "hsn_sac", "gst_rate", "reorder_level",
+S1_ITEM_KEYS = {"id", "name", "unit", "group_id", "group_name",  # 0015
+                 "hsn_sac", "gst_rate", "reorder_level",
                 "open_qty", "open_value", "pur_qty", "pur_value", "sold_qty",
                 "close_qty", "avg_cost", "close_value", "status",
                 "can_edit_unit", "can_delete"}

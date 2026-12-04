@@ -34,7 +34,8 @@ from fastapi.responses import JSONResponse
 
 from app.deps import (get_account_group_repo, get_blob_storage,
                       get_document_repo, get_financial_period_repo,
-                      get_financial_year_repo, get_ledger_repo, get_on_commit,
+                      get_financial_year_repo, get_ledger_repo,
+                      get_membership_repo, get_on_commit,
                       get_on_rollback, get_party_repo, get_savepoint,
                       get_company_repo, get_settings,
                       get_stock_mapping_repo, get_stock_repo, get_task_queue,
@@ -314,8 +315,24 @@ def list_documents(session: WriteCtx,
         for d in rows]}
 
 
+def _company_finder(company_repo, memberships, session, active_company_id):
+    """Plan 0015 A6: GSTIN -> another company of the session's org, as
+    ``{id, name}``. ``id`` is None when the caller has no access to it: they
+    learn whose invoice it looks like and nothing else."""
+    def find(gstin: str) -> dict | None:
+        c = company_repo.find_by_gstin(session.active_org_id, gstin)
+        if c is None or c.id == active_company_id:
+            return None
+        member = any(
+            m.status == "active" and m.company_id in (None, c.id)
+            for m in memberships.list_for_user_in_org(session.user_id,
+                                                      session.active_org_id))
+        return {"id": str(c.id) if member else None, "name": c.name}
+    return find
+
+
 def _document_detail(d: dto.Document, docs, voucher_repo, party_repo,
-                     ledger_repo, stock_ctx, perms) -> dict:
+                     ledger_repo, stock_ctx, perms, find_company) -> dict:
     linked = voucher_repo.list_for_source_document(
         company_id=d.company_id, source_document_id=d.id)
     original = None
@@ -328,7 +345,8 @@ def _document_detail(d: dto.Document, docs, voucher_repo, party_repo,
         d, linked, party_repo.list_for_company(d.company_id), original,
         stale=d.id in _stale_ids(docs, [d]),
         ledgers=ledger_repo.list_for_company(d.company_id) if linked else [],
-        stock_ctx=stock_ctx, perms=frozenset(perms))
+        stock_ctx=stock_ctx, perms=frozenset(perms),
+        find_company=find_company)
 
 
 def _stock_ctx(company_id, company_repo, stock_repo, mapping_repo, party_repo):
@@ -348,6 +366,7 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
                  company_repo=Depends(get_company_repo),
                  stock_repo=Depends(get_stock_repo),
                  mapping_repo=Depends(get_stock_mapping_repo),
+                 membership_repo=Depends(get_membership_repo),
                  perms=Depends(get_permissions)):
     """One document: its reading (``extraction`` as stored, ``invoices`` as the
     inbox shows it), status, the vouchers made from it, whether bridging would
@@ -359,7 +378,8 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
     return _document_detail(
         d, docs, voucher_repo, party_repo, ledger_repo,
         _stock_ctx(d.company_id, company_repo, stock_repo, mapping_repo,
-                   party_repo), perms)
+                   party_repo), perms,
+        _company_finder(company_repo, membership_repo, session, d.company_id))
 
 
 @router.put("/documents/{document_id}/extraction", responses={
@@ -386,6 +406,7 @@ def save_reviewed_extraction(
         company_repo=Depends(get_company_repo),
         stock_repo=Depends(get_stock_repo),
         mapping_repo=Depends(get_stock_mapping_repo),
+        membership_repo=Depends(get_membership_repo),
         perms=Depends(get_permissions)):
     """Save the human-reviewed reading. Send one entry per stored invoice, in
     the stored order; only printed fields are taken, and tax, journal and
@@ -425,7 +446,8 @@ def save_reviewed_extraction(
     return _document_detail(
         d, docs, voucher_repo, party_repo, ledger_repo,
         _stock_ctx(d.company_id, company_repo, stock_repo, mapping_repo,
-                   party_repo), perms)
+                   party_repo), perms,
+        _company_finder(company_repo, membership_repo, session, d.company_id))
 
 
 # ---- discard / re-queue (plan 0008, BE2) -----------------------------------

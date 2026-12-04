@@ -24,6 +24,7 @@ from app.domain.money import ZERO, quantize_money
 from app.ports import dto
 from app.ports.audit_log_repo import AuditLogRepo
 from app.ports.company_repo import CompanyRepo
+from app.ports.stock_group_repo import StockGroupRepo
 from app.ports.stock_mapping_repo import StockMappingRepo
 from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
                                   StockItemInUse, StockRepo)
@@ -38,7 +39,8 @@ ACTION_DELETE = "stock_item.delete"
 STOCK_OFF = "Stock is turned off for this company"
 UNIT_LOCKED = "Unit can't change after the item is used"
 ITEM_NOT_FOUND = "Stock item not found"
-_FIELDS = ("name", "gst_rate", "unit", "hsn_sac", "reorder_level")
+GROUP_UNKNOWN = "group_id must be a stock group of this company"
+_FIELDS = ("name", "gst_rate", "unit", "hsn_sac", "reorder_level", "group_id")
 
 
 class StockConflict(ValueError):
@@ -85,6 +87,7 @@ def _body(body: Any) -> dict:
 
 def _snapshot(item: dto.StockItem) -> dict:
     return {"name": item.name, "unit": item.unit, "hsn_sac": item.hsn_sac,
+            "group_id": str(item.group_id) if item.group_id else None,
             "gst_rate": sd.fmt_gst(item.gst_rate),
             "reorder_level": (sd.fmt_qty(item.reorder_level)
                               if item.reorder_level is not None else None)}
@@ -99,22 +102,43 @@ def _audit(audit_repo: Optional[AuditLogRepo], item: dto.StockItem,
             entity_id=item.id, action=action, before=before, after=after)
 
 
+def _group(group_repo: Optional[StockGroupRepo], company_id: uuid.UUID,
+           raw: Any) -> tuple:
+    """``(all groups, the one named by raw)``; takes the company lock so the
+    group cannot be deleted before this item is saved."""
+    if group_repo is not None:
+        group_repo.lock_company(company_id)
+        rows = group_repo.list_for_company(company_id)
+        for g in rows:
+            if str(g.id) == str(raw):
+                return rows, g
+    raise StockInputError(GROUP_UNKNOWN)
+
+
 # --- S2 / S3 / S4 ----------------------------------------------------------------
 def create_item(*, stock_repo: StockRepo, company_repo: CompanyRepo,
                 org_id: uuid.UUID, company_id: uuid.UUID, body: Any,
                 actor_user_id: Optional[uuid.UUID],
-                audit_repo: Optional[AuditLogRepo] = None) -> dto.StockItem:
+                audit_repo: Optional[AuditLogRepo] = None,
+                group_repo: Optional[StockGroupRepo] = None) -> dto.StockItem:
     company = company_repo.get(company_id)
     if company is not None and not company.stock_enabled:
         raise StockConflict(STOCK_OFF)
     b = _body(body)
     name = sd.normalize_name(b.get("name"))
+    group_id = None
+    if b.get("group_id") is not None:
+        rows, group = _group(group_repo, company_id, b["group_id"])
+        group_id = group.id
+        # D-B1: copy the group's defaults into keys the body leaves out
+        b = {**sd.group_defaults(rows, group), **b}
     if "gst_rate" not in b:
         raise StockInputError("gst_rate is required")
     fields = dict(
         name=name, gst_rate=sd.parse_gst_rate(b.get("gst_rate")),
         unit=sd.parse_unit(b.get("unit")), hsn_sac=sd.parse_hsn(b.get("hsn_sac")),
-        reorder_level=sd.parse_reorder(b.get("reorder_level")))
+        reorder_level=sd.parse_reorder(b.get("reorder_level")),
+        group_id=group_id)
     try:
         item = stock_repo.create_item(org_id=org_id, company_id=company_id,
                                       created_by=actor_user_id, **fields)
@@ -127,7 +151,8 @@ def create_item(*, stock_repo: StockRepo, company_repo: CompanyRepo,
 
 def update_item(*, stock_repo: StockRepo, company_id: uuid.UUID,
                 item_id: Any, body: Any, actor_user_id: Optional[uuid.UUID],
-                audit_repo: Optional[AuditLogRepo] = None) -> dto.StockItem:
+                audit_repo: Optional[AuditLogRepo] = None,
+                group_repo: Optional[StockGroupRepo] = None) -> dto.StockItem:
     item = company_item(stock_repo, company_id, item_id)
     b = _body(body)
     parsers = {"name": sd.normalize_name, "gst_rate": sd.parse_gst_rate,
@@ -137,7 +162,11 @@ def update_item(*, stock_repo: StockRepo, company_id: uuid.UUID,
         raise StockInputError("name and gst_rate cannot be removed")
     if "unit" in b and b["unit"] is None:
         raise StockInputError("unit cannot be removed")
-    parsed = {k: parsers[k](v) for k, v in b.items()}
+    parsed = {k: parsers[k](v) for k, v in b.items() if k != "group_id"}
+    if "group_id" in b:                       # a new group never re-copies
+        parsed["group_id"] = (
+            None if b["group_id"] is None
+            else _group(group_repo, company_id, b["group_id"])[1].id)
     changes = {k: v for k, v in parsed.items() if getattr(item, k) != v}
     if "name" in changes and changes["name"] == item.name:
         changes.pop("name")

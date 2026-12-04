@@ -104,7 +104,8 @@ class StockRepo(Protocol):
     def create_item(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                     name: str, unit: str, hsn_sac: Optional[str],
                     gst_rate: Decimal, reorder_level: Optional[Decimal],
-                    created_by: Optional[uuid.UUID]) -> StockItem:
+                    created_by: Optional[uuid.UUID],
+                    group_id: Optional[uuid.UUID] = None) -> StockItem:
         """Raises ``DuplicateStockItemName`` on the lower(name) clash."""
         ...
 

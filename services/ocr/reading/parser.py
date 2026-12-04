@@ -216,6 +216,7 @@ def _parse_parties(inv: Invoice, rows_text: str, plain: List[str]):
             seen.add(g)
             gstins.append(g)
 
+    inv.printed_gstins = list(gstins)
     company = COMPANY.gstin.upper()
     if not gstins:
         inv.direction = "unknown"
@@ -227,7 +228,10 @@ def _parse_parties(inv: Invoice, rows_text: str, plain: List[str]):
         others = [g for g in gstins if g != company]
         counterparty = others[0] if others else ""
     else:
-        inv.direction = "purchase"
+        # Only the company's own GSTIN decides the direction (ADR-0034). When
+        # it is not on the page the seller is still shown as the party, so a
+        # reviewer can see whose invoice this is.
+        inv.direction = "purchase" if company in gstins else "unknown"
         counterparty = seller
 
     inv.party_gstin = counterparty
@@ -250,7 +254,7 @@ _DOC_WORD = re.compile(
 
 
 def _guess_party_name(inv: Invoice, plain: List[str]) -> str:
-    if inv.direction == "purchase":
+    if inv.direction != "sale":
         # supplier name = first substantial line at the top that isn't a caption,
         # an IRN/Ack hash, a blessing, or a copy-marker.
         picked = ""

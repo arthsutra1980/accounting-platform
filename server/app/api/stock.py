@@ -16,11 +16,13 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_company_repo, get_financial_period_repo,
                       get_financial_year_repo, get_ledger_entry_repo,
                       get_ledger_repo, get_numbering_repo, get_party_repo,
-                      get_stock_mapping_repo, get_stock_repo,
+                      get_stock_group_repo, get_stock_mapping_repo,
+                      get_stock_repo,
                       get_voucher_repo, get_voucher_type_repo)
 from app.ports.session_store import SessionData
 from app.services import authz, corrections, fy_close, opening_balances, posting
 from app.services import ledger_balances as lb
+from app.services import stock_groups as sg
 from app.services import stock_items as si
 from app.services import stock_valuation as sv
 from app.services import vouchers
@@ -57,14 +59,20 @@ def list_stock_items(session: Ctx,
                      _perm=Depends(require_permission(authz.REPORTS_READ)),
                      fy_repo=Depends(get_financial_year_repo),
                      stock_repo=Depends(get_stock_repo),
+                     group_repo=Depends(get_stock_group_repo),
                      fy_id: Optional[str] = Query(None),
-                     as_of: Optional[str] = Query(None)):
-    """S1: every item with its FY figures as at ``as_of``."""
+                     as_of: Optional[str] = Query(None),
+                     group_id: Optional[str] = Query(None)):
+    """S1: every item with its FY figures as at ``as_of``. ``group_id`` limits
+    the items (and totals) to that group and its descendants."""
     company_id = _company(session)
     fy = _fy(fy_repo, company_id, fy_id)
     with _errors():
         day = sv.resolve_as_of(fy, as_of)
-        return {"stock": sv.stock_report(stock_repo, company_id, fy, day)}
+        wanted = (sg.subtree(group_repo, company_id, group_id)
+                  if group_id else None)
+        return {"stock": sv.stock_report(stock_repo, company_id, fy, day,
+                                         group_ids=wanted)}
 
 
 def _item_out(stock_repo, fy_repo, company_id, item) -> dict:
@@ -81,6 +89,7 @@ def create_stock_item(session: Ctx, body: Any = Body(None),
                       _perm=Depends(require_permission(authz.STOCK_WRITE)),
                       stock_repo=Depends(get_stock_repo),
                       company_repo=Depends(get_company_repo),
+                      group_repo=Depends(get_stock_group_repo),
                       fy_repo=Depends(get_financial_year_repo),
                       audit_repo=Depends(get_audit_log_repo)):
     """S2: create an item (audited ``stock_item.create``)."""
@@ -89,7 +98,8 @@ def create_stock_item(session: Ctx, body: Any = Body(None),
         item = si.create_item(
             stock_repo=stock_repo, company_repo=company_repo,
             org_id=session.active_org_id, company_id=company_id, body=body,
-            actor_user_id=session.user_id, audit_repo=audit_repo)
+            actor_user_id=session.user_id, audit_repo=audit_repo,
+            group_repo=group_repo)
     return {"item": _item_out(stock_repo, fy_repo, company_id, item)}
 
 
@@ -97,6 +107,7 @@ def create_stock_item(session: Ctx, body: Any = Body(None),
 def update_stock_item(item_id: str, session: Ctx, body: Any = Body(None),
                       _perm=Depends(require_permission(authz.MASTERS_WRITE)),
                       stock_repo=Depends(get_stock_repo),
+                      group_repo=Depends(get_stock_group_repo),
                       fy_repo=Depends(get_financial_year_repo),
                       audit_repo=Depends(get_audit_log_repo)):
     """S3: changed keys only; unit only while unused; no-op → no audit."""
@@ -104,7 +115,8 @@ def update_stock_item(item_id: str, session: Ctx, body: Any = Body(None),
     with _errors():
         item = si.update_item(
             stock_repo=stock_repo, company_id=company_id, item_id=item_id,
-            body=body, actor_user_id=session.user_id, audit_repo=audit_repo)
+            body=body, actor_user_id=session.user_id, audit_repo=audit_repo,
+            group_repo=group_repo)
     return {"item": _item_out(stock_repo, fy_repo, company_id, item)}
 
 
@@ -120,6 +132,60 @@ def delete_stock_item(item_id: str, session: Ctx,
         si.delete_item(stock_repo=stock_repo, company_id=company_id,
                        item_id=item_id, actor_user_id=session.user_id,
                        audit_repo=audit_repo, mapping_repo=mapping_repo)
+    return Response(status_code=204)
+
+
+# --- stock groups SG1 / SG2 / SG3 / SG4 ----------------------------------------
+@router.get("/stock-groups")
+def list_stock_groups(session: Ctx,
+                      _perm=Depends(require_permission(authz.REPORTS_READ)),
+                      group_repo=Depends(get_stock_group_repo)):
+    """SG1: every stock group with its direct item / sub-group counts."""
+    return {"stock_groups": sg.group_rows(_company(session), group_repo)}
+
+
+@router.post("/stock-groups", status_code=201)
+def create_stock_group(session: Ctx, body: Any = Body(None),
+                       _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                       group_repo=Depends(get_stock_group_repo),
+                       company_repo=Depends(get_company_repo),
+                       audit_repo=Depends(get_audit_log_repo)):
+    """SG2: create a group (audited ``stock_group.create``)."""
+    company_id = _company(session)
+    with _errors():
+        row = sg.create_group(
+            body, org_id=session.active_org_id, company_id=company_id,
+            actor_user_id=session.user_id, groups=group_repo,
+            company_repo=company_repo, audit_repo=audit_repo)
+    return {"stock_group": row}
+
+
+@router.patch("/stock-groups/{group_id}")
+def update_stock_group(group_id: str, session: Ctx, body: Any = Body(None),
+                       _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                       group_repo=Depends(get_stock_group_repo),
+                       audit_repo=Depends(get_audit_log_repo)):
+    """SG3: changed keys only; existing items are never touched."""
+    company_id = _company(session)
+    with _errors():
+        row = sg.update_group(
+            group_id, body, company_id=company_id,
+            actor_user_id=session.user_id, groups=group_repo,
+            audit_repo=audit_repo)
+    return {"stock_group": row}
+
+
+@router.delete("/stock-groups/{group_id}", status_code=204)
+def delete_stock_group(group_id: str, session: Ctx,
+                       _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+                       group_repo=Depends(get_stock_group_repo),
+                       audit_repo=Depends(get_audit_log_repo)):
+    """SG4: delete an empty group (audited ``stock_group.delete``)."""
+    company_id = _company(session)
+    with _errors():
+        sg.delete_group(group_id, company_id=company_id,
+                        actor_user_id=session.user_id, groups=group_repo,
+                        audit_repo=audit_repo)
     return Response(status_code=204)
 
 
