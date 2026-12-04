@@ -23,7 +23,7 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_ledger_repo, get_party_repo)
 from app.ports.session_store import SessionData
 from app.domain import ledger_kind
-from app.services import authz
+from app.services import account_groups, authz
 from app.services import ledger_balances as lb
 from app.services import masters as masters_service
 from app.services import trial_balance
@@ -108,6 +108,59 @@ def _write_errors():
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except masters_service.MastersNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post("/masters/account-groups", status_code=201)
+def create_account_group(
+        session: Ctx, body: Any = Body(None),
+        _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+        group_repo=Depends(get_account_group_repo),
+        ledger_repo=Depends(get_ledger_repo),
+        audit_repo=Depends(get_audit_log_repo)):
+    """G2: a sub-group under an existing group. Audited as
+    ``account_group.create``."""
+    company_id = _company(session)
+    with _write_errors():
+        row = account_groups.create_group(
+            body, org_id=session.active_org_id, company_id=company_id,
+            actor_user_id=session.user_id, groups=group_repo,
+            ledgers=ledger_repo, audit_repo=audit_repo)
+    return {"account_group": row}
+
+
+@router.patch("/masters/account-groups/{group_id}")
+def update_account_group(
+        group_id: str, session: Ctx, body: Any = Body(None),
+        _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+        group_repo=Depends(get_account_group_repo),
+        ledger_repo=Depends(get_ledger_repo),
+        audit_repo=Depends(get_audit_log_repo)):
+    """G3: rename and/or move a user group. Audited as
+    ``account_group.update``."""
+    company_id = _company(session)
+    gid = _uuid_or_404(group_id, "Account group")
+    with _write_errors():
+        row = account_groups.update_group(
+            gid, body, company_id=company_id, actor_user_id=session.user_id,
+            groups=group_repo, ledgers=ledger_repo, audit_repo=audit_repo)
+    return {"account_group": row}
+
+
+@router.delete("/masters/account-groups/{group_id}", status_code=204)
+def delete_account_group(
+        group_id: str, session: Ctx,
+        _perm=Depends(require_permission(authz.MASTERS_WRITE)),
+        group_repo=Depends(get_account_group_repo),
+        ledger_repo=Depends(get_ledger_repo),
+        audit_repo=Depends(get_audit_log_repo)):
+    """G4: delete an empty user group. Audited as ``account_group.delete``."""
+    company_id = _company(session)
+    gid = _uuid_or_404(group_id, "Account group")
+    with _write_errors():
+        account_groups.delete_group(
+            gid, company_id=company_id, actor_user_id=session.user_id,
+            groups=group_repo, ledgers=ledger_repo, audit_repo=audit_repo)
+    return Response(status_code=204)
 
 
 @router.post("/masters/ledgers", status_code=201)

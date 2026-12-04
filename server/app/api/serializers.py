@@ -130,12 +130,6 @@ def ledger_dict(x: dto.Ledger, facts: dict | None = None) -> dict:
     return out
 
 
-def account_group_dict(g: dto.AccountGroup) -> dict:
-    """Contract C2 (plan 0009)."""
-    return {"id": str(g.id), "parent_id": _opt(g.parent_id), "name": g.name,
-            "nature": g.nature, "is_system": g.is_system}
-
-
 def voucher_type_dict(v: dto.VoucherType) -> dict:
     return {"id": str(v.id), "name": v.name, "code": v.code,
             "nature": v.nature, "number_prefix": v.number_prefix,

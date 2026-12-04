@@ -27,6 +27,8 @@ from app.domain.clients import fill_state_code
 from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
 from app.ports import dto
+from app.ports.account_group_repo import (AccountGroupInUse,
+                                          DuplicateAccountGroupName)
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.ledger_entry_repo import (DayBookRow, LedgerBalance,
                                          LedgerEntryInput, NamedEntry,
@@ -919,10 +921,57 @@ class SqlAccountGroupRepo:
         g = m.AccountGroup(org_id=org_id, company_id=company_id, name=name,
                           nature=nature, parent_id=parent_id,
                           is_system=is_system)
-        self._s.add(g)
-        self._s.flush()
+        try:
+            with self._s.begin_nested():
+                self._s.add(g)
+                self._s.flush()
+        except IntegrityError as exc:
+            if _violated(exc) == "uq_account_groups_company_name":
+                raise DuplicateAccountGroupName(name) from exc
+            raise
         self._s.refresh(g)
         return _account_group(g)
+
+    def lock_company(self, company_id: uuid.UUID) -> None:
+        # FOR NO KEY UPDATE: doesn't block rows that merely reference the company
+        self._s.execute(select(m.Company.id).where(m.Company.id == company_id)
+                        .with_for_update(key_share=True))
+
+    def update(self, group_id: uuid.UUID, *, name: Optional[str] = None,
+               parent_id: Optional[uuid.UUID] = None) -> dto.AccountGroup:
+        g = self._s.get(m.AccountGroup, group_id)
+        if g is None:
+            raise LookupError(f"account group {group_id} not found")
+        try:
+            with self._s.begin_nested():
+                if name is not None:
+                    g.name = name
+                if parent_id is not None:
+                    g.parent_id = parent_id
+                self._s.flush()
+        except IntegrityError as exc:
+            if _violated(exc) == "uq_account_groups_company_name":
+                raise DuplicateAccountGroupName(name or "") from exc
+            raise
+        return _account_group(g)
+
+    def set_nature(self, group_ids: Collection[uuid.UUID],
+                   nature: str) -> None:
+        for g in self._s.scalars(select(m.AccountGroup).where(
+                m.AccountGroup.id.in_(list(group_ids)))):
+            g.nature = nature
+        self._s.flush()
+
+    def delete(self, group_id: uuid.UUID) -> None:
+        g = self._s.get(m.AccountGroup, group_id)
+        if g is None:
+            return
+        try:
+            with self._s.begin_nested():
+                self._s.delete(g)
+                self._s.flush()
+        except IntegrityError as exc:      # the RESTRICT foreign keys
+            raise AccountGroupInUse(str(group_id)) from exc
 
 
 def _party_clash(exc: IntegrityError, *, name: str,

@@ -37,7 +37,8 @@ from app.domain import periods as domain_periods
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
-from app.services import authz, company_setup, corrections, fy_close
+from app.services import (account_groups, authz, company_setup, corrections,
+                          fy_close)
 from app.services import ledgers as ledger_service
 from app.services import (masters_seed, opening_balances, periods, posting,
                           trial_balance, vouchers)
@@ -47,7 +48,7 @@ from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
                       PeriodActionIn, RegenerateOpeningIn, ReverseVoucherIn,
                       VoucherDraftEditIn, VoucherDraftIn, VoucherLineIn)
 from .security import require_permission, tenant_context
-from .serializers import (account_group_dict, financial_period_dict, financial_year_dict,
+from .serializers import (financial_period_dict, financial_year_dict,
                           ledger_dict, ledger_view_dict, trial_balance_dict,
                           voucher_dict, voucher_type_dict)
 
@@ -155,10 +156,12 @@ def create_ledger(body: LedgerCreateIn, session: WriteCtx,
 @router.get("/account-groups")
 def list_account_groups(session: WriteCtx,
                         _perm=Depends(require_permission(authz.VOUCHERS_READ)),
-                        group_repo=Depends(get_account_group_repo)):
-    """Account groups for the active company (RLS-scoped) — contract C2."""
-    rows = group_repo.list_for_company(session.active_company_id)
-    return {"account_groups": [account_group_dict(g) for g in rows]}
+                        group_repo=Depends(get_account_group_repo),
+                        ledger_repo=Depends(get_ledger_repo)):
+    """Account groups for the active company (RLS-scoped) — contract C2, plus
+    the G1 counts and flags (plan 0015)."""
+    return {"account_groups": account_groups.group_rows(
+        session.active_company_id, groups=group_repo, ledgers=ledger_repo)}
 
 
 @router.get("/voucher-types")

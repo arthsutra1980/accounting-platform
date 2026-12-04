@@ -26,7 +26,9 @@ C1_NATURES = {"asset", "liability", "equity", "income", "expense"}
 # Contract v2 (plan 0010 K11): + purchase, sales.
 C1_KINDS = {"cash", "bank", "customer", "supplier", "expense", "income", "tax",
             "purchase", "sales", "other", "stock"}   # stock: plan 0012
-C2_GROUP_KEYS = {"id", "parent_id", "name", "nature", "is_system"}
+C2_GROUP_KEYS = {"id", "parent_id", "name", "nature", "is_system",
+                 # plan 0015 G1 (additive)
+                 "ledger_count", "child_count", "used", "locked_children"}
 C3_REQUEST_KEYS = {"kind", "name", "account_group_id", "gstin", "state_code"}
 C3_KINDS = {"bank", "expense", "customer", "supplier"}
 C4_REQUEST_KEYS = {"type", "fy_id", "date", "narration", "party_ledger_id",

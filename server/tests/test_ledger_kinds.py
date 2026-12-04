@@ -14,7 +14,9 @@ from test_accounting_api import _create_fy, _new_client, _org_company, _signin
 
 C1_KEYS = {"id", "account_group_id", "party_id", "name", "code", "is_system",
            "group_name", "nature", "kind"}
-C2_KEYS = {"id", "parent_id", "name", "nature", "is_system"}
+C2_KEYS = {"id", "parent_id", "name", "nature", "is_system",
+           # plan 0015 G1 (additive)
+           "ledger_count", "child_count", "used", "locked_children"}
 
 _ORG, _CO = uuid.uuid4(), uuid.uuid4()
 
