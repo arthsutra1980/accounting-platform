@@ -107,6 +107,7 @@ export function LedgerStatementView({
   return (
     <div className="space-y-5">
       <BooksHeader
+        eyebrow="Masters"
         title={data ? data.ledger.name : "Ledger"}
         aside={
           <select

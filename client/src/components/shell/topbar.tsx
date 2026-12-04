@@ -28,8 +28,8 @@ export function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
   if (pathname.startsWith("/invoices/"))
     return { group: "Workspace", crumbs: [inbox, { label: "Document" }] };
   const vouchers: Crumb = { label: "Vouchers", href: "/books/vouchers" };
-  if (pathname === "/books/ledger")
-    return { group: "Books", crumbs: [{ label: "Ledger" }] };
+  if (pathname === "/masters/ledger")
+    return { group: "Masters", crumbs: [{ label: "Ledger" }] };
   if (pathname === "/masters/account-groups")
     return { group: "Masters", crumbs: [{ label: "Account groups" }] };
   if (pathname === "/masters/stock-groups")

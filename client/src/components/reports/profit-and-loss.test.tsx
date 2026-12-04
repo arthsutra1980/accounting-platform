@@ -71,7 +71,7 @@ describe("Profit & Loss (plan 0014, Fixture A)", () => {
     const a = $<HTMLAnchorElement>('tr[data-ledger="purchases"] a')!;
     expect(a.textContent).toBe("Purchase GST 18%");
     expect(a.getAttribute("href")).toBe(
-      "/books/ledger?ledger=l-pur18&fy=fy-1&from=2026-04-01&to=2027-03-31"
+      "/masters/ledger?ledger=l-pur18&fy=fy-1&from=2026-04-01&to=2027-03-31"
     );
     await click(button("Add: Purchases"));
     expect($("tr[data-ledger]")).toBeNull();

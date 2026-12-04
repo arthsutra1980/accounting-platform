@@ -63,7 +63,7 @@ export function statementHref(
   if (opts.fy) p.set("fy", opts.fy);
   if (opts.from) p.set("from", opts.from);
   if (opts.to) p.set("to", opts.to);
-  return `/books/ledger?${p.toString()}`;
+  return `/masters/ledger?${p.toString()}`;
 }
 
 // ——— account groups ——————————————————————————————————————————————————
@@ -298,7 +298,7 @@ export function statementRefusal(err: unknown): string | null {
   return typeof err.detail === "string" ? err.detail : err.message;
 }
 
-/** The statement's URL state (`/books/ledger?ledger=&fy=&from=&to=`). */
+/** The statement's URL state (`/masters/ledger?ledger=&fy=&from=&to=`). */
 export interface StatementParams {
   ledger: string;
   fy: string;

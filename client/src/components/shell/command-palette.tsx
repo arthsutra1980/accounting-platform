@@ -73,7 +73,7 @@ export function CommandPalette() {
         id: "ledger",
         label: "Go to Ledger statement",
         icon: BookText,
-        run: () => router.push("/books/ledger"),
+        run: () => router.push("/masters/ledger"),
       },
       {
         id: "chart-of-accounts",

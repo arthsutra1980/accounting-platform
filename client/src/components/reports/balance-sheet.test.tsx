@@ -86,7 +86,7 @@ describe("Balance Sheet (plan 0014, Fixture A)", () => {
     await open("Customers (1)", right());
     expect(
       $<HTMLAnchorElement>('tr[data-ledger="Acme Traders"] a')!.getAttribute("href")
-    ).toBe("/books/ledger?ledger=l-acme&fy=fy-1&from=2026-04-01&to=2027-03-31");
+    ).toBe("/masters/ledger?ledger=l-acme&fy=fy-1&from=2026-04-01&to=2027-03-31");
 
     await open("Current Liabilities", left());
     expect(rows(left())).toContainEqual(["Suppliers (1)", "₹2,24,200.00"]);

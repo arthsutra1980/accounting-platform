@@ -6,7 +6,6 @@ describe("trailFor", () => {
   it("puts every sidebar page under its sidebar group", () => {
     const cases: [string, string, string][] = [
       ["/invoices", "Workspace", "Document inbox"],
-      ["/books/ledger", "Books", "Ledger"],
       ["/books/trial-balance", "Books", "Trial balance"],
       ["/books/day-book", "Books", "Day book"],
       ["/books/profit-and-loss", "Books", "Profit & Loss"],
@@ -14,6 +13,7 @@ describe("trailFor", () => {
       ["/books/vouchers", "Books", "Vouchers"],
       ["/books/new-entry", "Books", "New entry"],
       ["/masters/account-groups", "Masters", "Account groups"],
+      ["/masters/ledger", "Masters", "Ledger"],
       ["/masters/stock-groups", "Masters", "Stock groups"],
       ["/masters/chart-of-accounts", "Masters", "Chart of accounts"],
       ["/masters/parties", "Masters", "Parties"],
