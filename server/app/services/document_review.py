@@ -69,6 +69,12 @@ def _apply(stored: Invoice, edit: Mapping) -> Invoice:
     merged = Invoice.model_validate({**stored.model_dump(), **changes})
     if merged.invoice_date != stored.invoice_date:
         merged.invoice_date_display = _display_date(merged.invoice_date)
+    if merged.direction != stored.direction:
+        # A reviewer choosing sale/purchase is recorded on the reading, so the
+        # company-GSTIN guard lets it through as a warning on this and every
+        # later recompute (ADR-0034). Not client-editable: only set here.
+        merged.direction_source = (
+            "gstin" if merged.direction == "unknown" else "reviewer")
 
     pos_edited = any(
         getattr(merged, f) != getattr(stored, f)
