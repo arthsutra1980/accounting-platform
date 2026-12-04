@@ -36,6 +36,16 @@ _FALLBACK_FIELDS = (
     "invoice_number", "invoice_date", "invoice_date_display",
     "place_of_supply", "place_of_supply_code",
 )
+_PARTY_FIELDS = tuple(f for f in _FALLBACK_FIELDS if f.startswith("party_"))
+
+
+def _add_printed_gstins(inv: Invoice, gstins) -> None:
+    """Add what another reading of the same page found to ``printed_gstins``,
+    keeping the order they were first read in."""
+    for gstin in gstins:
+        gstin = (gstin or "").strip().upper()
+        if gstin and gstin not in inv.printed_gstins:
+            inv.printed_gstins.append(gstin)
 
 
 def _fill_blanks(inv: Invoice, layer: Invoice) -> None:
@@ -52,11 +62,19 @@ def _fill_blanks(inv: Invoice, layer: Invoice) -> None:
             setattr(inv, name, getattr(layer, name))
             filled.append(name)
 
+    _add_printed_gstins(inv, layer.printed_gstins)
+
     # direction comes from which GSTIN is the seller's, so it is only
     # meaningful alongside the GSTIN it was derived from
     if inv.direction == "unknown" and layer.direction != "unknown":
         inv.direction = layer.direction
         filled.append("direction")
+        # An OCR reading that could not tie the page to the company shows the
+        # seller as the party; the layer that did tie it knows the other side.
+        for name in _PARTY_FIELDS:
+            if getattr(inv, name) != getattr(layer, name):
+                setattr(inv, name, getattr(layer, name))
+                filled.append(name)
 
     if not inv.items and layer.items:
         inv.items = layer.items
@@ -140,6 +158,10 @@ def _direction_and_counterparty(read: "llm_extract.LLMInvoice"):
     buyer as printed, and the company's own GSTIN decides. That keeps the one
     judgement that changes an invoice's meaning (purchase vs sale, and so which
     ledgers and which GSTR return it lands in) out of the model's hands.
+
+    GSTINs printed but none of them the company's is ``unknown`` (ADR-0034):
+    the invoice may well not be the company's at all. Only a bill showing no
+    GSTIN is still guessed to be a purchase.
     """
     company = COMPANY.gstin.strip().upper()
     supplier, buyer = read.supplier, read.buyer
@@ -147,12 +169,31 @@ def _direction_and_counterparty(read: "llm_extract.LLMInvoice"):
         return "sale", buyer
     if company and buyer.gstin == company:
         return "purchase", supplier
-    # Neither side carries the client's GSTIN -- the same fallback the parser
-    # uses, and the same reason: an unreadable company GSTIN is far more often
-    # a bill the office received than one it issued.
-    if supplier.gstin or supplier.name:
+    if supplier.gstin or buyer.gstin:
+        return "unknown", supplier
+    # No GSTIN to go by: a bill naming a seller is far more often one the
+    # office received than one it issued.
+    if supplier.name:
         return "purchase", supplier
     return "", None
+
+
+def _merged_direction(inv: Invoice, read: "llm_extract.LLMInvoice"):
+    """``_direction_and_counterparty`` weighed against what the parser already
+    found on the same page: ``(direction, counterparty, direction_source)``."""
+    direction, other = _direction_and_counterparty(read)
+    company = COMPANY.gstin.strip().upper()
+    if not direction or (company and company in (read.supplier.gstin,
+                                                 read.buyer.gstin)):
+        return direction, other, "gstin"
+    # The model did not find the company's GSTIN. The parser only ever decides
+    # a direction when it did, so that decision stands.
+    if inv.direction != "unknown":
+        other = read.buyer if inv.direction == "sale" else read.supplier
+        return inv.direction, other, "gstin"
+    if inv.printed_gstins:
+        return "unknown", read.supplier, "gstin"
+    return direction, other, "fallback"
 
 
 def _state_of(party: "llm_extract.LLMParty") -> str:
@@ -180,9 +221,11 @@ def apply_llm_reading(inv: Invoice, read: "llm_extract.LLMInvoice") -> None:
     fields are touched -- taxable_total, tax and the journal are left for
     classify() to derive.
     """
-    direction, other = _direction_and_counterparty(read)
+    _add_printed_gstins(inv, (read.supplier.gstin, read.buyer.gstin))
+    direction, other, source = _merged_direction(inv, read)
     if direction:
         inv.direction = direction
+        inv.direction_source = source
     if other is not None:
         if other.name:
             inv.party_name = other.name
