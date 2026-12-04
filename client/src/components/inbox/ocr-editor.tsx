@@ -443,7 +443,7 @@ export function OcrEditor({
             >
               <option value="purchase">Purchase Invoice</option>
               <option value="sale">Sales Invoice</option>
-              <option value="unknown">Not read — choose one</option>
+              <option value="unknown">Not set — choose Sale or Purchase</option>
             </select>
           )}
           {field(
