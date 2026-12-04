@@ -132,7 +132,8 @@ def _stock_item(x: m.StockItem) -> dto.StockItem:
         id=x.id, org_id=x.org_id, company_id=x.company_id, name=x.name,
         unit=x.unit, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
         reorder_level=x.reorder_level, created_by=x.created_by,
-        created_at=x.created_at, group_id=x.group_id)
+        created_at=x.created_at, group_id=x.group_id,
+        group_name=x.group_name)
 
 
 def _stock_group(x: m.StockGroup) -> dto.StockGroup:

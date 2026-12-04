@@ -74,6 +74,25 @@ def fmt_gst(rate: Optional[Decimal]) -> Optional[str]:
     return f"{r:f}"
 
 
+# --- stock groups ------------------------------------------------------------------
+def group_defaults(groups, group) -> dict:
+    """Copy-on-create (plan 0015 D-B1): the ``hsn_sac`` / ``gst_rate`` body
+    values for a new item in ``group``, each from the nearest group up the chain
+    that has one; a value no group has is left out. ``groups`` = all of the
+    company's (rows with id, parent_id, hsn_sac, gst_rate)."""
+    by_id = {g.id: g for g in groups}
+    out: dict = {}
+    seen: set = set()
+    while group is not None and group.id not in seen:
+        seen.add(group.id)
+        if "hsn_sac" not in out and group.hsn_sac:
+            out["hsn_sac"] = group.hsn_sac
+        if "gst_rate" not in out and group.gst_rate is not None:
+            out["gst_rate"] = fmt_gst(group.gst_rate)
+        group = by_id.get(group.parent_id)
+    return out
+
+
 # --- names -------------------------------------------------------------------------
 def normalize_name(raw: Any, field: str = "name") -> str:
     """The stored form of an item name: NFC, control/format (incl. bidi)

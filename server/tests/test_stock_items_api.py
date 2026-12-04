@@ -17,7 +17,8 @@ from app.services import opening_balances as ob
 from test_accounting_api import (_create_fy, _ledgers_by_code, _new_client,
                                  _org_company, _signin)
 
-S1_ITEM_KEYS = {"id", "name", "unit", "hsn_sac", "gst_rate", "reorder_level",
+S1_ITEM_KEYS = {"id", "name", "unit", "group_id", "group_name",  # 0015
+                 "hsn_sac", "gst_rate", "reorder_level",
                 "open_qty", "open_value", "pur_qty", "pur_value", "sold_qty",
                 "close_qty", "avg_cost", "close_value", "status",
                 "can_edit_unit", "can_delete"}

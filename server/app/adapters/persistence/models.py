@@ -29,10 +29,10 @@ from decimal import Decimal
 from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
                         ForeignKeyConstraint,
                         Index, Integer, Numeric, String, Text,
-                        UniqueConstraint, func, text)
+                        UniqueConstraint, func, select, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from .base import Base
 
@@ -731,6 +731,12 @@ class StockItem(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(),
         onupdate=func.now())
+
+
+# The item's group name, loaded with the item (payloads carry it, plan 0015).
+StockItem.group_name = column_property(
+    select(StockGroup.name).where(StockGroup.id == StockItem.group_id)
+    .correlate_except(StockGroup).scalar_subquery())
 
 
 class StockItemMapping(Base):

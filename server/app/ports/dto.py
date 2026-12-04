@@ -207,6 +207,7 @@ class StockItem:
     created_by: Optional[uuid.UUID] = None
     created_at: Optional[datetime] = None
     group_id: Optional[uuid.UUID] = None           # stock group (plan 0015)
+    group_name: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -85,6 +85,8 @@ def item_dict(item: dto.StockItem, val: Optional[sd.Valuation], *,
     v = val or _EMPTY
     return {
         "id": str(item.id), "name": item.name, "unit": item.unit,
+        "group_id": str(item.group_id) if item.group_id else None,
+        "group_name": item.group_name,
         "hsn_sac": item.hsn_sac, "gst_rate": sd.fmt_gst(item.gst_rate),
         "reorder_level": (sd.fmt_qty(item.reorder_level)
                           if item.reorder_level is not None else None),
@@ -108,9 +110,12 @@ def one_item(stock_repo: StockRepo, item: dto.StockItem,
 
 
 def stock_report(stock_repo: StockRepo, company_id: uuid.UUID,
-                 fy: dto.FinancialYear, as_of: date) -> dict:
-    """The S1 ``stock`` object — three statements (items, totals, usage)."""
-    items = stock_repo.list_items(company_id)
+                 fy: dto.FinancialYear, as_of: date, *,
+                 group_ids: Optional[Collection[uuid.UUID]] = None) -> dict:
+    """The S1 ``stock`` object — three statements (items, totals, usage).
+    ``group_ids`` limits the items (and so the totals) to those groups."""
+    items = [i for i in stock_repo.list_items(company_id)
+             if group_ids is None or i.group_id in group_ids]
     vals = stock_valuation(stock_repo, fy, as_of)
     used = stock_repo.used_item_ids(company_id)
     rows = [item_dict(i, vals.get(i.id), used=i.id in used) for i in items]
