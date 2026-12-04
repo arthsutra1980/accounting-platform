@@ -57,6 +57,13 @@ class Invoice(BaseModel):
 
     # --- classification ---
     direction: Literal["purchase", "sale", "unknown"] = "unknown"
+    # Every distinct GSTIN printed on the invoice, upper-cased, in reading order
+    # (ADR-0034). Empty for a bill that shows none, and for readings stored
+    # before the field existed.
+    printed_gstins: List[str] = Field(default_factory=list)
+    # Who decided `direction`: the company's own GSTIN on the page, a reviewer
+    # choosing it in Edit OCR, or the guess made for a bill with no GSTIN at all.
+    direction_source: Literal["gstin", "reviewer", "fallback"] = "gstin"
     nature_of_transaction: Literal["intra-state", "inter-state", "unknown"] = "unknown"
     accounting_classification: str = ""       # e.g. "Purchase GST 18%"
     # SOP 8 — Item (stock) invoice vs Accounting (money-only) invoice
