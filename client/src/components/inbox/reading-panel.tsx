@@ -7,13 +7,14 @@ import { Fragment } from "react";
 
 import { VoucherStatusPill } from "@/components/books/pills";
 import type { DocumentVoucher } from "@/lib/api/auth-types";
-import type { DocumentInvoice } from "@/lib/api/types";
+import type { DocumentInvoice, Invoice } from "@/lib/api/types";
 import {
   InvoiceStockNotes,
   LineStockCell,
 } from "@/components/inbox/line-stock";
+import { ExceptionsPanel } from "@/components/invoices/exceptions-panel";
 import { lineStock } from "@/lib/stock-inbox";
-import { formatDisplayDate, formatInr } from "@/lib/utils";
+import { cn, formatDisplayDate, formatInr } from "@/lib/utils";
 
 type Fact = [label: string, value: React.ReactNode];
 
@@ -78,16 +79,74 @@ function invoiceFacts(
   ];
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** What the checks flagged on one invoice, above its fields (plan 0015 A8). */
+function InvoiceExceptions({
+  invoice,
+  reading,
+}: {
+  invoice: DocumentInvoice;
+  reading: Invoice | undefined;
+}) {
+  const exceptions = reading?.exceptions ?? [];
+  if (exceptions.length === 0) return null;
+  const errors = exceptions.filter((e) => e.severity === "error").length;
+  const warnings = exceptions.filter((e) => e.severity === "warning").length;
+  const count = [
+    errors > 0 && plural(errors, "error"),
+    warnings > 0 && plural(warnings, "warning"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const other = invoice.matching_company;
+  return (
+    <div className="mb-3 space-y-1.5">
+      {count && (
+        <p
+          data-exception-count
+          className={cn(
+            "text-[12.5px] font-semibold",
+            errors > 0 ? "text-danger-fg" : "text-warning-fg"
+          )}
+        >
+          {count}
+        </p>
+      )}
+      <ExceptionsPanel
+        invoice={{ exceptions, assumptions: [] }}
+        hints={
+          other
+            ? {
+                COMPANY_NOT_ON_INVOICE: (
+                  <>
+                    This looks like <b>{other.name}</b>&apos;s invoice. Discard
+                    it here and upload it under {other.name}.
+                  </>
+                ),
+              }
+            : undefined
+        }
+      />
+    </div>
+  );
+}
+
 /**
+ * `readings` is the stored reading (`extraction.invoices`), indexed like
+ * `invoice_index`; it carries each invoice's exceptions.
+ *
  * `documentId` turns on the per-line stock chip + actions (plan 0012b); a
  * line without a `stock` block (older payload, stock off) shows nothing.
  */
 export function ExtractedFields({
   invoices,
   documentId,
+  readings,
 }: {
   invoices: DocumentInvoice[];
   documentId?: string;
+  readings?: Invoice[];
 }) {
   return invoices.map((inv, n) => (
     <Fragment key={inv.invoice_index}>
@@ -96,6 +155,7 @@ export function ExtractedFields({
           Invoice {n + 1} of {invoices.length}
         </h4>
       )}
+      <InvoiceExceptions invoice={inv} reading={readings?.[inv.invoice_index]} />
       {documentId && <InvoiceStockNotes invoice={inv} />}
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13.5px]">
         {invoiceFacts(inv, documentId).map(([label, value], i) => (

@@ -4,7 +4,7 @@
  * words a user can act on. Pure functions, tested without a renderer.
  */
 import { ApiError } from "@/lib/api/errors";
-import type { BridgeItem, DocumentDetail } from "@/lib/api/types";
+import type { BridgeItem, DocumentDetail, Invoice } from "@/lib/api/types";
 import { statusMeta } from "@/lib/inbox";
 
 /** What the signed-in role may do (a UI mirror; the server decides). */
@@ -19,6 +19,8 @@ export interface ActionPlan {
   approve: boolean;
   /** why an otherwise readable document is never posted (GSTR-2A…) */
   approveBlocked: string | null;
+  /** Approve & post is shown but refused: every invoice has an error */
+  approveDisabled?: string;
   discard: boolean;
   /**
    * failed, or queued/processing stuck past 30 min → primary; rejected
@@ -30,6 +32,13 @@ export interface ActionPlan {
 }
 
 export const STUCK_HINT = "Stuck for over 30 min";
+
+export const ERRORS_BLOCK_NOTE =
+  "Approve & post is blocked until the errors below are resolved.";
+
+/** The server won't bridge an invoice holding an error (`_require_bridgeable`). */
+const hasError = (invoice: Invoice) =>
+  (invoice.exceptions ?? []).some((e) => e.severity === "error");
 
 export const GSTR2A_NOTE =
   "GSTR-2A files are reconciliation input: they are matched against your purchases and never posted.";
@@ -54,13 +63,18 @@ export function planActions(
       : !isInvoice
         ? "Only invoices are posted from the inbox."
         : null;
+  const approve =
+    live &&
+    rights.bridge &&
+    isInvoice &&
+    BRIDGEABLE.has(detail.status) &&
+    detail.invoices.length > 0;
+  const readings = detail.extraction?.invoices ?? [];
+  // the bridge works per invoice, so one clean invoice keeps the file approvable
+  const allErrored = readings.length > 0 && readings.every(hasError);
   return {
-    approve:
-      live &&
-      rights.bridge &&
-      isInvoice &&
-      BRIDGEABLE.has(detail.status) &&
-      detail.invoices.length > 0,
+    approve,
+    ...(approve && allErrored ? { approveDisabled: ERRORS_BLOCK_NOTE } : {}),
     approveBlocked: live ? approveBlocked : null,
     discard: live && rights.write && !UNDISCARDABLE.has(detail.status),
     requeue:

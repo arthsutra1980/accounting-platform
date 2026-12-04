@@ -219,9 +219,12 @@ export function DetailView({
               <button
                 type="button"
                 onClick={actions!.onApprove}
-                disabled={busy}
+                disabled={busy || !!plan.approveDisabled}
                 className={PRIMARY}
-                title="Creates draft voucher(s) from this reading. You post them next."
+                title={
+                  plan.approveDisabled ??
+                  "Creates draft voucher(s) from this reading. You post them next."
+                }
               >
                 ✓ Approve &amp; post
               </button>
@@ -287,6 +290,14 @@ export function DetailView({
             {plan.approveBlocked}
           </p>
         )}
+        {plan?.approveDisabled && (
+          <p
+            data-note="approve-disabled"
+            className="mb-3 rounded-lg bg-danger-bg px-3 py-2 text-[12.5px] font-medium text-danger-fg"
+          >
+            {plan.approveDisabled}
+          </p>
+        )}
         {children && <div className="mb-3 space-y-2 empty:hidden">{children}</div>}
         {detail ? (
           <>
@@ -294,6 +305,7 @@ export function DetailView({
               <ExtractedFields
                 invoices={detail.invoices}
                 documentId={detail.id}
+                readings={detail.extraction?.invoices}
               />
             ) : (
               <p className="text-[13px] text-muted">

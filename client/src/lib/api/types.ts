@@ -51,6 +51,10 @@ export interface Invoice {
   raw_text: string;
   source: "invoice" | "gstr2a";
   direction: "purchase" | "sale" | "unknown";
+  /** every valid GSTIN printed on the invoice (plan 0015); absent on older readings */
+  printed_gstins?: string[];
+  /** how `direction` was decided (plan 0015, ADR-0034); only the server sets it */
+  direction_source?: "gstin" | "reviewer" | "fallback";
   nature_of_transaction: "intra-state" | "inter-state" | "unknown";
   accounting_classification: string;
   entry_mode: "item" | "accounting";
@@ -179,6 +183,11 @@ export interface DocumentInvoice
     | "invoice_total"
   > {
   invoice_index: number;
+  /**
+   * Plan 0015: another company of the org whose GSTIN is on the invoice. Only
+   * non-null on an invoice flagged COMPANY_NOT_ON_INVOICE.
+   */
+  matching_company?: { id: string; name: string } | null;
   cgst: number | null;
   sgst: number | null;
   igst: number | null;
