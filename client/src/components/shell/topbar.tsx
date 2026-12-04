@@ -30,6 +30,10 @@ export function trailFor(pathname: string): { group: string; crumbs: Crumb[] } {
   const vouchers: Crumb = { label: "Vouchers", href: "/books/vouchers" };
   if (pathname === "/books/ledger")
     return { group: "Books", crumbs: [{ label: "Ledger" }] };
+  if (pathname === "/masters/account-groups")
+    return { group: "Masters", crumbs: [{ label: "Account groups" }] };
+  if (pathname === "/masters/stock-groups")
+    return { group: "Masters", crumbs: [{ label: "Stock groups" }] };
   if (pathname === "/masters/chart-of-accounts")
     return { group: "Masters", crumbs: [{ label: "Chart of accounts" }] };
   if (pathname === "/masters/stock")

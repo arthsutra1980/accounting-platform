@@ -4,7 +4,7 @@ import { create } from "zustand";
 
 import type { EntryType } from "@/lib/api/types";
 
-/** Ephemeral UI state (not persisted): command palette, mobile sidebar, ⚡ Quick voucher. */
+/** Ephemeral UI state (not persisted): command palette, mobile sidebar, nav parents, ⚡ Quick voucher. */
 interface UIState {
   /** the open Quick voucher's starting type (a new `nonce` resets the builder) */
   quickVoucher: { type: EntryType; nonce: number } | null;
@@ -14,6 +14,9 @@ interface UIState {
   setPaletteOpen: (open: boolean) => void;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
+  /** sidebar parents the user opened or closed by hand (by label); absent = automatic */
+  navOpen: Record<string, boolean | undefined>;
+  setNavOpen: (label: string, open: boolean | undefined) => void;
 }
 
 export const useUI = create<UIState>((set) => ({
@@ -27,4 +30,7 @@ export const useUI = create<UIState>((set) => ({
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   sidebarOpen: false,
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+  navOpen: {},
+  setNavOpen: (label, open) =>
+    set((s) => ({ navOpen: { ...s.navOpen, [label]: open } })),
 }));

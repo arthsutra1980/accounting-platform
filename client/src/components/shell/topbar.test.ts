@@ -13,6 +13,8 @@ describe("trailFor", () => {
       ["/books/balance-sheet", "Books", "Balance sheet"],
       ["/books/vouchers", "Books", "Vouchers"],
       ["/books/new-entry", "Books", "New entry"],
+      ["/masters/account-groups", "Masters", "Account groups"],
+      ["/masters/stock-groups", "Masters", "Stock groups"],
       ["/masters/chart-of-accounts", "Masters", "Chart of accounts"],
       ["/masters/parties", "Masters", "Parties"],
       ["/users", "Administration", "Users & access"],

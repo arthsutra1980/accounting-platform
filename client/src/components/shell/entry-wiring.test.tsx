@@ -42,7 +42,7 @@ beforeEach(() => {
   auth.role = "accountant";
   stock.on = false;
   router.push.mockReset();
-  useUI.setState({ quickVoucher: null, paletteOpen: false });
+  useUI.setState({ quickVoucher: null, paletteOpen: false, navOpen: {} });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -147,7 +147,6 @@ describe("Sidebar role hiding", () => {
     act(() => root.render(<Sidebar />));
     expect(links()).toEqual([
       "Document inbox",
-      "Ledger",
       "Trial balance",
       "Day book",
       "Profit & Loss",
@@ -163,15 +162,18 @@ describe("Sidebar role hiding", () => {
     expect(useUI.getState().quickVoucher?.type).toBe("sales");
   });
 
-  it("Stock items sits after Chart of accounts only while stock is on", () => {
+  it("Items is offered only while stock is on", () => {
+    const items = () =>
+      [...host.querySelectorAll("nav button")].find(
+        (b) => b.textContent === "Items"
+      );
     stock.on = true;
     auth.role = "auditor";
     act(() => root.render(<Sidebar />));
-    const all = links();
-    expect(all.indexOf("Stock items")).toBe(all.indexOf("Chart of accounts") + 1);
+    expect(items()).toBeDefined();
     stock.on = undefined; // company still loading → hidden
     act(() => root.render(<Sidebar key="loading" />));
-    expect(links()).not.toContain("Stock items");
+    expect(items()).toBeUndefined();
   });
 
   it("an auditor sees neither New entry nor Quick voucher", () => {
@@ -184,7 +186,7 @@ describe("Sidebar role hiding", () => {
   });
 
   it.each(["auditor", "data_entry_operator", "accountant", "org_admin"])(
-    "%s sees Masters (read for every role) and the Ledger statement",
+    "%s sees Masters (read for every role) with the Accounts parent",
     (role) => {
       auth.role = role;
       act(() => root.render(<Sidebar />));
@@ -196,6 +198,7 @@ describe("Sidebar role hiding", () => {
       );
       // Masters sits between Books and Administration
       expect(groups.indexOf("Masters")).toBe(groups.indexOf("Books") + 1);
+      act(() => useUI.setState({ navOpen: { Accounts: true } }));
       expect(links()).toEqual(
         expect.arrayContaining(["Ledger", "Chart of accounts", "Parties"])
       );
