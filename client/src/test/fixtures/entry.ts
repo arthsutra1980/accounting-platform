@@ -3,6 +3,7 @@
  * example and the C6 worked fixtures are copied from the plan; the client never
  * computes these numbers, it only renders them.
  */
+import { withGroupDefaults } from "@/test/fixtures/account-groups";
 import type {
   AccountGroup,
   EntryPreview,
@@ -70,7 +71,7 @@ export const ENTRY_LEDGERS: Ledger[] = [
   }),
 ];
 
-export const ACCOUNT_GROUPS: AccountGroup[] = [
+export const ACCOUNT_GROUPS: AccountGroup[] = withGroupDefaults([
   {
     id: "g-ind",
     parent_id: null,
@@ -107,7 +108,7 @@ export const ACCOUNT_GROUPS: AccountGroup[] = [
     nature: "asset",
     is_system: true,
   },
-];
+]);
 
 export const FY: FinancialYear = {
   id: "fy-1",

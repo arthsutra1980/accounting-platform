@@ -11,7 +11,14 @@ const SEV: Record<Severity, { bg: string; fg: string; Icon: typeof Info }> = {
 
 /** The trust surface: what the machine flagged (exceptions) and inferred
  *  (assumptions). Shown above the reading so a reviewer sees it first. */
-export function ExceptionsPanel({ invoice }: { invoice: Invoice }) {
+export function ExceptionsPanel({
+  invoice,
+  hints,
+}: {
+  invoice: Pick<Invoice, "exceptions" | "assumptions">;
+  /** an extra line under the exception with that code */
+  hints?: Record<string, React.ReactNode>;
+}) {
   const { exceptions, assumptions } = invoice;
   if (exceptions.length === 0 && assumptions.length === 0) return null;
 
@@ -22,6 +29,8 @@ export function ExceptionsPanel({ invoice }: { invoice: Invoice }) {
         return (
           <div
             key={`e${i}`}
+            data-exception={e.code}
+            data-severity={e.severity}
             className={cn(
               "flex gap-2 rounded-lg px-3 py-2 text-sm",
               s.bg,
@@ -29,9 +38,12 @@ export function ExceptionsPanel({ invoice }: { invoice: Invoice }) {
             )}
           >
             <s.Icon className="mt-0.5 size-4 shrink-0" />
-            <p>
-              <span className="font-medium">{e.code}</span> — {e.message}
-            </p>
+            <div className="min-w-0 break-words">
+              <p>
+                <span className="font-medium">{e.code}</span> — {e.message}
+              </p>
+              {hints?.[e.code] && <p className="mt-1">{hints[e.code]}</p>}
+            </div>
           </div>
         );
       })}

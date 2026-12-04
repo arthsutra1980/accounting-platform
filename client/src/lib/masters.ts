@@ -63,7 +63,7 @@ export function statementHref(
   if (opts.fy) p.set("fy", opts.fy);
   if (opts.from) p.set("from", opts.from);
   if (opts.to) p.set("to", opts.to);
-  return `/books/ledger?${p.toString()}`;
+  return `/masters/ledger?${p.toString()}`;
 }
 
 // ——— account groups ——————————————————————————————————————————————————
@@ -116,6 +116,52 @@ export function groupTree(groups: AccountGroup[]): GroupOption[] {
     if (!seen.has(g.id)) out.push({ group: g, depth: 0, path: g.name });
   return out;
 }
+
+/** A group's id and the ids of everything under it. */
+export function subtreeIds(
+  rootId: string,
+  groups: { id: string; parent_id: string | null }[]
+): Set<string> {
+  const ids = new Set([rootId]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of groups)
+      if (g.parent_id && ids.has(g.parent_id) && !ids.has(g.id)) {
+        ids.add(g.id);
+        grew = true;
+      }
+  }
+  return ids;
+}
+
+/**
+ * Where G3 lets a group move: not itself or below it, not a group that can't
+ * have sub-groups, and not where it already is.
+ */
+export function moveTargets(
+  group: AccountGroup,
+  groups: AccountGroup[]
+): GroupOption[] {
+  const below = subtreeIds(group.id, groups);
+  return groupTree(groups).filter(
+    (o) =>
+      !below.has(o.group.id) &&
+      !o.group.locked_children &&
+      o.group.id !== group.parent_id
+  );
+}
+
+/** Why a G1 row's action is off (mirrors G2–G4; the server enforces). */
+export const groupBlocked = {
+  newChild: (g: AccountGroup) =>
+    g.locked_children ? `${g.name} can't have sub-groups` : null,
+  move: (g: AccountGroup) =>
+    g.used ? `${g.name} has posted entries under it; it can't be moved` : null,
+  remove: (g: AccountGroup) =>
+    g.ledger_count > 0 || g.child_count > 0
+      ? "Move or delete its ledgers and sub-groups first"
+      : null,
+};
 
 /** A group's name and its ancestors' names. */
 function lineage(groupId: string, groups: AccountGroup[]): string[] {
@@ -298,7 +344,7 @@ export function statementRefusal(err: unknown): string | null {
   return typeof err.detail === "string" ? err.detail : err.message;
 }
 
-/** The statement's URL state (`/books/ledger?ledger=&fy=&from=&to=`). */
+/** The statement's URL state (`/masters/ledger?ledger=&fy=&from=&to=`). */
 export interface StatementParams {
   ledger: string;
   fy: string;

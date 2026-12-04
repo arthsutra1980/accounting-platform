@@ -51,6 +51,10 @@ export interface Invoice {
   raw_text: string;
   source: "invoice" | "gstr2a";
   direction: "purchase" | "sale" | "unknown";
+  /** every valid GSTIN printed on the invoice (plan 0015); absent on older readings */
+  printed_gstins?: string[];
+  /** how `direction` was decided (plan 0015, ADR-0034); only the server sets it */
+  direction_source?: "gstin" | "reviewer" | "fallback";
   nature_of_transaction: "intra-state" | "inter-state" | "unknown";
   accounting_classification: string;
   entry_mode: "item" | "accounting";
@@ -179,6 +183,11 @@ export interface DocumentInvoice
     | "invoice_total"
   > {
   invoice_index: number;
+  /**
+   * Plan 0015: another company of the org whose GSTIN is on the invoice. Only
+   * non-null on an invoice flagged COMPANY_NOT_ON_INVOICE.
+   */
+  matching_company?: { id: string; name: string } | null;
   cgst: number | null;
   sgst: number | null;
   igst: number | null;
@@ -369,14 +378,31 @@ export interface Ledger {
   kind: LedgerKind;
 }
 
-/** C2 `GET /account-groups` item. */
+/** C2 `GET /account-groups` item, with plan 0015 G1's additive fields. */
 export interface AccountGroup {
   id: string;
   parent_id: string | null;
   name: string;
   nature: LedgerNature;
   is_system: boolean;
+  /** direct ledgers */
+  ledger_count: number;
+  /** direct sub-groups */
+  child_count: number;
+  /** any ledger in its subtree has ledger entries (blocks a move) */
+  used: boolean;
+  /** Cash-in-Hand, Bank Accounts, Stock-in-Hand: no sub-groups */
+  locked_children: boolean;
 }
+
+/** G2 body (`nature` is always the parent's: never sent). */
+export interface AccountGroupInput {
+  name: string;
+  parent_id: string;
+}
+
+/** G3 body: changed keys only. */
+export type AccountGroupPatch = Partial<AccountGroupInput>;
 
 /** C3 `POST /ledgers`: the kinds a user may create. */
 export type CreatableLedgerKind = "bank" | "expense" | "customer" | "supplier";
@@ -835,6 +861,9 @@ export interface StockItemRow {
   status: StockStatus | (string & {});
   can_edit_unit: boolean;
   can_delete: boolean;
+  /** plan 0015: the item's stock group, if any */
+  group_id: string | null;
+  group_name: string | null;
 }
 
 /** S1 `stock`. */
@@ -853,8 +882,13 @@ export interface StockItemInput {
   name: string;
   gst_rate: string;
   unit?: string;
-  hsn_sac?: string;
+  /**
+   * With a `group_id`, an absent key is copied from the group (plan 0015
+   * D-B1), so "no HSN" is sent as an explicit null.
+   */
+  hsn_sac?: string | null;
   reorder_level?: string;
+  group_id?: string;
 }
 
 /** S3 body: changed keys only (`hsn_sac`/`reorder_level` null clears). */
@@ -864,6 +898,34 @@ export type StockItemPatch = Partial<{
   unit: string;
   hsn_sac: string | null;
   reorder_level: string | null;
+  group_id: string | null;
+}>;
+
+/** SG1 row (plan 0015); counts are direct. */
+export interface StockGroup {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  hsn_sac: string | null;
+  gst_rate: string | null;
+  item_count: number;
+  child_count: number;
+}
+
+/** SG2 body: blanks left out. */
+export interface StockGroupInput {
+  name: string;
+  parent_id?: string;
+  hsn_sac?: string;
+  gst_rate?: string;
+}
+
+/** SG3 body: changed keys only; null clears a default (or the parent). */
+export type StockGroupPatch = Partial<{
+  name: string;
+  parent_id: string | null;
+  hsn_sac: string | null;
+  gst_rate: string | null;
 }>;
 
 /** S5 intent `items[]`. */

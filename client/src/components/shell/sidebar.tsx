@@ -2,12 +2,16 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect } from "react";
 import {
   BookOpen,
   BookText,
+  Boxes,
   CalendarDays,
+  ChevronRight,
   Contact,
   FilePlus2,
+  Folder,
   Inbox,
   Landmark,
   ListTree,
@@ -17,6 +21,7 @@ import {
   Settings,
   TrendingUp,
   Users,
+  Wallet,
   Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -32,10 +37,7 @@ import { useStockEnabled } from "@/lib/stock-queries";
 import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
-interface NavItem {
-  href: string;
-  label: string;
-  icon: LucideIcon;
+interface NavFlags {
   adminOnly?: boolean;
   /** needs vouchers:write (hidden for the auditor) */
   writeOnly?: boolean;
@@ -46,6 +48,23 @@ interface NavItem {
   /** only while the company has stock turned on (K1 `stock_enabled`) */
   stockOnly?: boolean;
 }
+
+interface NavLink extends NavFlags {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  children?: never;
+}
+
+/** A toggle with no page of its own; hidden when it has no visible children. */
+interface NavParent extends NavFlags {
+  href?: never;
+  label: string;
+  icon: LucideIcon;
+  children: NavLink[];
+}
+
+type NavItem = NavLink | NavParent;
 
 interface NavGroup {
   label: string;
@@ -73,8 +92,6 @@ const NAV_GROUPS: NavGroup[] = [
     // every role holds vouchers:read + reports:read in the engine
     label: "Books",
     items: [
-      // the mockup's report tabs: Ledger before Trial balance
-      { href: "/books/ledger", label: "Ledger", icon: BookText },
       { href: "/books/trial-balance", label: "Trial balance", icon: Scale },
       {
         href: "/books/day-book",
@@ -108,15 +125,26 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Masters",
     items: [
       {
+        label: "Accounts",
+        icon: Wallet,
+        children: [
+          { href: "/masters/account-groups", label: "Group", icon: Folder },
+          { href: "/masters/ledger", label: "Ledger", icon: BookText },
+        ],
+      },
+      {
+        label: "Items",
+        icon: Boxes,
+        stockOnly: true,
+        children: [
+          { href: "/masters/stock-groups", label: "Group", icon: Folder },
+          { href: "/masters/stock", label: "Stock Items", icon: Package },
+        ],
+      },
+      {
         href: "/masters/chart-of-accounts",
         label: "Chart of accounts",
         icon: ListTree,
-      },
-      {
-        href: "/masters/stock",
-        label: "Stock items",
-        icon: Package,
-        stockOnly: true,
       },
       { href: "/masters/parties", label: "Parties", icon: Contact },
     ],
@@ -131,6 +159,9 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+const isActive = (pathname: string, href: string) =>
+  pathname === href || pathname.startsWith(`${href}/`);
+
 export function Sidebar() {
   const pathname = usePathname();
   const { user, activeOrg, activeCompany, isAdmin, logout } = useAuth();
@@ -142,6 +173,93 @@ export function Sidebar() {
   const stockOn = useStockEnabled() === true;
   const sidebarOpen = useUI((s) => s.sidebarOpen);
   const close = () => useUI.getState().setSidebarOpen(false);
+  const navOpen = useUI((s) => s.navOpen);
+
+  // arriving on a child route opens its parent, even if it was closed by hand
+  useEffect(() => {
+    for (const { items } of NAV_GROUPS)
+      for (const item of items) {
+        if (!item.children?.some((c) => isActive(pathname, c.href))) continue;
+        const { navOpen, setNavOpen } = useUI.getState();
+        if (navOpen[item.label] === false) setNavOpen(item.label, undefined);
+      }
+  }, [pathname]);
+
+  const visible = (i: NavFlags) =>
+    (!i.adminOnly || isAdmin) &&
+    (!i.writeOnly || canWrite) &&
+    (!i.reportsOnly || canReport) &&
+    (!i.stockOnly || stockOn);
+
+  function renderLink(
+    { href, label, icon: Icon, inboxBadge }: NavLink,
+    nested = false
+  ) {
+    const active = isActive(pathname, href);
+    return (
+      <Link
+        key={href}
+        href={href}
+        onClick={close}
+        aria-current={active ? "true" : undefined}
+        className={cn(
+          "flex items-center gap-2.5 rounded-md py-1.5 pr-2.5 text-[13.5px] transition-colors",
+          nested ? "pl-8" : "pl-2.5",
+          active
+            ? "bg-brand-subtle font-semibold text-brand-subtle-fg"
+            : "text-fg hover:bg-brand-subtle/60"
+        )}
+      >
+        <Icon className="size-4 opacity-85" />
+        {label}
+        {inboxBadge && badge > 0 && (
+          <span
+            className={cn(
+              "ml-auto min-w-[18px] rounded-full px-[7px] py-px text-center text-[10.5px] font-semibold text-white",
+              active ? "bg-brand-hover" : "bg-brand"
+            )}
+            aria-label={`${badge} document${badge === 1 ? "" : "s"} need attention`}
+          >
+            {badge}
+          </span>
+        )}
+      </Link>
+    );
+  }
+
+  function renderParent({ label, icon: Icon, children }: NavParent) {
+    const links = children.filter(visible);
+    const active = links.some((c) => isActive(pathname, c.href));
+    const open = navOpen[label] ?? active;
+    return (
+      <div key={label}>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => useUI.getState().setNavOpen(label, !open)}
+          className={cn(
+            "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13.5px] transition-colors hover:bg-brand-subtle/60",
+            active ? "font-semibold text-brand-subtle-fg" : "text-fg"
+          )}
+        >
+          <Icon className="size-4 opacity-85" />
+          {label}
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "ml-auto size-4 opacity-60 transition-transform",
+              open && "rotate-90"
+            )}
+          />
+        </button>
+        {open && (
+          <div className="space-y-0.5">
+            {links.map((c) => renderLink(c, true))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const initials = (user?.name ?? "?")
     .split(" ")
@@ -216,11 +334,7 @@ export function Sidebar() {
         <nav className="mt-3 flex-1 space-y-0.5">
           {NAV_GROUPS.map((group) => {
             const items = group.items.filter(
-              (i) =>
-                (!i.adminOnly || isAdmin) &&
-                (!i.writeOnly || canWrite) &&
-                (!i.reportsOnly || canReport) &&
-                (!i.stockOnly || stockOn)
+              (i) => visible(i) && (!i.children || i.children.some(visible))
             );
             if (items.length === 0) return null;
             return (
@@ -228,38 +342,9 @@ export function Sidebar() {
                 <p className="px-2.5 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-muted-2">
                   {group.label}
                 </p>
-                {items.map(({ href, label, icon: Icon, inboxBadge }) => {
-                  const active =
-                    pathname === href || pathname.startsWith(`${href}/`);
-                  return (
-                    <Link
-                      key={href}
-                      href={href}
-                      onClick={close}
-                      aria-current={active ? "true" : undefined}
-                      className={cn(
-                        "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13.5px] transition-colors",
-                        active
-                          ? "bg-brand-subtle font-semibold text-brand-subtle-fg"
-                          : "text-fg hover:bg-brand-subtle/60"
-                      )}
-                    >
-                      <Icon className="size-4 opacity-85" />
-                      {label}
-                      {inboxBadge && badge > 0 && (
-                        <span
-                          className={cn(
-                            "ml-auto min-w-[18px] rounded-full px-[7px] py-px text-center text-[10.5px] font-semibold text-white",
-                            active ? "bg-brand-hover" : "bg-brand"
-                          )}
-                          aria-label={`${badge} document${badge === 1 ? "" : "s"} need attention`}
-                        >
-                          {badge}
-                        </span>
-                      )}
-                    </Link>
-                  );
-                })}
+                {items.map((i) =>
+                  i.children ? renderParent(i) : renderLink(i)
+                )}
               </div>
             );
           })}

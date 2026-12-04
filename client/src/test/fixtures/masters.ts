@@ -3,6 +3,7 @@
  * M2 and M7 examples are copied from the plan (ids filled in), extended with
  * the 0010 V1 figures. The client never computes these numbers.
  */
+import { withGroupDefaults } from "@/test/fixtures/account-groups";
 import type {
   AccountGroup,
   ChartLedger,
@@ -154,7 +155,7 @@ export const M1_CHART: { chart: ChartOfAccounts } = {
 };
 
 /** C2 groups the dialogs offer (a tree: Cash-in-Hand under Current Assets). */
-export const MASTER_GROUPS: AccountGroup[] = [
+export const MASTER_GROUPS: AccountGroup[] = withGroupDefaults([
   { id: "g-ca", parent_id: null, name: "Current Assets", nature: "asset", is_system: true },
   { id: "g-cash", parent_id: "g-ca", name: "Cash-in-Hand", nature: "asset", is_system: true },
   { id: "g-bank", parent_id: "g-ca", name: "Bank Accounts", nature: "asset", is_system: true },
@@ -164,7 +165,7 @@ export const MASTER_GROUPS: AccountGroup[] = [
   { id: "g-capital", parent_id: null, name: "Capital Account", nature: "equity", is_system: true },
   { id: "g-indirect", parent_id: null, name: "Indirect Expenses", nature: "expense", is_system: true },
   { id: "g-purchase", parent_id: null, name: "Purchase Accounts", nature: "expense", is_system: true },
-];
+]);
 
 /** M2 example row, verbatim. */
 export const M2_ACME: PartyRow = {

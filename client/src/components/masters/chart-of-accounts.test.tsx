@@ -87,11 +87,11 @@ describe("Chart of accounts (FE2)", () => {
     await mount(<ChartOfAccountsView />);
     await click(host.querySelector<HTMLElement>('tr[data-ledger="l-hdfc"]'));
     expect(router.push).toHaveBeenCalledWith(
-      "/books/ledger?ledger=l-hdfc&fy=fy-1"
+      "/masters/ledger?ledger=l-hdfc&fy=fy-1"
     );
     expect(
       host.querySelector('tr[data-ledger="l-cash"] a')!.getAttribute("href")
-    ).toBe("/books/ledger?ledger=l-cash&fy=fy-1");
+    ).toBe("/masters/ledger?ledger=l-cash&fy=fy-1");
   });
 
   it("asks the server for a picked year", async () => {

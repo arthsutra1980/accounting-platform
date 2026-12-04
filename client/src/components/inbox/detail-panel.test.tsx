@@ -120,6 +120,55 @@ describe("DetailPanel editing in place", () => {
   });
 });
 
+describe("DetailPanel company guard (plan 0015 A9)", () => {
+  const guarded = (
+    direction: "unknown" | "purchase",
+    severity: "error" | "warning"
+  ) =>
+    documentDetail({
+      status: direction === "unknown" ? "extracted" : "reviewed",
+      extraction: {
+        invoices: [
+          storedInvoice({
+            direction,
+            exceptions: [
+              { code: "COMPANY_NOT_ON_INVOICE", severity, message: "Not ours." },
+            ],
+          }),
+        ],
+      },
+    });
+
+  it("lets the reviewer choose Purchase, which unblocks Approve & post", async () => {
+    await mount(guarded("unknown", "error"));
+    expect(button("Approve")!.disabled).toBe(true);
+    await act(async () => button("✎ Edit OCR")!.click());
+    const select = host.querySelector<HTMLSelectElement>('[name="direction"]')!;
+    expect(select.value).toBe("unknown");
+    expect(select.selectedOptions[0].textContent).toBe(
+      "Not set — choose Sale or Purchase"
+    );
+    act(() => {
+      select.value = "purchase";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const saved = guarded("purchase", "warning");
+    vi.mocked(api.putExtraction).mockResolvedValue(saved);
+    vi.mocked(api.getDocument).mockResolvedValue(saved);
+    await act(async () => button("Save corrections")!.click());
+    await flush();
+    expect(vi.mocked(api.putExtraction).mock.calls[0][1]).toEqual([
+      { direction: "purchase" },
+    ]);
+    expect(
+      host
+        .querySelector('[data-exception="COMPANY_NOT_ON_INVOICE"]')!
+        .getAttribute("data-severity")
+    ).toBe("warning");
+    expect(button("Approve")!.disabled).toBe(false);
+  });
+});
+
 const draftVoucher = (id: string, key: number) => ({
   id,
   status: "draft",

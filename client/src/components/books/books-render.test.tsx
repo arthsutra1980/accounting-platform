@@ -27,7 +27,7 @@ describe("TrialBalanceTable", () => {
     expect(
       [...el.querySelectorAll("a")].find((a) => a.textContent === first.name)!
         .getAttribute("href")
-    ).toBe(`/books/ledger?ledger=${first.ledger_id}&fy=${TRIAL_BALANCE.fy_id}`);
+    ).toBe(`/masters/ledger?ledger=${first.ledger_id}&fy=${TRIAL_BALANCE.fy_id}`);
     expect(cells(el.querySelector("tfoot tr")!)).toEqual([
       "Total",
       "₹59,000.00",

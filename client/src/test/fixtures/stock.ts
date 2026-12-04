@@ -7,6 +7,7 @@ import type {
   EntryPreview,
   FyCloseResult,
   OpeningStock,
+  StockGroup,
   StockItemRow,
   StockList,
   StockMovements,
@@ -38,6 +39,8 @@ export const S1_MONITOR: StockItemRow = {
   status: "ok",
   can_edit_unit: false,
   can_delete: false,
+  group_id: null,
+  group_name: null,
 };
 
 /** S1 example, verbatim. */
@@ -76,6 +79,8 @@ export const S1_KEYBOARD: StockItemRow = {
   status: "low",
   can_edit_unit: true,
   can_delete: true,
+  group_id: null,
+  group_name: null,
 };
 
 /** A negative item (V1: sold 15 more than on hand). */
@@ -320,3 +325,11 @@ export const S8_CLOSE: FyCloseResult = {
     ],
   },
 };
+
+/** Plan 0015 SG1: Steel (7216 / 18) with two sub-groups, and an empty group. */
+export const SG1_GROUPS: StockGroup[] = [
+  { id: "sg-bars", parent_id: "sg-steel", name: "Bars", hsn_sac: null, gst_rate: null, item_count: 0, child_count: 1 },
+  { id: "sg-flat", parent_id: "sg-bars", name: "Flat bars", hsn_sac: "7214", gst_rate: null, item_count: 0, child_count: 0 },
+  { id: "sg-misc", parent_id: null, name: "Misc", hsn_sac: null, gst_rate: null, item_count: 0, child_count: 0 },
+  { id: "sg-steel", parent_id: null, name: "Steel", hsn_sac: "7216", gst_rate: "12", item_count: 1, child_count: 1 },
+];

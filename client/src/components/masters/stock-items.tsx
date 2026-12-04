@@ -24,7 +24,6 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/errors";
 import type { StockItemRow, StockList, StockStatus } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
-import { useCan } from "@/lib/auth/use-can";
 import { useFinancialYears } from "@/lib/books-queries";
 import { isNoYear } from "@/lib/masters";
 import {
@@ -37,9 +36,11 @@ import {
   negativeBanner,
   statusLabel,
 } from "@/lib/stock";
+import { stockGroupOptions, stockGroupTree } from "@/lib/stock-groups";
 import {
   useStockAccess,
   useStockEnabled,
+  useStockGroups,
   useStockItems,
 } from "@/lib/stock-queries";
 import { cn } from "@/lib/utils";
@@ -54,6 +55,7 @@ import {
   THEAD_ROW,
 } from "./parts";
 import { StockMappings } from "./stock-mappings";
+import { StockOff } from "./stock-off";
 import {
   DeleteStockItemDialog,
   EditStockItemDialog,
@@ -100,7 +102,16 @@ function stockRefusal(err: unknown): string | null {
 }
 
 /** "How this figure is worked out" — words around S1's own numbers only. */
-function Explainer({ item, stock }: { item: StockItemRow; stock: StockList }) {
+function Explainer({
+  item,
+  stock,
+  filtered,
+}: {
+  item: StockItemRow;
+  stock: StockList;
+  /** a group filter is on: the list isn't the whole of the stock */
+  filtered: boolean;
+}) {
   const u = item.unit;
   return (
     <Panel title={`How the ${item.name} figure is worked out`}>
@@ -142,11 +153,13 @@ function Explainer({ item, stock }: { item: StockItemRow; stock: StockList }) {
             </>
           )}
         </p>
-        <p className="text-[12.5px] text-muted">
-          Total closing stock {formatValue(stock.totals.close_value)} as at{" "}
-          {stock.as_of} ({stock.fy_label}). This is the figure the Profit &amp;
-          Loss and Balance Sheet use.
-        </p>
+        {!filtered && (
+          <p className="text-[12.5px] text-muted">
+            Total closing stock {formatValue(stock.totals.close_value)} as at{" "}
+            {stock.as_of} ({stock.fy_label}). This is the figure the Profit &amp;
+            Loss and Balance Sheet use.
+          </p>
+        )}
       </div>
     </Panel>
   );
@@ -163,10 +176,18 @@ export function StockItemsView() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [open, setOpen] = useState<Open>(null);
+  const [group, setGroup] = useState("");
+  const groups = useStockGroups(enabled === true);
+  const groupNodes = stockGroupTree(groups.data ?? []);
+  // a filter left over from another company (or a deleted group) is dropped
+  const groupId = groupNodes.some((n) => n.group.id === group) ? group : "";
+  const period = { fyId: fy || null, asOf: asOf || null };
   const stock = useStockItems(
-    { fyId: fy || null, asOf: asOf || null },
+    groupId ? { ...period, groupId } : period,
     enabled === true,
   );
+  // mappings name any item, whatever the list is filtered to
+  const allItems = useStockItems(period, enabled === true).data?.items;
   const data = stock.data;
   const fyId = data?.fy_id ?? null;
   const noYear =
@@ -174,7 +195,6 @@ export function StockItemsView() {
   const refusal = stockRefusal(stock.error);
   const canWrite = access.writeItems;
   const canCreate = access.createItems;
-  const canManageCompany = useCan("org:manage");
 
   const rows = data ? filterStock(data.items, query) : [];
   const current =
@@ -190,23 +210,10 @@ export function StockItemsView() {
   else if (enabled === false)
     body = (
       <Card>
-        <EmptyPanel icon={Package} title="Stock is turned off for this company">
-          {canManageCompany ? (
-            <>
-              Turn it on in{" "}
-              <Link
-                href="/settings?tab=company"
-                className="font-medium text-brand hover:underline"
-              >
-                Settings → Company
-              </Link>{" "}
-              to keep stock items.
-            </>
-          ) : (
-            "Ask an admin to turn it on in Settings → Company to keep stock items."
-          )}{" "}
-          Existing stock is still valued and carried at year end.
-        </EmptyPanel>
+        <StockOff
+          what="items"
+          note="Existing stock is still valued and carried at year end."
+        />
       </Card>
     );
   else if (noYear)
@@ -226,6 +233,14 @@ export function StockItemsView() {
     body = (
       <Card>
         <TableSkeleton rows={5} />
+      </Card>
+    );
+  else if (data.items.length === 0 && groupId)
+    body = (
+      <Card>
+        <EmptyPanel icon={Package} title="No items in this group">
+          Choose another group, or All groups.
+        </EmptyPanel>
       </Card>
     );
   else if (data.items.length === 0)
@@ -271,6 +286,7 @@ export function StockItemsView() {
               <thead>
                 <tr className={THEAD_ROW}>
                   <th className={cn(TH, "px-3")}>Item</th>
+                  <th className={cn(TH, "px-3")}>Group</th>
                   <th className={cn(TH, "px-3")}>HSN/SAC</th>
                   <th className={cn(TH, "px-3")}>Unit</th>
                   <th className={NUM_TH}>Open qty</th>
@@ -291,7 +307,7 @@ export function StockItemsView() {
                 {rows.length === 0 && (
                   <tr>
                     <td
-                      colSpan={13}
+                      colSpan={14}
                       className="px-4 py-4 text-[13px] text-muted"
                     >
                       No items match “{query.trim()}”.
@@ -320,6 +336,9 @@ export function StockItemsView() {
                       <span className="ml-1.5 text-[11.5px] text-muted-2">
                         {formatGstRate(i.gst_rate)}
                       </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-[12.5px] text-muted">
+                      {i.group_name || "—"}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-[12px] text-muted">
                       {i.hsn_sac || "—"}
@@ -381,25 +400,29 @@ export function StockItemsView() {
                   </tr>
                 ))}
               </tbody>
-              <tfoot>
-                <tr className="border-t border-border bg-surface-muted font-semibold">
-                  <td className="px-3 py-2.5" colSpan={4}>
-                    Total
-                  </td>
-                  <td className={NUM}>{formatValue(data.totals.open_value)}</td>
-                  <td />
-                  <td className={NUM}>{formatValue(data.totals.pur_value)}</td>
-                  <td colSpan={3} />
-                  <td className={NUM}>
-                    {formatValue(data.totals.close_value)}
-                  </td>
-                  <td colSpan={2} />
-                </tr>
-              </tfoot>
+              {!groupId && (
+                <tfoot>
+                  <tr className="border-t border-border bg-surface-muted font-semibold">
+                    <td className="px-3 py-2.5" colSpan={5}>
+                      Total
+                    </td>
+                    <td className={NUM}>{formatValue(data.totals.open_value)}</td>
+                    <td />
+                    <td className={NUM}>{formatValue(data.totals.pur_value)}</td>
+                    <td colSpan={3} />
+                    <td className={NUM}>
+                      {formatValue(data.totals.close_value)}
+                    </td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </Card>
-        {current && <Explainer item={current} stock={data} />}
+        {current && (
+          <Explainer item={current} stock={data} filtered={!!groupId} />
+        )}
       </>
     );
 
@@ -423,6 +446,22 @@ export function StockItemsView() {
                     setAsOf(""); // as-at must lie in the chosen year
                   }}
                 />
+              )}
+              {groupNodes.length > 0 && (
+                <select
+                  aria-label="Stock group"
+                  name="group"
+                  value={groupId}
+                  onChange={(e) => setGroup(e.target.value)}
+                  className={SELECT}
+                >
+                  <option value="">All groups</option>
+                  {stockGroupOptions(groupNodes).map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
               )}
               <label className="flex items-center gap-1.5 text-[12.5px] text-muted">
                 As at
@@ -461,7 +500,7 @@ export function StockItemsView() {
       </BooksHeader>
       {body}
       {activeCompany && enabled === true && (
-        <StockMappings items={data?.items ?? []} />
+        <StockMappings items={allItems ?? []} />
       )}
       {open?.kind === "new" && <NewStockItemDialog onClose={close} />}
       {open?.kind === "edit" && (

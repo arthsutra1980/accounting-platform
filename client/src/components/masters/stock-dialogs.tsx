@@ -6,7 +6,7 @@ import { Plus, X } from "lucide-react";
 import { Field, FIELD, Select } from "@/components/entry/fields";
 import { Dialog, Notice } from "@/components/settings/parts";
 import { GST_RATES } from "@/lib/api/types";
-import type { OpeningStock, StockItemRow } from "@/lib/api/types";
+import type { OpeningStock, StockGroup, StockItemRow } from "@/lib/api/types";
 import { isNoYear } from "@/lib/masters";
 import {
   derivedRate,
@@ -33,9 +33,15 @@ import {
   useOpeningStock,
   useSetOpeningStock,
   useStockAccess,
+  useStockGroups,
   useStockItems,
   useUpdateStockItem,
 } from "@/lib/stock-queries";
+import {
+  groupDefaults,
+  stockGroupOptions,
+  stockGroupTree,
+} from "@/lib/stock-groups";
 import { cn } from "@/lib/utils";
 
 const GST_OPTIONS = GST_RATES.map((r) => ({ value: r, label: `${r}%` }));
@@ -51,11 +57,21 @@ function ItemFields({
   form,
   set,
   unitLockedReason,
+  groups,
+  onGroup,
+  currentGroup,
 }: {
   form: StockItemForm;
   set: (patch: Partial<StockItemForm>) => void;
   unitLockedReason?: string | null;
+  groups: StockGroup[];
+  onGroup: (groupId: string) => void;
+  /** the item's saved group, offered while the list is still loading */
+  currentGroup?: { value: string; label: string } | null;
 }) {
+  const groupChoices = stockGroupOptions(stockGroupTree(groups));
+  if (currentGroup && !groups.some((g) => g.id === currentGroup.value))
+    groupChoices.push(currentGroup);
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Item name" className="sm:col-span-2">
@@ -67,6 +83,15 @@ function ItemFields({
           placeholder="e.g. USB-C Charger 65W"
           onChange={(e) => set({ name: e.target.value })}
           className={FIELD}
+        />
+      </Field>
+      <Field label="Group (optional)" className="sm:col-span-2">
+        <Select
+          name="group_id"
+          value={form.group_id}
+          onChange={onGroup}
+          placeholder="No group"
+          options={groupChoices}
         />
       </Field>
       <Field label="Unit">
@@ -136,6 +161,32 @@ export function NewStockItemDialog({
   const create = useCreateStockItem();
   const [form, set] = useForm({ ...emptyStockItemForm(), name: initialName });
   const [error, setError] = useState<string | null>(null);
+  const groups = useStockGroups().data ?? [];
+  // which of HSN / GST currently hold a value a group put there
+  const [filled, setFilled] = useState({ hsn_sac: false, gst_rate: false });
+
+  function edit(patch: Partial<StockItemForm>) {
+    setFilled((f) => ({
+      hsn_sac: f.hsn_sac && patch.hsn_sac === undefined,
+      gst_rate: f.gst_rate && patch.gst_rate === undefined,
+    }));
+    set(patch);
+  }
+
+  /**
+   * Create only (D-B1): the group's HSN / GST fill the form and stay
+   * editable. A value an earlier group filled in doesn't outlive it.
+   */
+  function chooseGroup(group_id: string) {
+    const from = groupDefaults(group_id, groups);
+    const patch: Partial<StockItemForm> = { group_id };
+    for (const key of ["hsn_sac", "gst_rate"] as const) {
+      if (from[key]) patch[key] = from[key];
+      else if (filled[key]) patch[key] = emptyStockItemForm()[key];
+    }
+    setFilled({ hsn_sac: !!from.hsn_sac, gst_rate: !!from.gst_rate });
+    set(patch);
+  }
 
   function confirm() {
     const problem = stockItemProblem(form);
@@ -159,7 +210,12 @@ export function NewStockItemDialog({
       busy={create.isPending}
       error={error}
     >
-      <ItemFields form={form} set={set} />
+      <ItemFields
+        form={form}
+        set={edit}
+        groups={groups}
+        onGroup={chooseGroup}
+      />
       <Notice>
         Quantities move only through posted entries: opening stock, purchases
         and sales with items. Set opening quantities from Opening stock.
@@ -179,6 +235,7 @@ export function EditStockItemDialog({
   const update = useUpdateStockItem();
   const [form, set] = useForm(stockItemForm(item));
   const [error, setError] = useState<string | null>(null);
+  const groups = useStockGroups().data ?? [];
 
   function confirm() {
     const problem = stockItemProblem(form);
@@ -204,6 +261,13 @@ export function EditStockItemDialog({
       <ItemFields
         form={form}
         set={set}
+        groups={groups}
+        onGroup={(group_id) => set({ group_id })}
+        currentGroup={
+          item.group_id
+            ? { value: item.group_id, label: item.group_name ?? "Current group" }
+            : null
+        }
         unitLockedReason={
           item.can_edit_unit ? null : "The unit can't change after the item is used."
         }

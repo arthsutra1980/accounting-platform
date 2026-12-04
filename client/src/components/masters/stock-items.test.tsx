@@ -17,6 +17,7 @@ import { StockItemsView } from "./stock-items";
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   getStockItems: vi.fn(),
+  listStockGroups: vi.fn(),
   getStockMappings: vi.fn(),
   getCompany: vi.fn(),
   listFinancialYears: vi.fn(),
@@ -37,6 +38,7 @@ const company = (stock_enabled: boolean) => ({
 });
 
 beforeEach(() => {
+  vi.mocked(api.listStockGroups).mockReset().mockResolvedValue([]);
   vi.mocked(api.getStockMappings).mockReset().mockResolvedValue([]);
   auth.role = "accountant";
   vi.mocked(api.getStockItems).mockReset().mockResolvedValue(S1_STOCK.stock);
@@ -47,7 +49,7 @@ afterEach(() => unmount());
 
 const cells = () =>
   [...host.querySelectorAll('table[aria-label="Stock items"] tbody tr')].map((r) =>
-    [...r.querySelectorAll("td")].slice(0, 12).map((c) => c.textContent)
+    [...r.querySelectorAll("td")].slice(0, 13).map((c) => c.textContent)
   );
 const totals = () =>
   [...host.querySelectorAll('table[aria-label="Stock items"] tfoot td')].map(
@@ -60,6 +62,7 @@ describe("Stock items page (FE2)", () => {
     expect(cells()).toEqual([
       [
         "LED Monitor 24in18%",
+        "—",
         "8528",
         "NOS",
         "10",
@@ -105,7 +108,7 @@ describe("Stock items page (FE2)", () => {
     expect($('[role="status"]')!.textContent).toBe(
       "1 item is below zero — its closing value counts as ₹0."
     );
-    expect(cells().map((r) => [r[0], r[8], r[9], r[10], r[11]])).toEqual([
+    expect(cells().map((r) => [r[0], r[9], r[10], r[11], r[12]])).toEqual([
       ["Gel Pen Box18%", "-3", "₹9,333.3333", "₹0.00", "Below zero"],
       ["LED Monitor 24in18%", "12", "₹9,333.3333", "₹1,12,000.00", "OK"],
       ["Wireless Keyboard0.25%", "0", "—", "₹0.00", "Reorder < 50"],

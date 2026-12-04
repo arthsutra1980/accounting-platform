@@ -76,7 +76,7 @@ describe("Parties (FE4)", () => {
   it("opens a party's ledger statement", async () => {
     await mount(<PartiesView />);
     await click(row("p-steel"));
-    expect(router.push).toHaveBeenCalledWith("/books/ledger?ledger=l-steel&fy=fy-1");
+    expect(router.push).toHaveBeenCalledWith("/masters/ledger?ledger=l-steel&fy=fy-1");
   });
 
   it.each(["data_entry_operator", "auditor"])("is read-only for %s", async (role) => {
