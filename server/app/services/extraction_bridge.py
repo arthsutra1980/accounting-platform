@@ -189,7 +189,8 @@ class _Resolver:
                 f"ledger {party.name!r} already exists but is not this "
                 f"party's control ledger; resolve the name clash manually")
         # New party sub-ledger under the same group as the system control ledger
-        # (Current Liabilities for AP, Current Assets for AR), carrying party_id.
+        # (the Sundry Creditors / Sundry Debtors sub-group, ADR-0036), carrying
+        # party_id.
         control = self._by_code(self._dir["control_code"], party.name)
         return self._ledgers.create(
             org_id=self._org_id, company_id=self._company_id,
