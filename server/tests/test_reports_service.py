@@ -151,19 +151,21 @@ def test_fixture_a_balance_sheet(engine, a):
     report = _sheet(engine, a)
     b = report.sheet
     assert _flat(b.assets) == [
-        ("Current Assets", False, "366880.00", "254880.00"),
-        ("-", "Acme Traders", "254880.00", "journal"),
+        ("Current Assets", False, "366880.00", "0.00"),
         (" Stock-in-Hand", False, "112000.00", "0.00"),
         ("-", "Stock-in-Hand", "112000.00", "stock_items"),
+        (" Sundry Debtors", False, "254880.00", "254880.00"),
+        ("-", "Acme Traders", "254880.00", "journal"),
         ("Duties & Taxes", True, "34200.00", "0.00"),
         ("-", "Input CGST", "17100.00", "journal"),
         ("-", "Input SGST", "17100.00", "journal")]
     assert _flat(b.liabilities) == [
-        ("Current Liabilities", False, "263080.00", "224200.00"),
-        ("-", "Bharat Components", "224200.00", "journal"),
+        ("Current Liabilities", False, "263080.00", "0.00"),
         (" Duties & Taxes", False, "38880.00", "0.00"),
         ("-", "Output CGST", "19440.00", "journal"),
-        ("-", "Output SGST", "19440.00", "journal")]
+        ("-", "Output SGST", "19440.00", "journal"),
+        (" Sundry Creditors", False, "224200.00", "224200.00"),
+        ("-", "Bharat Components", "224200.00", "journal")]
     assert _flat(b.equity) == [
         ("Capital Account", False, "90000.00", "0.00"),
         ("-", "Opening Balance Difference", "90000.00", "journal")]

@@ -220,11 +220,11 @@ def test_overdraft_and_customer_advance_are_liabilities(b):
     liabilities = _ledgers(sheet["liabilities"])
     assert liabilities["HDFC Current"] == ("Bank Accounts", True, "10000.00",
                                            "journal")
-    assert liabilities["Zed Retail"] == ("Current Assets", True, "2000.00",
+    assert liabilities["Zed Retail"] == ("Sundry Debtors", True, "2000.00",
                                          "journal")
     assert not {"HDFC Current", "Zed Retail"} & set(_ledgers(sheet["assets"]))
     advance, = [g for g in sheet["liabilities"]["groups"]
-                if g["name"] == "Current Assets"]
+                if g["name"] == "Sundry Debtors"]
     assert advance["party_total"] == "2000.00"
     _balanced(sheet)
 

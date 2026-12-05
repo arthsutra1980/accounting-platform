@@ -96,9 +96,12 @@ def test_balance_sheet_fixture_a(a):
         "401080.00", True, "0.00", "90000.00")
     current, moved = b["assets"]["groups"]
     assert (current["name"], current["amount"], current["party_total"]) == (
-        "Current Assets", "366880.00", "254880.00")
-    stock, = current["children"][0]["ledgers"]
+        "Current Assets", "366880.00", "0.00")
+    stock_group, debtors = current["children"]
+    stock, = stock_group["ledgers"]
     assert (stock["amount"], stock["source"]) == ("112000.00", "stock_items")
+    assert (debtors["name"], debtors["amount"], debtors["party_total"]) == (
+        "Sundry Debtors", "254880.00", "254880.00")
     assert (moved["name"], moved["moved"], moved["amount"]) == (
         "Duties & Taxes", True, "34200.00")
 
