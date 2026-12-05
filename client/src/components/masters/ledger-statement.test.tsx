@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api/errors";
-import { readStatementParams, type StatementParams } from "@/lib/masters";
+import {
+  readStatementParams,
+  statementQuery,
+  type StatementParams,
+} from "@/lib/masters";
 import { LEDGERS } from "@/test/fixtures/books";
 import { FY_NEXT, FY_OPEN } from "@/test/fixtures/company";
 import { M7_STATEMENT } from "@/test/fixtures/masters";
@@ -43,6 +47,7 @@ function Harness({ initial }: { initial: StatementParams }) {
 }
 const P = (over: Partial<StatementParams> = {}): StatementParams => ({
   ledger: "l-hdfc",
+  group: "",
   fy: "",
   from: "",
   to: "",
@@ -183,9 +188,26 @@ describe("readStatementParams", () => {
     const q = new URLSearchParams("ledger=l-1&fy=fy-1&from=2026-04-01&to=31-03-2027");
     expect(readStatementParams(q)).toEqual({
       ledger: "l-1",
+      group: "",
       fy: "fy-1",
       from: "2026-04-01",
       to: "",
     });
+  });
+});
+
+describe("statement ?group= (plan 0016 FE1)", () => {
+  it.each([
+    ["group=g-cred", { group: "g-cred", ledger: "" }],
+    ["group=g-cred&ledger=l-vijay", { group: "g-cred", ledger: "l-vijay" }],
+  ])("round-trips ?%s", (query, expected) => {
+    const params = readStatementParams(new URLSearchParams(query));
+    expect(params).toMatchObject(expected);
+    expect(readStatementParams(new URLSearchParams(statementQuery(params)))).toEqual(
+      params
+    );
+    expect(new URLSearchParams(statementQuery(params)).size).toBe(
+      new URLSearchParams(query).size
+    );
   });
 });

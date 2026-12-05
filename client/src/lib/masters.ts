@@ -344,9 +344,11 @@ export function statementRefusal(err: unknown): string | null {
   return typeof err.detail === "string" ? err.detail : err.message;
 }
 
-/** The statement's URL state (`/masters/ledger?ledger=&fy=&from=&to=`). */
+/** The statement's URL state (`/masters/ledger?ledger=&group=&fy=&from=&to=`). */
 export interface StatementParams {
   ledger: string;
+  /** a party sub-group's id; its parties are listed while `ledger` is "" */
+  group: string;
   fy: string;
   from: string;
   to: string;
@@ -363,10 +365,18 @@ export function readStatementParams(p: {
   };
   return {
     ledger: p.get("ledger") ?? "",
+    group: p.get("group") ?? "",
     fy: p.get("fy") ?? "",
     from: date("from"),
     to: date("to"),
   };
+}
+
+/** The query string the statement's state is written as; blanks left out. */
+export function statementQuery(params: StatementParams): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  return q.toString();
 }
 
 /** M1/M2/M7 answered 409: the company has no financial year yet. */
