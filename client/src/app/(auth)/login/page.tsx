@@ -7,6 +7,13 @@ import { authMock } from "@/lib/api/auth-mock";
 import { authMockEnabled, loginUrl } from "@/lib/api/auth";
 import { useAuth } from "@/lib/auth/auth-context";
 
+/** Messages for the backend callback's /login?error=… codes. */
+const SIGN_IN_ERRORS: Record<string, string> = {
+  expired: "That sign-in expired or was already used. Please sign in again.",
+  cancelled: "Sign-in was cancelled. Try again when you're ready.",
+  failed: "Google sign-in didn't complete. Please try again.",
+};
+
 /** Google icon (official brand mark, inline SVG). */
 function GoogleMark() {
   return (
@@ -46,6 +53,10 @@ function LoginInner() {
   const [signingIn, setSigningIn] = useState(false);
 
   const returnTo = params.get("returnTo") ?? undefined;
+  const errorCode = params.get("error");
+  const signInError = errorCode
+    ? SIGN_IN_ERRORS[errorCode] ?? SIGN_IN_ERRORS.failed
+    : null;
 
   // once authenticated, route to the app (or onboarding if no org yet)
   useEffect(() => {
@@ -91,6 +102,15 @@ function LoginInner() {
           One login for CA firms and businesses. We use your Google account —
           no separate password to remember.
         </p>
+
+        {signInError && (
+          <p
+            role="alert"
+            className="mb-4 rounded-[10px] bg-danger-bg px-3 py-2 text-[13px] text-danger-fg"
+          >
+            {signInError}
+          </p>
+        )}
 
         <button
           type="button"
