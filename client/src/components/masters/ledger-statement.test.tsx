@@ -11,7 +11,7 @@ import {
 import { LEDGERS } from "@/test/fixtures/books";
 import { FY_NEXT, FY_OPEN } from "@/test/fixtures/company";
 import { M7_STATEMENT } from "@/test/fixtures/masters";
-import { S_GROUPS, S_LEDGERS } from "@/test/fixtures/sundry";
+import { S_GROUPS, S_LEDGERS, S_PARTIES } from "@/test/fixtures/sundry";
 import { $, button, choose, click, host, mount, type, unmount } from "@/test/dom";
 
 import { LedgerStatementView } from "./ledger-statement";
@@ -22,13 +22,19 @@ vi.mock("@/lib/api", async (original) => ({
   listAccountGroups: vi.fn(),
   listFinancialYears: vi.fn(),
   listLedgers: vi.fn(),
+  listParties: vi.fn(),
 }));
+const auth = vi.hoisted(() => ({ company: true }));
 vi.mock("@/lib/auth/auth-context", () => ({
   useAuth: () => ({
-    activeCompany: { id: "c1", name: "Sunrise Enterprise", role: "auditor" },
+    activeCompany: auth.company
+      ? { id: "c1", name: "Sunrise Enterprise", role: "auditor" }
+      : null,
     activeOrg: null,
   }),
 }));
+// the sub-group list borrows the Parties page's pill, whose module routes
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const S = M7_STATEMENT.statement;
@@ -58,6 +64,8 @@ const P = (over: Partial<StatementParams> = {}): StatementParams => ({
 
 beforeEach(() => {
   seen.length = 0;
+  auth.company = true;
+  vi.mocked(api.listParties).mockReset().mockResolvedValue(S_PARTIES);
   vi.mocked(api.getLedgerStatement).mockReset().mockResolvedValue(S);
   vi.mocked(api.listFinancialYears)
     .mockReset()
@@ -261,5 +269,143 @@ describe("Ledger picker with party sub-groups (plan 0016 FE2)", () => {
     await mount(<Harness initial={P({ ledger: "", group: "g-gone" })} />);
     expect(picker().value).toBe("group:g-gone");
     expect(selected().textContent).toBe("This group");
+  });
+});
+
+describe("Sub-group party list (plan 0016 FE3)", () => {
+  beforeEach(() => {
+    vi.mocked(api.listLedgers).mockResolvedValue(S_LEDGERS);
+    vi.mocked(api.listAccountGroups).mockResolvedValue(S_GROUPS);
+  });
+  const G = (group = "g-cred") => <Harness initial={P({ ledger: "", group })} />;
+  const rows = () =>
+    [...host.querySelectorAll("tbody tr")].map((r) =>
+      [...r.querySelectorAll("td")].map((c) => c.textContent)
+    );
+  const row = (selector: string) => $<HTMLElement>(selector);
+
+  it("lists the suppliers by name under the control ledger, with M2 balances", async () => {
+    await mount(G());
+    expect($("h1")!.textContent).toBe("Sundry Creditors");
+    expect(host.textContent).toContain(
+      `Current Liabilities · ${FY_OPEN.label}. Pick a party to see its statement.`
+    );
+    expect(rows()).toEqual([
+      ["Sundry Creditors — entries with no party name"],
+      ["Narsingh Prasad Bishnu Prasad", "—", "₹700.00 CrWe owe them"],
+      ["Vijay Traders", "27AAAAA0000A1Z5", "₹320.00 DrAdvance paid"],
+    ]);
+    expect(api.listParties).toHaveBeenCalledWith(null);
+    expect(api.getLedgerStatement).not.toHaveBeenCalled();
+    expect($<HTMLSelectElement>('select[name="ledger"]')!.value).toBe("group:g-cred");
+  });
+
+  it("lists the customers for Sundry Debtors", async () => {
+    await mount(G("g-deb"));
+    expect(rows().map((r) => r[0])).toEqual([
+      "Sundry Debtors — entries with no party name",
+      "ABC Retailers",
+    ]);
+  });
+
+  it("searches by name or GSTIN on screen", async () => {
+    await mount(G());
+    await type("search", "27aaaaa");
+    expect(rows().map((r) => r[0])).toEqual([
+      "Sundry Creditors — entries with no party name",
+      "Vijay Traders",
+    ]);
+    await type("search", "narsingh");
+    expect(rows()[1][0]).toBe("Narsingh Prasad Bishnu Prasad");
+    await type("search", "zzz");
+    expect(host.textContent).toContain("No suppliers match");
+    expect(api.listParties).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['tr[data-party="p-vijay"]', "l-vijay"],
+    ['tr[data-row="control"]', "l-creditors"],
+  ])("opens %s's statement, and the back link returns to the list", async (sel, id) => {
+    await mount(G());
+    await click(row(`${sel} button`));
+    expect(seen.at(-1)).toEqual(P({ ledger: id, group: "g-cred" }));
+    expect(api.getLedgerStatement).toHaveBeenCalledWith(id, {
+      fyId: null,
+      from: null,
+      to: null,
+    });
+    await click(button("← Sundry Creditors"));
+    expect(seen.at(-1)).toEqual(P({ ledger: "", group: "g-cred" }));
+    expect(row('tr[data-party="p-vijay"]')).not.toBeNull();
+  });
+
+  it("has no back link on a statement opened without a group", async () => {
+    await mount(<Harness initial={P()} />);
+    expect(button("←")).toBeUndefined();
+  });
+
+  it("refetches balances when the year changes", async () => {
+    await mount(G());
+    vi.mocked(api.listParties).mockResolvedValue({
+      ...S_PARTIES,
+      fy_id: "fy-2",
+      suppliers: [{ ...S_PARTIES.suppliers[0], closing_net: "-50.00" }],
+    });
+    await choose("fy", "fy-2");
+    expect(seen.at(-1)).toEqual(P({ ledger: "", group: "g-cred", fy: "fy-2" }));
+    expect(api.listParties).toHaveBeenLastCalledWith("fy-2");
+    expect(rows()[1][2]).toContain("₹50.00 Cr");
+    expect(host.textContent).toContain(FY_NEXT.label);
+  });
+
+  it.each([
+    ["g-cred", "No suppliers yet"],
+    ["g-deb", "No customers yet"],
+  ])("says when %s has no parties, keeping the control ledger", async (group, title) => {
+    vi.mocked(api.listParties).mockResolvedValue({
+      fy_id: "fy-1",
+      customers: [],
+      suppliers: [],
+    });
+    await mount(G(group));
+    expect(host.textContent).toContain(title);
+    expect($('a[href="/masters/parties"]')).not.toBeNull();
+    expect(row('tr[data-row="control"]')).not.toBeNull();
+  });
+
+  it("asks for a company", async () => {
+    auth.company = false;
+    await mount(G());
+    expect(host.textContent).toContain("Select a company");
+    expect(api.listParties).not.toHaveBeenCalled();
+  });
+
+  it("shows the set-up-books hint without a financial year", async () => {
+    vi.mocked(api.listFinancialYears).mockResolvedValue([]);
+    vi.mocked(api.listParties).mockRejectedValue(
+      new ApiError("This company has no financial year yet", 409, "x")
+    );
+    await mount(G());
+    expect(host.textContent).toContain("This company has no financial year");
+  });
+
+  it("shows a skeleton while loading", async () => {
+    vi.mocked(api.listParties).mockReturnValue(new Promise(() => {}));
+    await mount(G());
+    expect($("table")).toBeNull();
+    expect($(".animate-pulse")).not.toBeNull();
+  });
+
+  it("offers a retry after a failure", async () => {
+    vi.mocked(api.listParties).mockRejectedValueOnce(new ApiError("boom", 500, "x"));
+    await mount(G());
+    expect(host.textContent).toContain("Couldn't load the parties");
+    await click(button("Try again"));
+    expect(row('tr[data-party="p-vijay"]')).not.toBeNull();
+  });
+
+  it("says when the URL's group isn't a party sub-group", async () => {
+    await mount(G("g-tax"));
+    expect(host.textContent).toContain("Can't show this group");
   });
 });

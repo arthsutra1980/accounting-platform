@@ -33,6 +33,7 @@ import { useLedgerStatement } from "@/lib/masters-queries";
 import { cn, formatDisplayDate } from "@/lib/utils";
 
 import { FySelect, Net, NoYear, PILL, SearchBox, SELECT, TH, THEAD_ROW } from "./parts";
+import { SubgroupParties } from "./subgroup-parties";
 
 const show = (iso: string) => formatDisplayDate(iso) || iso;
 
@@ -85,10 +86,42 @@ export function LedgerStatementView({
       option
     );
   }
-  const pick = (value: string) =>
-    value.startsWith(groupValue(""))
-      ? set({ group: value.slice(groupValue("").length), ledger: "" })
-      : set({ ledger: value, group: "" });
+  const pick = (value: string) => {
+    if (!value.startsWith(groupValue("")))
+      return set({ ledger: value, group: "" });
+    setQuery(""); // an old search must not hide the next party's entries
+    set({ group: value.slice(groupValue("").length), ledger: "" });
+  };
+
+  const picker = (
+    <select
+      aria-label="Ledger"
+      name="ledger"
+      value={selected}
+      onChange={(e) => pick(e.target.value)}
+      className={cn(SELECT, "max-w-[280px]")}
+    >
+      <option value="">Select a ledger…</option>
+      {extra}
+      {options.map((g) => (
+        <optgroup key={g.label} label={g.label}>
+          {g.options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+
+  if (params.group && !params.ledger)
+    return (
+      <SubgroupParties params={params} onChange={onChange} picker={picker} />
+    );
+
+  // set when this statement was opened from a sub-group's list
+  const from = groups.data?.find((g) => g.id === params.group);
 
   let body: React.ReactNode;
   if (!activeCompany) body = <NoCompany />;
@@ -125,28 +158,20 @@ export function LedgerStatementView({
       <BooksHeader
         eyebrow="Masters"
         title={data ? data.ledger.name : "Ledger"}
-        aside={
-          <select
-            aria-label="Ledger"
-            name="ledger"
-            value={selected}
-            onChange={(e) => pick(e.target.value)}
-            className={cn(SELECT, "max-w-[280px]")}
-          >
-            <option value="">Select a ledger…</option>
-            {extra}
-            {options.map((g) => (
-              <optgroup key={g.label} label={g.label}>
-                {g.options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        }
+        aside={picker}
       >
+        {from && (
+          <button
+            type="button"
+            className="mb-1 block text-[13px] font-medium text-brand hover:underline"
+            onClick={() => {
+              setQuery("");
+              set({ ledger: "" });
+            }}
+          >
+            ← {from.name}
+          </button>
+        )}
         {data ? (
           <>
             {data.ledger.group_name} · {data.fy_label}. Running balance =

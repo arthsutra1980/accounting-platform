@@ -336,6 +336,14 @@ export function partyPatch(original: PartyRow, form: PartyForm): PartyPatch {
   return patch;
 }
 
+/** Client search over the parties on screen (name, GSTIN). */
+export function filterParties(rows: PartyRow[], query: string): PartyRow[] {
+  const q = norm(query);
+  return rows
+    .filter((p) => !q || [p.name, p.gstin ?? ""].some((s) => norm(s).includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // ——— statement ——————————————————————————————————————————————————————
 
 /** Client search over the rows on screen (voucher no, narration, particulars). */
