@@ -92,6 +92,35 @@ def test_create_422(client, body):
     assert r.status_code == 422 and isinstance(r.json()["detail"], str)
 
 
+PARTIES_ONLY = ("Sundry Debtors and Sundry Creditors hold parties only. "
+                "Add a customer or supplier from Parties.")
+
+
+@pytest.mark.parametrize("sub", ["Sundry Debtors", "Sundry Creditors"])
+def test_sundry_groups_take_no_plain_ledgers(client, sub):
+    """Plan 0016 BE3 (ADR-0036): M3 create and M4 move are refused; M5 still
+    files a new customer / supplier there."""
+    env = _env(client)
+    gid = env["groups"][sub]
+    r = _create(client, "Office Deposit", gid)
+    assert (r.status_code, r.json()["detail"]) == (409, PARTIES_ONLY)
+
+    plain = _create(client, "Office Deposit",
+                    env["groups"]["Current Assets"]).json()["ledger"]
+    r = _patch(client, plain["id"], {"account_group_id": gid})
+    assert (r.status_code, r.json()["detail"]) == (409, PARTIES_ONLY)
+
+    kind = "customer" if sub == "Sundry Debtors" else "supplier"
+    r = client.post("/api/v1/parties",
+                    json={"party_type": kind, "name": "New Party",
+                          "state_code": "07"})
+    assert r.status_code == 201, r.text
+    new = r.json()["party"]["ledger_id"]
+    rows = client.get("/api/v1/ledgers").json()["ledgers"]
+    [led] = [x for x in rows if x["id"] == new]
+    assert led["group_name"] == sub and led["account_group_id"] == gid
+
+
 def test_create_in_foreign_group_is_404(client):
     env = _env(client)
     foreign = env["groups"]["Fixed Assets"]

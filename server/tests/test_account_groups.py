@@ -72,7 +72,8 @@ def test_no_new_top_level_groups(client, extra):
 
 
 @pytest.mark.parametrize("parent", ["Cash-in-Hand", "Bank Accounts",
-                                    "Stock-in-Hand"])
+                                    "Stock-in-Hand", "Sundry Debtors",
+                                    "Sundry Creditors"])
 def test_locked_parents(client, parent):
     env = _env(client)
     assert _rows(client)[parent]["locked_children"] is True

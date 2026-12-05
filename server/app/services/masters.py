@@ -188,6 +188,11 @@ MSG_NOMINAL = ("This ledger is used by the inbox to book invoices and can't be "
                "renamed or moved")
 MSG_MOVE_USED = "This ledger has postings, so it can't move to another group"
 MSG_LEDGER_IN_USE = "This ledger is in use, so it can't be deleted"
+MSG_PARTIES_ONLY = ("Sundry Debtors and Sundry Creditors hold parties only. "
+                    "Add a customer or supplier from Parties.")
+# Party-only groups (ADR-0036): no plain ledger is created in or moved into them.
+PARTY_ONLY_GROUPS = frozenset(
+    (coa.GRP_SUNDRY_DEBTORS, coa.GRP_SUNDRY_CREDITORS))
 
 
 class MastersInputError(ValueError):
@@ -253,6 +258,11 @@ def _company_group(groups: AccountGroupRepo, company_id: uuid.UUID,
     return g
 
 
+def _takes_plain_ledgers(group: dto.AccountGroup) -> None:
+    if group.name in PARTY_ONLY_GROUPS:
+        raise MastersConflict(MSG_PARTIES_ONLY)
+
+
 def company_ledger(ledgers: LedgerRepo, company_id: uuid.UUID,
                    ledger_id: uuid.UUID) -> dto.Ledger:
     led = ledgers.get(ledger_id)
@@ -299,6 +309,7 @@ def create_ledger(body, *, org_id: uuid.UUID, company_id: uuid.UUID,
                         required=("account_group_id",))
     name = _clean_name(fields.get("name", ""))
     group = _company_group(groups, company_id, fields["account_group_id"])
+    _takes_plain_ledgers(group)
     if coa.is_inbox_nominal(name):
         raise _reserved(name)
     _name_free(ledgers, parties, company_id, name)
@@ -345,6 +356,7 @@ def update_ledger(ledger_id: uuid.UUID, body, *, company_id: uuid.UUID,
     if "account_group_id" in fields:
         group = _company_group(groups, company_id, fields["account_group_id"])
         if group.id != led.account_group_id:
+            _takes_plain_ledgers(group)
             changes["account_group_id"] = group.id
     if not changes:
         return ledger_out(led, groups, parties, company_id)

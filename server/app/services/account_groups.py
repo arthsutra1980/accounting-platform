@@ -32,10 +32,12 @@ ACTION_DELETE = "account_group.delete"
 
 NAME_MAX_LEN = 128
 
-# A ledger's cash/bank kind is read from its *direct* group name, and
-# Stock-in-Hand holds one system ledger: none of them can have sub-groups.
+# A ledger's cash/bank kind is read from its *direct* group name,
+# Stock-in-Hand holds one system ledger, and the Sundry groups hold parties
+# only (ADR-0036): none of them can have sub-groups.
 LOCKED_CHILDREN = frozenset(
-    (coa.GRP_CASH_IN_HAND, coa.GRP_BANK_ACCOUNTS, coa.GRP_STOCK_IN_HAND))
+    (coa.GRP_CASH_IN_HAND, coa.GRP_BANK_ACCOUNTS, coa.GRP_STOCK_IN_HAND,
+     coa.GRP_SUNDRY_DEBTORS, coa.GRP_SUNDRY_CREDITORS))
 
 MSG_NO_PARENT = "Choose a parent group; top-level groups are built in"
 MSG_BUILT_IN = "Built-in groups can't be renamed, moved or deleted"
