@@ -1,8 +1,10 @@
 import { ApiError, friendlyMessage } from "./errors";
 
-const API_BASE = (
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
-).replace(/\/$/, "");
+// Behind the same-site proxy (API_PROXY_TARGET, next.config.ts) every call is
+// a relative /api URL on this site; otherwise it goes straight to the API.
+const API_BASE = process.env.NEXT_PUBLIC_API_PROXY
+  ? ""
+  : (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
