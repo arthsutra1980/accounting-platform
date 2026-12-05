@@ -73,6 +73,11 @@ def set_oauth_cookie(response: Response, settings: Settings,
                         **_cookie_kwargs(settings))
 
 
+def has_oauth_cookie(request: Request) -> bool:
+    """Whether the browser sent the OAuth cookie at all (for failure logging)."""
+    return _OAUTH_COOKIE in request.cookies
+
+
 def read_oauth_cookie(request: Request, settings: Settings) -> Optional[dict]:
     raw = request.cookies.get(_OAUTH_COOKIE)
     if not raw:
