@@ -9,7 +9,12 @@ import { Dialog, Notice } from "@/components/settings/parts";
 import { Button } from "@/components/ui/button";
 import type { ChartLedger } from "@/lib/api/types";
 import { useAccountGroups } from "@/lib/books-queries";
-import { groupTree, groupWarning, NATURE_LABEL } from "@/lib/masters";
+import {
+  groupTree,
+  groupWarning,
+  isPartySubgroup,
+  NATURE_LABEL,
+} from "@/lib/masters";
 import {
   useCreateMasterLedger,
   useDeleteMasterLedger,
@@ -18,12 +23,15 @@ import {
 
 const PARTIES_HREF = "/masters/parties";
 
-/** C2 groups as indented options with their nature ("Cash-in-Hand · Asset"). */
+/**
+ * C2 groups as indented options with their nature ("Cash-in-Hand · Asset").
+ * The party-only sub-groups are left out (ADR-0036; M3/M4 refuse them).
+ */
 function useGroupOptions(exclude?: string) {
   const groups = useAccountGroups();
   const all = groups.data ?? [];
   const options = groupTree(all)
-    .filter((o) => o.group.id !== exclude)
+    .filter((o) => o.group.id !== exclude && !isPartySubgroup(o.group))
     .map((o) => ({
       value: o.group.id,
       label: `${"   ".repeat(o.depth)}${o.group.name} · ${

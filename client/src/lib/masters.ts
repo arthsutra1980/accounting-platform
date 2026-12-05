@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api/errors";
 import type {
   AccountGroup,
   ChartLedger,
+  Ledger,
   LedgerNature,
   PartyInput,
   PartyPatch,
@@ -192,6 +193,54 @@ export function groupWarning(
   return null;
 }
 
+// ——— party sub-groups (ADR-0036) ——————————————————————————————————————
+
+/** The built-in party-only sub-groups: their control ledger and M2 list. */
+export const PARTY_SUBGROUPS = [
+  { name: "Sundry Debtors", code: "SUNDRY_DEBTORS", list: "customers", noun: "customers" },
+  { name: "Sundry Creditors", code: "SUNDRY_CREDITORS", list: "suppliers", noun: "suppliers" },
+] as const;
+
+export const isPartySubgroup = (g: AccountGroup) =>
+  g.is_system && PARTY_SUBGROUPS.some((s) => s.name === g.name);
+
+/** A party ledger or a Sundry control ledger: reached through its sub-group. */
+export const isPartySideLedger = (l: Ledger) =>
+  !!l.party_id || PARTY_SUBGROUPS.some((s) => s.code === l.code);
+
+/** The statement picker's value for a sub-group. */
+export const groupValue = (groupId: string) => `group:${groupId}`;
+
+export interface PickerGroup {
+  label: string;
+  options: { value: string; label: string }[];
+}
+
+/**
+ * The statement picker: ledgers by direct group name, then name. Parties and
+ * the control ledgers are left out; each sub-group is one option under its
+ * parent (after that group's own ledgers).
+ */
+export function statementPicker(
+  ledgers: Ledger[],
+  groups: AccountGroup[]
+): PickerGroup[] {
+  const by = new Map<string, PickerGroup["options"]>();
+  const add = (label: string, option: PickerGroup["options"][number]) =>
+    by.set(label, [...(by.get(label) ?? []), option]);
+  for (const l of [...ledgers].sort((a, b) => a.name.localeCompare(b.name)))
+    if (!isPartySideLedger(l)) add(l.group_name, { value: l.id, label: l.name });
+  for (const sub of PARTY_SUBGROUPS) {
+    const g = groups.find((x) => x.is_system && x.name === sub.name);
+    const parent = g && groups.find((x) => x.id === g.parent_id);
+    if (g && parent)
+      add(parent.name, { value: groupValue(g.id), label: `${g.name} ›` });
+  }
+  return [...by.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([label, options]) => ({ label, options }));
+}
+
 // ——— parties ————————————————————————————————————————————————————————
 
 export const POSITION_LABEL: Record<PartyPosition, string> = {
@@ -287,6 +336,14 @@ export function partyPatch(original: PartyRow, form: PartyForm): PartyPatch {
   return patch;
 }
 
+/** Client search over the parties on screen (name, GSTIN). */
+export function filterParties(rows: PartyRow[], query: string): PartyRow[] {
+  const q = norm(query);
+  return rows
+    .filter((p) => !q || [p.name, p.gstin ?? ""].some((s) => norm(s).includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // ——— statement ——————————————————————————————————————————————————————
 
 /** Client search over the rows on screen (voucher no, narration, particulars). */
@@ -344,9 +401,11 @@ export function statementRefusal(err: unknown): string | null {
   return typeof err.detail === "string" ? err.detail : err.message;
 }
 
-/** The statement's URL state (`/masters/ledger?ledger=&fy=&from=&to=`). */
+/** The statement's URL state (`/masters/ledger?ledger=&group=&fy=&from=&to=`). */
 export interface StatementParams {
   ledger: string;
+  /** a party sub-group's id; its parties are listed while `ledger` is "" */
+  group: string;
   fy: string;
   from: string;
   to: string;
@@ -363,10 +422,18 @@ export function readStatementParams(p: {
   };
   return {
     ledger: p.get("ledger") ?? "",
+    group: p.get("group") ?? "",
     fy: p.get("fy") ?? "",
     from: date("from"),
     to: date("to"),
   };
+}
+
+/** The query string the statement's state is written as; blanks left out. */
+export function statementQuery(params: StatementParams): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  return q.toString();
 }
 
 /** M1/M2/M7 answered 409: the company has no financial year yet. */

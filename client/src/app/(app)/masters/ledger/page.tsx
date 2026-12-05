@@ -4,7 +4,11 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 
 import { LedgerStatementView } from "@/components/masters/ledger-statement";
-import { readStatementParams, type StatementParams } from "@/lib/masters";
+import {
+  readStatementParams,
+  statementQuery,
+  type StatementParams,
+} from "@/lib/masters";
 
 function LedgerRoute() {
   const params = useSearchParams();
@@ -14,9 +18,7 @@ function LedgerRoute() {
     <LedgerStatementView
       params={readStatementParams(params)}
       onChange={(next: StatementParams) => {
-        const q = new URLSearchParams();
-        for (const [k, v] of Object.entries(next)) if (v) q.set(k, v);
-        const qs = q.toString();
+        const qs = statementQuery(next);
         router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
       }}
     />
