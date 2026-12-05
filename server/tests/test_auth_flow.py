@@ -37,7 +37,36 @@ def test_callback_rejects_mismatched_state(client):
     client.get("/api/v1/auth/login")
     r = client.get("/api/v1/auth/callback",
                    params={"code": "authcode", "state": "not-the-state"})
-    assert r.status_code == 400
+    # a browser page: bounce to the login screen, not raw JSON, and no session
+    assert r.status_code == 307
+    assert r.headers["location"].endswith("/login?error=expired")
+    assert not client.cookies.get("lf_session")
+
+
+def test_callback_without_oauth_cookie_redirects_to_login(client):
+    # the browser lost the cookie (in-app browser hand-off, blocked cookies)
+    r = client.get("/api/v1/auth/callback",
+                   params={"code": "authcode", "state": "test-state"})
+    assert r.status_code == 307
+    assert r.headers["location"].endswith("/login?error=expired")
+
+
+def test_callback_cancelled_at_google_redirects_to_login(client):
+    client.get("/api/v1/auth/login")
+    r = client.get("/api/v1/auth/callback", params={"error": "access_denied"})
+    assert r.status_code == 307
+    assert r.headers["location"].endswith("/login?error=cancelled")
+
+
+def test_repeat_callback_with_live_session_goes_into_app(client):
+    # reload / back button / double request on an already-used callback URL
+    client.get("/api/v1/auth/login")
+    url_params = {"code": "authcode", "state": "test-state"}
+    assert client.get("/api/v1/auth/callback", params=url_params).status_code == 307
+    r = client.get("/api/v1/auth/callback", params=url_params)
+    assert r.status_code == 307
+    assert "/login" not in r.headers["location"]
+    assert client.get("/api/v1/auth/me").status_code == 200
 
 
 def test_returning_user_reuses_same_identity(client):

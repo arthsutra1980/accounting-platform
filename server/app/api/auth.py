@@ -4,13 +4,16 @@ Flow (ADR-0015, Authorization Code + PKCE, backend-mediated):
   GET  /api/auth/login    → redirect to Google; stash state+PKCE in a signed cookie
   GET  /api/auth/callback → validate state, exchange code, upsert user, accept any
                             matching invite (B3.4), create a server session, set the
-                            session cookie, redirect to the app
+                            session cookie, redirect to the app. A failed
+                            callback redirects to /login?error=… (or into the
+                            app if a session is already live) and logs why
   POST /api/auth/logout   → destroy the session, clear the cookie
   GET  /api/auth/me       → the signed-in user + memberships + active context
 """
 from __future__ import annotations
 
-from typing import Annotated
+import logging
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -20,6 +23,7 @@ from app.deps import (get_company_repo, get_identity_provider,
                       get_session_store, get_settings, get_user_repo)
 from app.ports.session_store import SessionData
 from app.security import (clear_oauth_cookie, clear_session_cookie,
+                          has_oauth_cookie,
                           read_oauth_cookie, read_session_cookie,
                           set_oauth_cookie, set_session_cookie)
 from app.services.authz import permissions_for
@@ -29,6 +33,7 @@ from app.services.invitations import accept_invitations_for_user
 from .security import get_current_session
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+_log = logging.getLogger(__name__)
 
 
 def _user_dict(u) -> dict:
@@ -60,21 +65,65 @@ def login(settings=Depends(get_settings), idp=Depends(get_identity_provider)):
     return resp
 
 
+def _login_error_redirect(request: Request, settings, store, *,
+                          reason: str, error: str) -> RedirectResponse:
+    """A failed callback is a browser page, so never answer it with raw JSON.
+
+    If the browser already holds a live session (a repeat hit on a used callback
+    URL: double request, reload, back button), the sign-in already succeeded, so
+    send it into the app. Otherwise bounce to the login page with a short error
+    code the page turns into a message. Either way, log why.
+    """
+    sid = read_session_cookie(request, settings)
+    if sid and store.get(sid) is not None:
+        # warning, not info: no logging config, so only WARNING+ reaches the logs
+        _log.warning("oauth callback: %s, but session is live; continuing",
+                     reason)
+        resp = RedirectResponse(settings.app_base_url, status_code=307)
+    else:
+        _log.warning("oauth callback failed: %s", reason)
+        base = settings.app_base_url.rstrip("/")
+        resp = RedirectResponse(f"{base}/login?error={error}", status_code=307)
+    clear_oauth_cookie(resp, settings)
+    return resp
+
+
+def _state_failure(request: Request, settings, state: str) -> Optional[str]:
+    """Why the OAuth transaction cookie does not vouch for ``state``, or None."""
+    if not has_oauth_cookie(request):
+        return "no oauth cookie"
+    tx = read_oauth_cookie(request, settings)
+    if not tx:
+        return "oauth cookie expired or bad signature"
+    if tx.get("state") != state:
+        return "state mismatch"
+    return None
+
+
 @router.get("/callback")
-def callback(request: Request, code: str, state: str,
+def callback(request: Request, code: Optional[str] = None,
+             state: Optional[str] = None, error: Optional[str] = None,
              settings=Depends(get_settings), idp=Depends(get_identity_provider),
              users=Depends(get_user_repo), memberships=Depends(get_membership_repo),
              invitations=Depends(get_invitation_repo),
              store=Depends(get_session_store)):
+    if error or not code or not state:
+        # Google returns ?error=access_denied when the user cancels consent.
+        return _login_error_redirect(
+            request, settings, store,
+            reason=f"google error {error!r}" if error else "missing code or state",
+            error="cancelled" if error else "failed")
+    why = _state_failure(request, settings, state)
+    if why:
+        return _login_error_redirect(request, settings, store,
+                                     reason=why, error="expired")
     tx = read_oauth_cookie(request, settings)
-    if not tx or tx.get("state") != state:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            "Invalid or expired OAuth state")
     try:
         identity = idp.exchange_code(code=code, code_verifier=tx["code_verifier"])
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            f"Sign-in failed: {exc}") from exc
+        return _login_error_redirect(request, settings, store,
+                                     reason=f"code exchange failed: {exc}",
+                                     error="failed")
 
     user = upsert_user_from_identity(users, identity)
     # Accept any pending invitations addressed to this verified email (B3.4):
