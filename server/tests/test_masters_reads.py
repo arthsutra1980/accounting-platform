@@ -161,7 +161,7 @@ def test_party_lists_placement_positions_and_sums(client, engine):
 
     # Σ party closings == the party ledgers of each control group (M1)
     rows, _ = _rows(client)
-    for side, group in ((cust, "Current Assets"), (supp, "Current Liabilities")):
+    for side, group in ((cust, "Sundry Debtors"), (supp, "Sundry Creditors")):
         party_sum = sum(Decimal(x["closing_net"]) for x in side.values())
         chart_sum = sum(Decimal(x["closing_net"]) for x in rows.values()
                         if x["group_name"] == group and x["party_id"])

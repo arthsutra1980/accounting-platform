@@ -52,6 +52,10 @@ GRP_BANK_ACCOUNTS = "Bank Accounts"
 GRP_STOCK_IN_HAND = "Stock-in-Hand"
 GRP_CURRENT_LIABILITIES = "Current Liabilities"
 GRP_DUTIES_AND_TAXES = "Duties & Taxes"
+# Party sub-groups (plan 0016, ADR-0036): hold only the control ledger and the
+# customer / supplier ledgers. Same text as the control ledgers' names.
+GRP_SUNDRY_DEBTORS = "Sundry Debtors"
+GRP_SUNDRY_CREDITORS = "Sundry Creditors"
 GRP_FIXED_ASSETS = "Fixed Assets"
 GRP_INVESTMENTS = "Investments"
 GRP_LOANS_LIABILITY = "Loans (Liability)"
@@ -82,10 +86,12 @@ DEFAULT_GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(GRP_CASH_IN_HAND, NATURE_ASSET, GRP_CURRENT_ASSETS),
     GroupSpec(GRP_BANK_ACCOUNTS, NATURE_ASSET, GRP_CURRENT_ASSETS),
     GroupSpec(GRP_STOCK_IN_HAND, NATURE_ASSET, GRP_CURRENT_ASSETS),
+    GroupSpec(GRP_SUNDRY_DEBTORS, NATURE_ASSET, GRP_CURRENT_ASSETS),
     # Balance-sheet — liabilities
     GroupSpec(GRP_LOANS_LIABILITY, NATURE_LIABILITY),
     GroupSpec(GRP_CURRENT_LIABILITIES, NATURE_LIABILITY),
     GroupSpec(GRP_DUTIES_AND_TAXES, NATURE_LIABILITY, GRP_CURRENT_LIABILITIES),
+    GroupSpec(GRP_SUNDRY_CREDITORS, NATURE_LIABILITY, GRP_CURRENT_LIABILITIES),
     # P&L — income
     GroupSpec(GRP_SALES, NATURE_INCOME),
     GroupSpec(GRP_DIRECT_INCOMES, NATURE_INCOME),
@@ -146,8 +152,8 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec(CODE_OUTPUT_SGST, config.LEDGER_OUTPUT_SGST, GRP_DUTIES_AND_TAXES),
     LedgerSpec(CODE_OUTPUT_IGST, config.LEDGER_OUTPUT_IGST, GRP_DUTIES_AND_TAXES),
     LedgerSpec(CODE_ROUND_OFF, config.LEDGER_ROUND_OFF, GRP_INDIRECT_EXPENSES),
-    LedgerSpec(CODE_SUNDRY_DEBTORS, "Sundry Debtors", GRP_CURRENT_ASSETS),
-    LedgerSpec(CODE_SUNDRY_CREDITORS, "Sundry Creditors", GRP_CURRENT_LIABILITIES),
+    LedgerSpec(CODE_SUNDRY_DEBTORS, "Sundry Debtors", GRP_SUNDRY_DEBTORS),
+    LedgerSpec(CODE_SUNDRY_CREDITORS, "Sundry Creditors", GRP_SUNDRY_CREDITORS),
     LedgerSpec(CODE_RETAINED_EARNINGS, "Retained Earnings", GRP_CAPITAL),
     LedgerSpec(CODE_CASH, "Cash", GRP_CASH_IN_HAND),
     LedgerSpec(CODE_OPENING_DIFF, "Opening Balance Difference", GRP_CAPITAL),

@@ -7,7 +7,8 @@ Four kinds, each with a fixed placement (ADR-0027):
                    group of this company) or ``Indirect Expenses``
   * ``customer`` / ``supplier`` → a ``parties`` row (``party_type`` = kind) and
                    its ledger, with ``party_id`` set, under the same group as the
-                   ``SUNDRY_DEBTORS`` / ``SUNDRY_CREDITORS`` control ledger —
+                   ``SUNDRY_DEBTORS`` / ``SUNDRY_CREDITORS`` control ledger (the
+                   Sundry Debtors / Sundry Creditors sub-group, ADR-0036) —
                    mirroring the inbox bridge's ``_party_control_ledger``.
 
 ORM-free (P3): orchestrates the repository ports; runs inside the request's

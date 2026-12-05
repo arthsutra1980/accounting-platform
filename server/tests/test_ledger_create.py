@@ -53,8 +53,8 @@ def test_expense_default_and_explicit_group(client):
     assert r.json()["ledger"]["group_name"] == "Direct Expenses"
 
 
-@pytest.mark.parametrize("kind,group", [("customer", "Current Assets"),
-                                        ("supplier", "Current Liabilities")])
+@pytest.mark.parametrize("kind,group", [("customer", "Sundry Debtors"),
+                                        ("supplier", "Sundry Creditors")])
 def test_party_kinds_create_party_and_ledger(client, kind, group):
     _setup(client)
     r = _post(client, {"kind": kind, "name": "Acme Traders",

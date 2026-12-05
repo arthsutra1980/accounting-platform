@@ -145,6 +145,9 @@ def test_sale_direction_picks_sales_type(db, set_tenant):
     assert vt.code == "SALES"
     dr, cr = _sums(v)
     assert dr == cr == Decimal("1180.00")
+    buyer = repo.SqlLedgerRepo(db).find_by_name(a, "Beta Buyer")
+    sub = repo.SqlAccountGroupRepo(db).get(buyer.account_group_id)
+    assert sub.name == coa.GRP_SUNDRY_DEBTORS        # ADR-0036
 
 
 # --- C5.2: name resolution (system head, per-rate nominal, party) ------------
@@ -199,6 +202,8 @@ def test_named_party_gets_party_control_ledger(db, set_tenant):
     # a supplier control sub-ledger sits under the system AP group
     sysap = repo.SqlLedgerRepo(db).find_by_code(a, coa.CODE_SUNDRY_CREDITORS)
     assert control.account_group_id == sysap.account_group_id
+    sub = repo.SqlAccountGroupRepo(db).get(control.account_group_id)
+    assert sub.name == coa.GRP_SUNDRY_CREDITORS      # ADR-0036
 
 
 def test_unnamed_party_uses_system_control_ledger(db, set_tenant):

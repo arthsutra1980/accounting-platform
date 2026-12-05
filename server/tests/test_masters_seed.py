@@ -80,6 +80,30 @@ def test_seed_creates_cash_and_bank_groups_and_cash_ledger(db, set_tenant):
     assert [x.code for x in ledgers.list_for_company(a)].count("CASH") == 1
 
 
+def test_seed_creates_sundry_sub_groups_holding_control_ledgers(db, set_tenant):
+    """Plan 0016 BE1 (ADR-0036): built-in Sundry Debtors / Sundry Creditors
+    sub-groups, each holding its control ledger; a re-run adds no duplicates."""
+    org_id, a, _b = _two_companies(db)
+    groups, ledgers, _vt, _ = _repos(db)
+    set_tenant(org_id, a)
+    _seed(db, org_id, a)
+    _seed(db, org_id, a)
+    rows = groups.list_for_company(a)
+    for name, parent, nature, code in (
+            (coa.GRP_SUNDRY_DEBTORS, coa.GRP_CURRENT_ASSETS,
+             coa.NATURE_ASSET, coa.CODE_SUNDRY_DEBTORS),
+            (coa.GRP_SUNDRY_CREDITORS, coa.GRP_CURRENT_LIABILITIES,
+             coa.NATURE_LIABILITY, coa.CODE_SUNDRY_CREDITORS)):
+        matches = [g for g in rows if g.name == name]
+        assert len(matches) == 1
+        sub = matches[0]
+        assert sub.is_system and sub.nature == nature
+        assert sub.parent_id == groups.find_by_name(a, parent).id
+        control = ledgers.find_by_code(a, code)
+        assert control.account_group_id == sub.id
+        assert control.name == name and control.is_system
+
+
 def test_system_ledgers_resolve_by_stable_code(db, set_tenant):
     org_id, a, _b = _two_companies(db)
     groups, ledgers, _vt, _ = _repos(db)
