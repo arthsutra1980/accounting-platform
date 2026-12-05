@@ -4,6 +4,7 @@ import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api/errors";
 import { FY_OPEN } from "@/test/fixtures/company";
 import { M1_CHART, MASTER_GROUPS } from "@/test/fixtures/masters";
+import { S_GROUPS } from "@/test/fixtures/sundry";
 import {
   button,
   choose,
@@ -174,5 +175,23 @@ describe("Ledger actions (FE3)", () => {
     await submit(dialogForm());
     expect(api.deleteMasterLedger).toHaveBeenCalledWith("l-furn");
     expect(dialog()!.textContent).toContain("in use, so it can't be deleted");
+  });
+});
+
+describe("Party sub-groups in the group select (plan 0016 FE4)", () => {
+  const offered = () =>
+    [...dialog()!.querySelectorAll('select[name="groupId"] option')].map(
+      (o) => (o as HTMLOptionElement).value
+    );
+
+  it.each(["New ledger", "Move"])("%s doesn't offer them", async (action) => {
+    vi.mocked(api.listAccountGroups).mockResolvedValue(S_GROUPS);
+    await mount(<ChartOfAccountsScreen />);
+    await click(
+      action === "Move"
+        ? button("Move", host.querySelector('tr[data-ledger="l-furn"]')!)
+        : button(action)
+    );
+    expect(offered()).toEqual(["", "g-ca", "g-cl", "g-tax"]);
   });
 });
