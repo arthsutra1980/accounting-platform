@@ -11,6 +11,7 @@ import {
 import { LEDGERS } from "@/test/fixtures/books";
 import { FY_NEXT, FY_OPEN } from "@/test/fixtures/company";
 import { M7_STATEMENT } from "@/test/fixtures/masters";
+import { S_GROUPS, S_LEDGERS } from "@/test/fixtures/sundry";
 import { $, button, choose, click, host, mount, type, unmount } from "@/test/dom";
 
 import { LedgerStatementView } from "./ledger-statement";
@@ -18,6 +19,7 @@ import { LedgerStatementView } from "./ledger-statement";
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   getLedgerStatement: vi.fn(),
+  listAccountGroups: vi.fn(),
   listFinancialYears: vi.fn(),
   listLedgers: vi.fn(),
 }));
@@ -61,6 +63,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue([FY_OPEN, FY_NEXT]);
   vi.mocked(api.listLedgers).mockReset().mockResolvedValue(LEDGERS);
+  vi.mocked(api.listAccountGroups).mockReset().mockResolvedValue([]);
 });
 afterEach(() => unmount());
 
@@ -123,22 +126,22 @@ describe("Ledger statement (FE5)", () => {
   it("puts ledger, year and dates in the URL state and refetches", async () => {
     await mount(<Harness initial={P({ from: "2026-10-01" })} />);
     expect(rowCells("opening")[0][2]).toBe("Opening balance"); // S.from is the FY start
-    await choose("ledger", "l-acme");
-    expect(seen.at(-1)).toEqual(P({ ledger: "l-acme", from: "2026-10-01" }));
+    await choose("ledger", "l-cgst");
+    expect(seen.at(-1)).toEqual(P({ ledger: "l-cgst", from: "2026-10-01" }));
     await type("to", "2026-12-31");
     expect(seen.at(-1)).toEqual(
-      P({ ledger: "l-acme", from: "2026-10-01", to: "2026-12-31" })
+      P({ ledger: "l-cgst", from: "2026-10-01", to: "2026-12-31" })
     );
-    expect(api.getLedgerStatement).toHaveBeenLastCalledWith("l-acme", {
+    expect(api.getLedgerStatement).toHaveBeenLastCalledWith("l-cgst", {
       fyId: null,
       from: "2026-10-01",
       to: "2026-12-31",
     });
     // a new year resets the dates to its full range
     await choose("fy", "fy-2");
-    expect(seen.at(-1)).toEqual(P({ ledger: "l-acme", fy: "fy-2" }));
+    expect(seen.at(-1)).toEqual(P({ ledger: "l-cgst", fy: "fy-2" }));
     await click(button("Clear"));
-    expect(seen.at(-1)).toEqual(P({ ledger: "l-acme", fy: "fy-2" }));
+    expect(seen.at(-1)).toEqual(P({ ledger: "l-cgst", fy: "fy-2" }));
   });
 
   it("says Brought forward when the range starts after the year start", async () => {
@@ -209,5 +212,54 @@ describe("statement ?group= (plan 0016 FE1)", () => {
     expect(new URLSearchParams(statementQuery(params)).size).toBe(
       new URLSearchParams(query).size
     );
+  });
+});
+
+describe("Ledger picker with party sub-groups (plan 0016 FE2)", () => {
+  beforeEach(() => {
+    vi.mocked(api.listLedgers).mockResolvedValue(S_LEDGERS);
+    vi.mocked(api.listAccountGroups).mockResolvedValue(S_GROUPS);
+  });
+  const picker = () => $<HTMLSelectElement>('select[name="ledger"]')!;
+  const optgroups = () =>
+    [...picker().querySelectorAll("optgroup")].map((g) => [
+      g.label,
+      [...g.querySelectorAll("option")].map((o) => o.textContent),
+    ]);
+  const selected = () => picker().selectedOptions[0];
+
+  it("lists the sub-groups under their parents and no parties or control ledgers", async () => {
+    await mount(<Harness initial={P({ ledger: "" })} />);
+    expect(optgroups()).toEqual([
+      ["Current Assets", ["Office Deposit", "Sundry Debtors ›"]],
+      ["Current Liabilities", ["Sundry Creditors ›"]],
+      ["Duties & Taxes", ["Input CGST"]],
+    ]);
+    expect(picker().value).toBe("");
+  });
+
+  it("choosing a sub-group sets ?group= and clears the ledger; a ledger clears the group", async () => {
+    await mount(<Harness initial={P({ ledger: "l-cgst" })} />);
+    await choose("ledger", "group:g-cred");
+    expect(seen.at(-1)).toEqual(P({ ledger: "", group: "g-cred" }));
+    expect(picker().value).toBe("group:g-cred");
+    await choose("ledger", "l-deposit");
+    expect(seen.at(-1)).toEqual(P({ ledger: "l-deposit" }));
+  });
+
+  it.each([
+    ["l-vijay", "Vijay Traders"],
+    ["l-creditors", "Sundry Creditors"],
+  ])("still shows %s from the URL as selected", async (ledger, name) => {
+    await mount(<Harness initial={P({ ledger, group: "g-cred" })} />);
+    expect(picker().value).toBe(ledger);
+    expect(selected().textContent).toBe(name);
+    expect(selected().closest("optgroup")!.label).toBe("Sundry Creditors");
+  });
+
+  it("holds an option for a group it doesn't list", async () => {
+    await mount(<Harness initial={P({ ledger: "", group: "g-gone" })} />);
+    expect(picker().value).toBe("group:g-gone");
+    expect(selected().textContent).toBe("This group");
   });
 });

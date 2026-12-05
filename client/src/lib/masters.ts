@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api/errors";
 import type {
   AccountGroup,
   ChartLedger,
+  Ledger,
   LedgerNature,
   PartyInput,
   PartyPatch,
@@ -190,6 +191,54 @@ export function groupWarning(
   if (names.includes("Sundry Debtors") || names.includes("Sundry Creditors"))
     return "Customers and suppliers are parties — add them from Parties so they get a GSTIN and state.";
   return null;
+}
+
+// ——— party sub-groups (ADR-0036) ——————————————————————————————————————
+
+/** The built-in party-only sub-groups: their control ledger and M2 list. */
+export const PARTY_SUBGROUPS = [
+  { name: "Sundry Debtors", code: "SUNDRY_DEBTORS", list: "customers", noun: "customers" },
+  { name: "Sundry Creditors", code: "SUNDRY_CREDITORS", list: "suppliers", noun: "suppliers" },
+] as const;
+
+export const isPartySubgroup = (g: AccountGroup) =>
+  g.is_system && PARTY_SUBGROUPS.some((s) => s.name === g.name);
+
+/** A party ledger or a Sundry control ledger: reached through its sub-group. */
+export const isPartySideLedger = (l: Ledger) =>
+  !!l.party_id || PARTY_SUBGROUPS.some((s) => s.code === l.code);
+
+/** The statement picker's value for a sub-group. */
+export const groupValue = (groupId: string) => `group:${groupId}`;
+
+export interface PickerGroup {
+  label: string;
+  options: { value: string; label: string }[];
+}
+
+/**
+ * The statement picker: ledgers by direct group name, then name. Parties and
+ * the control ledgers are left out; each sub-group is one option under its
+ * parent (after that group's own ledgers).
+ */
+export function statementPicker(
+  ledgers: Ledger[],
+  groups: AccountGroup[]
+): PickerGroup[] {
+  const by = new Map<string, PickerGroup["options"]>();
+  const add = (label: string, option: PickerGroup["options"][number]) =>
+    by.set(label, [...(by.get(label) ?? []), option]);
+  for (const l of [...ledgers].sort((a, b) => a.name.localeCompare(b.name)))
+    if (!isPartySideLedger(l)) add(l.group_name, { value: l.id, label: l.name });
+  for (const sub of PARTY_SUBGROUPS) {
+    const g = groups.find((x) => x.is_system && x.name === sub.name);
+    const parent = g && groups.find((x) => x.id === g.parent_id);
+    if (g && parent)
+      add(parent.name, { value: groupValue(g.id), label: `${g.name} ›` });
+  }
+  return [...by.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([label, options]) => ({ label, options }));
 }
 
 // ——— parties ————————————————————————————————————————————————————————

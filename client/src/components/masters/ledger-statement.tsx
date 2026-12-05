@@ -14,12 +14,18 @@ import {
   TableSkeleton,
 } from "@/components/books/page-parts";
 import { Button } from "@/components/ui/button";
-import type { Ledger, LedgerStatement, StatementRow } from "@/lib/api/types";
+import type { LedgerStatement, StatementRow } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
-import { useFinancialYears, useLedgers } from "@/lib/books-queries";
+import {
+  useAccountGroups,
+  useFinancialYears,
+  useLedgers,
+} from "@/lib/books-queries";
 import {
   filterStatementRows,
+  groupValue,
   isNoYear,
+  statementPicker,
   statementRefusal,
   type StatementParams,
 } from "@/lib/masters";
@@ -29,18 +35,6 @@ import { cn, formatDisplayDate } from "@/lib/utils";
 import { FySelect, Net, NoYear, PILL, SearchBox, SELECT, TH, THEAD_ROW } from "./parts";
 
 const show = (iso: string) => formatDisplayDate(iso) || iso;
-
-/** Ledgers grouped for the picker (by group name, then name). */
-function ledgerGroups(ledgers: Ledger[]) {
-  const by = new Map<string, Ledger[]>();
-  for (const l of ledgers) by.set(l.group_name, [...(by.get(l.group_name) ?? []), l]);
-  return [...by.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([group, ls]) => ({
-      group,
-      ledgers: [...ls].sort((a, b) => a.name.localeCompare(b.name)),
-    }));
-}
 
 /**
  * Ledger statement (M7). Opening, running balance, totals and closing are the
@@ -56,6 +50,7 @@ export function LedgerStatementView({
   const { activeCompany } = useAuth();
   const years = useFinancialYears();
   const ledgers = useLedgers();
+  const groups = useAccountGroups();
   const [query, setQuery] = useState("");
   const statement = useLedgerStatement(params.ledger || null, {
     fyId: params.fy || null,
@@ -71,8 +66,29 @@ export function LedgerStatementView({
   const noYear =
     (years.data && years.data.length === 0) || isNoYear(statement.error);
   const refusal = statementRefusal(statement.error);
-  // the picker must hold an option for the URL's ledger, even an unknown one
-  const known = ledgers.data?.some((l) => l.id === params.ledger) ?? false;
+  const options = statementPicker(ledgers.data ?? [], groups.data ?? []);
+  // the picker must hold an option for what the URL selects, listed or not
+  const selected =
+    params.ledger || (params.group ? groupValue(params.group) : "");
+  const known = options.some((g) => g.options.some((o) => o.value === selected));
+  let extra: React.ReactNode = null;
+  if (selected && !known) {
+    // a party or control ledger is shown under its sub-group's name
+    const listed = ledgers.data?.find((l) => l.id === params.ledger);
+    const name = params.ledger
+      ? (listed?.name ?? data?.ledger.name ?? "This ledger")
+      : (groups.data?.find((g) => g.id === params.group)?.name ?? "This group");
+    const option = <option value={selected}>{name}</option>;
+    extra = listed ? (
+      <optgroup label={listed.group_name}>{option}</optgroup>
+    ) : (
+      option
+    );
+  }
+  const pick = (value: string) =>
+    value.startsWith(groupValue(""))
+      ? set({ group: value.slice(groupValue("").length), ledger: "" })
+      : set({ ledger: value, group: "" });
 
   let body: React.ReactNode;
   if (!activeCompany) body = <NoCompany />;
@@ -113,21 +129,17 @@ export function LedgerStatementView({
           <select
             aria-label="Ledger"
             name="ledger"
-            value={params.ledger}
-            onChange={(e) => set({ ledger: e.target.value })}
+            value={selected}
+            onChange={(e) => pick(e.target.value)}
             className={cn(SELECT, "max-w-[280px]")}
           >
             <option value="">Select a ledger…</option>
-            {params.ledger && !known && (
-              <option value={params.ledger}>
-                {data?.ledger.name ?? "This ledger"}
-              </option>
-            )}
-            {ledgerGroups(ledgers.data ?? []).map((g) => (
-              <optgroup key={g.group} label={g.group}>
-                {g.ledgers.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
+            {extra}
+            {options.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.options.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
                   </option>
                 ))}
               </optgroup>
