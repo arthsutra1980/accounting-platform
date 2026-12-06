@@ -89,6 +89,35 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    // every role reads Masters (reports:read); edits are gated by masters:write
+    label: "Masters",
+    items: [
+      {
+        label: "Accounts",
+        icon: Wallet,
+        children: [
+          { href: "/masters/account-groups", label: "Group", icon: Folder },
+          { href: "/masters/ledger", label: "Ledger", icon: BookText },
+        ],
+      },
+      {
+        label: "Items",
+        icon: Boxes,
+        stockOnly: true,
+        children: [
+          { href: "/masters/stock-groups", label: "Group", icon: Folder },
+          { href: "/masters/stock", label: "Stock Items", icon: Package },
+        ],
+      },
+      {
+        href: "/masters/chart-of-accounts",
+        label: "Chart of accounts",
+        icon: ListTree,
+      },
+      { href: "/masters/parties", label: "Parties", icon: Contact },
+    ],
+  },
+  {
     // every role holds vouchers:read + reports:read in the engine
     label: "Books",
     items: [
@@ -118,35 +147,6 @@ const NAV_GROUPS: NavGroup[] = [
         icon: FilePlus2,
         writeOnly: true,
       },
-    ],
-  },
-  {
-    // every role reads Masters (reports:read); edits are gated by masters:write
-    label: "Masters",
-    items: [
-      {
-        label: "Accounts",
-        icon: Wallet,
-        children: [
-          { href: "/masters/account-groups", label: "Group", icon: Folder },
-          { href: "/masters/ledger", label: "Ledger", icon: BookText },
-        ],
-      },
-      {
-        label: "Items",
-        icon: Boxes,
-        stockOnly: true,
-        children: [
-          { href: "/masters/stock-groups", label: "Group", icon: Folder },
-          { href: "/masters/stock", label: "Stock Items", icon: Package },
-        ],
-      },
-      {
-        href: "/masters/chart-of-accounts",
-        label: "Chart of accounts",
-        icon: ListTree,
-      },
-      { href: "/masters/parties", label: "Parties", icon: Contact },
     ],
   },
   {
