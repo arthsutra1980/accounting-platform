@@ -66,6 +66,8 @@ export interface Gstr3b {
     }[];
   };
   itc_basis: "books" | "reconciliation";
+  /** the run behind a reconciliation basis (plan 0018 D-C7) */
+  itc_run_id?: string | null;
 }
 
 /** C-C6 */
@@ -131,8 +133,13 @@ export const getGstPeriods = (fyId?: string | null) =>
 export const getGstr1 = (period: string) =>
   apiFetch<Gstr1>(`${ROOT}/gstr1${qs({ period })}`, undefined, REFUSALS);
 
-export const getGstr3b = (period: string) =>
-  apiFetch<Gstr3b>(`${ROOT}/gstr3b${qs({ period })}`, undefined, REFUSALS);
+/** `itcBasis` "reconciliation" (plan 0018 D-C7): 409 when the period has no run. */
+export const getGstr3b = (period: string, itcBasis?: "reconciliation") =>
+  apiFetch<Gstr3b>(
+    `${ROOT}/gstr3b${qs({ period, itc_basis: itcBasis })}`,
+    undefined,
+    REFUSALS
+  );
 
 const registerQs = (q: RegisterQuery) =>
   qs({ period: q.period, party_ledger_id: q.partyLedgerId, gst_rate: q.gstRate });

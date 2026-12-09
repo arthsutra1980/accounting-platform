@@ -17,12 +17,13 @@ vi.mock("@/lib/auth/auth-context", () => ({
   }),
 }));
 const reports = vi.hoisted(() => ({ allowed: true }));
+const path = vi.hoisted(() => ({ current: "/gst" }));
 vi.mock("@/lib/auth/use-can", () => ({
   useCan: (action: string) => action !== "reports:read" || reports.allowed,
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
-  usePathname: () => "/gst",
+  usePathname: () => path.current,
 }));
 vi.mock("@/lib/inbox-queries", () => ({
   useInboxDocuments: () => ({ data: [] }),
@@ -37,9 +38,12 @@ const groups = () =>
   [...host.querySelectorAll("nav p")].map((p) => p.textContent);
 const gst = () =>
   [...host.querySelectorAll("nav a")].find((a) => a.textContent === "GST returns");
+const recon = () =>
+  [...host.querySelectorAll("nav a")].find((a) => a.textContent === "Reconciliation");
 
 beforeEach(() => {
   reports.allowed = true;
+  path.current = "/gst";
   useUI.setState({ paletteOpen: false });
 });
 afterEach(() => unmount());
@@ -67,5 +71,27 @@ describe("GST navigation (plan 0018 C4)", () => {
     await mount(<Sidebar />);
     expect(gst()).toBeUndefined();
     expect(groups()).not.toContain("GST");
+  });
+
+  it("lists Reconciliation under GST, right after GST returns (plan 0018 D5)", async () => {
+    await mount(<Sidebar />);
+    const links = [...host.querySelectorAll("nav a")].map((a) => a.textContent);
+    expect(links.indexOf("Reconciliation")).toBe(links.indexOf("GST returns") + 1);
+    expect(recon()!.getAttribute("href")).toBe("/gst/reconciliation");
+    // the old v1 page is gone from the nav
+    expect(host.querySelector('nav a[href="/reconcile"]')).toBeNull();
+  });
+
+  it("highlights only the most specific GST link", async () => {
+    path.current = "/gst/reconciliation";
+    await mount(<Sidebar />);
+    expect(recon()!.getAttribute("aria-current")).toBe("true");
+    expect(gst()!.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("hides Reconciliation without reports:read", async () => {
+    reports.allowed = false;
+    await mount(<Sidebar />);
+    expect(recon()).toBeUndefined();
   });
 });
