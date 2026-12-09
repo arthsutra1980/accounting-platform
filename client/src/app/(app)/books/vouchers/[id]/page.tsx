@@ -21,6 +21,7 @@ import {
 import { PostVoucher } from "@/components/books/post-voucher";
 import { VoucherCorrections } from "@/components/books/voucher-corrections";
 import { VoucherInvoice } from "@/components/books/voucher-invoice";
+import { VoucherNotes } from "@/components/books/voucher-notes";
 import { VoucherItems } from "@/components/books/voucher-items";
 import { VoucherJournal } from "@/components/books/voucher-journal";
 import { ApiError, getDocument, type Voucher } from "@/lib/api";
@@ -103,6 +104,7 @@ export default function VoucherDetailPage() {
       </Card>
 
       <VoucherInvoice voucher={v} typeCode={voucherType?.code} />
+      <VoucherNotes voucher={v} typeCode={voucherType?.code} />
 
       {(v.items?.length ?? 0) > 0 && (
         <section className="space-y-2">

@@ -3,12 +3,19 @@
 import { useState } from "react";
 
 import { SetUpBooksHint } from "@/components/settings/books-hints";
-import { GST_RATES, type EntryType, type Ledger } from "@/lib/api/types";
+import {
+  GST_RATES,
+  type EntryType,
+  type Ledger,
+  type NoteBalance,
+  type Voucher,
+} from "@/lib/api/types";
 import { defaultFinancialYear } from "@/lib/books";
 import {
   useEntryPreview,
   useFinancialYears,
   useLedgers,
+  useOriginalVoucher,
   useSupplierParties,
 } from "@/lib/books-queries";
 import {
@@ -16,19 +23,29 @@ import {
   emptyEntryForm,
   ENTRY_TYPES,
   invoiceFieldProblem,
+  isNoteType,
   ledgersForSlot,
   MAX_INVOICE_NO,
+  NOTE_ENTRY_TYPES,
+  noteFieldProblem,
   postRequirement,
   switchMode,
   toEntryIntent,
   type EntryForm,
 } from "@/lib/entry";
+import {
+  amountFromOriginal,
+  applyOriginal,
+  itemRowsFromOriginal,
+  NOTE_PARTY_LABEL,
+} from "@/lib/entry-note";
 import { cn, todayIso } from "@/lib/utils";
 
 import { EntryPreviewPanel, postBlocked } from "./entry-preview";
 import { Field, FIELD, Select } from "./fields";
 import { ItemLines } from "./item-lines";
 import { LedgerPicker } from "./ledger-picker";
+import { NoteFields } from "./note-fields";
 import { SaveActions } from "./save-actions";
 
 const PLACES = [
@@ -47,6 +64,8 @@ export function EntryBuilder({
   compact = false,
   initialType = "sales",
   allowItems = false,
+  allowNotes = false,
+  initialAgainstId = "",
   onSaved,
 }: {
   compact?: boolean;
@@ -56,6 +75,13 @@ export function EntryBuilder({
    * only, and only while the company has stock on. Quick voucher never does.
    */
   allowItems?: boolean;
+  /**
+   * Credit / Debit note tabs (plan 0018 B4) — the full page only: they need the
+   * original-invoice picker and the remaining-balance panel.
+   */
+  allowNotes?: boolean;
+  /** open on a note type already linked to this posted invoice (voucher detail action) */
+  initialAgainstId?: string;
   /** after a save, before navigating to the voucher (the modal closes) */
   onSaved?: () => void;
 }) {
@@ -65,14 +91,21 @@ export function EntryBuilder({
   const fy = defaultFinancialYear(years.data ?? [], today);
 
   // the date follows the FY until the user picks one
-  const [form, setForm] = useState<EntryForm>(() =>
-    emptyEntryForm(initialType, "")
-  );
+  const [form, setForm] = useState<EntryForm>(() => ({
+    ...emptyEntryForm(initialType, ""),
+    againstVoucherId: isNoteType(initialType) ? initialAgainstId : "",
+    // an invoice you issue a note for most often is a return
+    noteReason: isNoteType(initialType) && initialAgainstId ? "return" : "",
+  }));
+  // the original whose fields the form was last pre-filled from
+  const [prefilled, setPrefilled] = useState("");
   const date = form.date || defaultEntryDate(fy, today);
   // stock turned off mid-edit: back to amount only (never send items)
   const current = allowItems
     ? { ...form, date }
     : { ...switchMode(form, "amount"), date };
+  const note = isNoteType(current.type);
+  const original = useOriginalVoucher(note ? current.againstVoucherId : "");
   const intent = toEntryIntent(current, fy?.id ?? null);
   const preview = useEntryPreview(intent);
   // plan 0018 A6: a Regular supplier needs the invoice no. + date to post
@@ -89,9 +122,29 @@ export function EntryBuilder({
       ? invoiceFieldProblem(current)
       : null;
 
+  const originalData =
+    original.data && original.data.id === current.againstVoucherId
+      ? original.data
+      : undefined;
+  // pre-fill from the picked original once it has loaded (once per original)
+  if (
+    note &&
+    originalData &&
+    ledgers.data &&
+    prefilled !== originalData.id
+  ) {
+    setPrefilled(originalData.id);
+    setForm((f) => applyOriginal(f, originalData, ledgers.data!, allowItems));
+  }
+  const noteProblem = note ? noteFieldProblem(current) : null;
+  const previewBalance =
+    preview.data?.kind === "preview" ? preview.data.preview.note_balance : null;
+  const balance = previewBalance ?? originalData?.note_balance;
+
   const set = (patch: Partial<EntryForm>) =>
     setForm((f) => ({ ...f, ...patch }));
-  const pickType = (type: EntryType) =>
+  const pickType = (type: EntryType) => {
+    setPrefilled("");
     setForm((f) => ({
       ...emptyEntryForm(type, f.date),
       narration: f.narration,
@@ -99,6 +152,31 @@ export function EntryBuilder({
       // Sales ↔ Purchase keeps "With items" (with fresh rows)
       mode: type === "sales" || type === "purchase" ? f.mode : "amount",
     }));
+  };
+  const pickOriginal = (id: string) => {
+    setPrefilled("");
+    set({ againstVoucherId: id });
+  };
+  // "With items" is for returns only: a reason change can flip the mode
+  const pickReason = (noteReason: EntryForm["noteReason"]) =>
+    setForm((f) => {
+      const next = { ...f, noteReason };
+      if (!originalData) return noteReason === "return" ? next : switchMode(next, "amount");
+      const wantItems =
+        allowItems &&
+        noteReason === "return" &&
+        (originalData.items ?? []).length > 0;
+      if (wantItems === (f.mode === "items")) return next;
+      return applyOriginal(next, originalData, ledgers.data ?? [], allowItems);
+    });
+  const setMode = (mode: EntryForm["mode"]) =>
+    setForm((f) => {
+      const next = switchMode(f, mode);
+      if (!isNoteType(f.type) || !originalData || next === f) return next;
+      return mode === "items"
+        ? { ...next, items: itemRowsFromOriginal(originalData) }
+        : { ...next, ...amountFromOriginal(originalData, next.gstRate) };
+    });
 
   if (years.isSuccess && !fy) return <SetUpBooksHint what="yet" />;
 
@@ -115,7 +193,8 @@ export function EntryBuilder({
         role="group"
         aria-label="Entry type"
       >
-        {ENTRY_TYPES.map(({ type, label }) => (
+        {[...ENTRY_TYPES, ...(allowNotes ? NOTE_ENTRY_TYPES : [])].map(
+          ({ type, label }) => (
           <button
             key={type}
             type="button"
@@ -131,13 +210,16 @@ export function EntryBuilder({
           >
             {label}
           </button>
-        ))}
+          )
+        )}
       </div>
 
       {ledgers.isSuccess && noParties(form, all) && (
         <p className="rounded-lg border border-border bg-brand-tint px-4 py-3 text-[13px] text-fg">
           <b>Heads up:</b> this business has no{" "}
-          {form.type === "sales" || form.type === "receipt"
+          {form.type === "sales" ||
+          form.type === "receipt" ||
+          form.type === "credit_note"
             ? "customers"
             : "suppliers"}{" "}
           yet. Add one with <b>＋ New ledger</b> under the picker.
@@ -158,7 +240,13 @@ export function EntryBuilder({
             ledgers={all}
             set={set}
             allowItems={allowItems}
-            setMode={(mode) => setForm((f) => switchMode(f, mode))}
+            setMode={setMode}
+            noteProps={{
+              original: originalData,
+              balance,
+              onPickOriginal: pickOriginal,
+              onReason: pickReason,
+            }}
             minDate={fy?.start_date ?? undefined}
             maxDate={fy?.end_date ?? undefined}
             postNeeds={postNeeds}
@@ -166,6 +254,11 @@ export function EntryBuilder({
           {invoiceProblem && (
             <p role="alert" className="text-[13px] text-danger-fg">
               {invoiceProblem}
+            </p>
+          )}
+          {noteProblem && (
+            <p role="alert" className="text-[13px] text-danger-fg">
+              {noteProblem}
             </p>
           )}
           {refusal && (
@@ -218,6 +311,7 @@ function TypeFields({
   set,
   allowItems,
   setMode,
+  noteProps,
   minDate,
   maxDate,
   postNeeds,
@@ -227,6 +321,12 @@ function TypeFields({
   set: (patch: Partial<EntryForm>) => void;
   allowItems: boolean;
   setMode: (mode: EntryForm["mode"]) => void;
+  noteProps: {
+    original: Voucher | undefined;
+    balance: NoteBalance | null | undefined;
+    onPickOriginal: (id: string) => void;
+    onReason: (reason: EntryForm["noteReason"]) => void;
+  };
   minDate?: string;
   maxDate?: string;
   /** Save & post is blocked until the invoice no. + date are filled */
@@ -293,6 +393,94 @@ function TypeFields({
   );
 
   const withItems = allowItems && form.mode === "items";
+  if (t === "credit_note" || t === "debit_note") {
+    const canItems = allowItems && form.noteReason === "return";
+    return (
+      <div className="grid gap-3 sm:grid-cols-2">
+        {canItems && (
+          <div
+            role="group"
+            aria-label="Entry mode"
+            className="flex gap-1 rounded-lg bg-surface-muted p-1 sm:col-span-2"
+          >
+            {(
+              [
+                ["amount", "Amount only"],
+                ["items", "Return items"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                data-mode={mode}
+                aria-pressed={form.mode === mode}
+                onClick={() => setMode(mode)}
+                className={cn(
+                  "flex-1 rounded-md px-2 py-1 text-[12.5px] font-medium",
+                  form.mode === mode
+                    ? "bg-surface text-fg shadow-[var(--shadow-card)]"
+                    : "text-muted hover:text-fg"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        <LedgerPicker
+          label={NOTE_PARTY_LABEL[t] ?? "Party"}
+          slot="party"
+          type={t}
+          ledgers={ledgers}
+          value={form.partyLedgerId}
+          // another party's invoice can't stay linked
+          onChange={(partyLedgerId) => {
+            if (partyLedgerId !== form.partyLedgerId)
+              noteProps.onPickOriginal("");
+            set({ partyLedgerId });
+          }}
+        />
+        {dateField}
+        <NoteFields
+          form={form}
+          set={set}
+          onPickOriginal={noteProps.onPickOriginal}
+          onReason={noteProps.onReason}
+          original={noteProps.original}
+          balance={noteProps.balance}
+          maxDate={maxDate}
+        />
+        {canItems && withItems ? (
+          <ItemLines rows={form.items} onChange={(items) => set({ items })} />
+        ) : (
+          <>
+            {moneyField("Taxable value (₹)", "taxableValue")}
+            <Field label="GST rate">
+              <Select
+                name="gstRate"
+                value={form.gstRate}
+                onChange={(v) => set({ gstRate: v as EntryForm["gstRate"] })}
+                options={RATES}
+              />
+            </Field>
+          </>
+        )}
+        {!form.againstVoucherId && (
+          <Field label="Place of supply" className="sm:col-span-2">
+            <Select
+              name="placeOfSupply"
+              value={form.placeOfSupply}
+              onChange={(v) =>
+                set({ placeOfSupply: v as EntryForm["placeOfSupply"] })
+              }
+              options={PLACES}
+            />
+          </Field>
+        )}
+        {narrationField}
+      </div>
+    );
+  }
   if (t === "sales" || t === "purchase")
     return (
       <div className="grid gap-3 sm:grid-cols-2">

@@ -1,5 +1,7 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
+import { Suspense } from "react";
 import { FilePlus2, Lock } from "lucide-react";
 
 import { EntryBuilder } from "@/components/entry/entry-builder";
@@ -12,6 +14,25 @@ import {
 import { useAuth } from "@/lib/auth/auth-context";
 import { useCan } from "@/lib/auth/use-can";
 import { useStockEnabled } from "@/lib/stock-queries";
+
+/**
+ * `?note=credit_note|debit_note&against=<voucher id>` opens the builder on a
+ * note linked to that invoice (voucher detail "Issue credit note" action).
+ */
+function NewEntryBuilder({ stockOn }: { stockOn: boolean }) {
+  const params = useSearchParams();
+  const note = params.get("note");
+  const initialType =
+    note === "credit_note" || note === "debit_note" ? note : "sales";
+  return (
+    <EntryBuilder
+      allowItems={stockOn}
+      allowNotes
+      initialType={initialType}
+      initialAgainstId={initialType === "sales" ? "" : (params.get("against") ?? "")}
+    />
+  );
+}
 
 export default function NewEntryPage() {
   const { activeCompany } = useAuth();
@@ -45,7 +66,9 @@ export default function NewEntryPage() {
             one vouchers list — nothing is stored twice.
           </span>
         </p>
-        <EntryBuilder allowItems={stockOn} />
+        <Suspense>
+          <NewEntryBuilder stockOn={stockOn} />
+        </Suspense>
       </>
     );
 

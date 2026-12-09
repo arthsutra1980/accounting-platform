@@ -352,3 +352,10 @@ export function useSetOpeningBalances(fyId: string | null) {
     onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
   });
 }
+
+/**
+ * Plan 0018 B4: the original invoice a note is being raised against — its
+ * items, GST lines and `note_balance` pre-fill the form and show what is left.
+ */
+export const useOriginalVoucher = (id: string) =>
+  useCompanyQuery(["voucher", id], () => api.getVoucher(id), !!id);
