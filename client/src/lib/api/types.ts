@@ -107,48 +107,11 @@ export interface ClientList {
   active_id: number | null;
 }
 
-export type ReconStatus =
-  | "matched"
-  | "only_in_2a"
-  | "only_in_books"
-  | "value_mismatch";
-
-export interface ReconLine {
-  status: ReconStatus;
-  party_name: string;
-  party_gstin: string;
-  invoice_number: string;
-  invoice_date: string;
-  books_taxable: number;
-  books_tax: number;
-  gstr2a_taxable: number;
-  gstr2a_tax: number;
-  taxable_diff: number;
-  tax_diff: number;
-  diffs: string[];
-  remark: string;
-}
-
-export interface ReconSummary {
-  books_count: number;
-  gstr2a_count: number;
-  matched: number;
-  only_in_2a: number;
-  only_in_books: number;
-  value_mismatch: number;
-  books_tax_total: number;
-  gstr2a_tax_total: number;
-  itc_at_risk: number;
-  lines: ReconLine[];
-}
-
 export type ExportKind =
   | "masters-xlsx"
   | "vouchers-xlsx"
   | "masters-xml"
-  | "vouchers-xml"
-  | "recon-xlsx"
-  | "recon-pdf";
+  | "vouchers-xml";
 
 // ——— documents: upload, review, bridge (plan 0005) ——————————————————
 
@@ -162,7 +125,7 @@ export interface UploadedDocument {
 }
 
 /**
- * Response of /extract and /import/gstr2a (UploadResultOut), one entry per file
+ * Response of /extract (UploadResultOut), one entry per file
  * in order. Both are async: 202, and a newly stored file comes back `queued`
  * with no invoices. Poll GET /documents for the reading.
  */

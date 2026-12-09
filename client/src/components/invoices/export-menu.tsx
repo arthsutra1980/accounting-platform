@@ -20,13 +20,6 @@ const GROUPS: { label: string; items: { kind: ExportKind; label: string }[] }[] 
         { kind: "vouchers-xml", label: "Vouchers — XML" },
       ],
     },
-    {
-      label: "Reconciliation",
-      items: [
-        { kind: "recon-xlsx", label: "Reconciliation — Excel" },
-        { kind: "recon-pdf", label: "Reconciliation — PDF" },
-      ],
-    },
   ];
 
 export function ExportMenu({ invoices }: { invoices: Invoice[] }) {
