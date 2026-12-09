@@ -125,4 +125,24 @@ describe("invoice identity API (plan 0018 A-C2/A-C5)", () => {
       updateVoucherInvoice("v-new", { external_invoice_no: "" })
     ).rejects.toMatchObject({ status: 409 });
   });
+
+  it("createEntry keeps a note-limit 409 detail for inline display, and sends the note fields as-is", async () => {
+    const detail = "Only ₹3,000.00 taxable at 18% is left to credit on S0004";
+    const fetch = mockFetch(409, { detail });
+    const note: EntryIntent = {
+      type: "credit_note",
+      fy_id: "fy-1",
+      date: "2026-12-01",
+      party_ledger_id: "l-acme",
+      against_voucher_id: "v-s4",
+      note_reason: "price_change",
+      taxable_value: "9000.00",
+      gst_rate: "18",
+    };
+    const err = await createEntry(note).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(409);
+    expect(err.detail).toBe(detail);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual(note);
+  });
 });

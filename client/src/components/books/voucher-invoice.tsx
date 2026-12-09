@@ -9,6 +9,7 @@ import type { Voucher, VoucherInvoiceEdit } from "@/lib/api/types";
 import { useCan } from "@/lib/auth/use-can";
 import { useUpdateVoucherInvoice } from "@/lib/books-queries";
 import { MAX_INVOICE_NO } from "@/lib/entry";
+import { placeOfSupplyLabel } from "@/lib/states";
 import { formatDisplayDate } from "@/lib/utils";
 
 import { GstLinesTable } from "./gst-lines";
@@ -101,7 +102,12 @@ export function VoucherInvoice({
                       voucher.party_invoice_date
                   : dash
               )}
-            {row("Place of supply", voucher.place_of_supply ?? dash)}
+            {row(
+              "Place of supply",
+              voucher.place_of_supply
+                ? placeOfSupplyLabel(voucher.place_of_supply)
+                : dash
+            )}
             {row("Party GSTIN", voucher.party_gstin ?? "Unregistered")}
           </dl>
         )}

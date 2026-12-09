@@ -340,6 +340,16 @@ export interface Voucher {
   gst_lines?: GstLine[];
   /** shown invoice no.: purchase → supplier's; sales → external, else our number */
   invoice_no?: string | null;
+  /** Plan 0018 B-C6 — a credit/debit note: the invoice it is against */
+  against_voucher_id?: string | null;
+  against_voucher_number?: string | null;
+  /** the original's invoice no./date (or what was typed when not linked) */
+  original_invoice_no?: string | null;
+  original_invoice_date?: string | null;
+  note_reason?: NoteReason | null;
+  /** B-C6 — a posted Sales/Purchase: its live notes and what is still left */
+  notes?: VoucherNote[];
+  note_balance?: NoteBalance | null;
 }
 
 export type GstDetailStatus = "complete" | "incomplete";
@@ -459,7 +469,16 @@ export interface CreateLedgerInput {
 }
 
 /** C4 */
-export type EntryType = "sales" | "purchase" | "receipt" | "payment";
+export type EntryType =
+  | "sales"
+  | "purchase"
+  | "receipt"
+  | "payment"
+  /** plan 0018 B-C3 */
+  | "credit_note"
+  | "debit_note";
+/** plan 0018 B-C3 `note_reason` */
+export type NoteReason = "return" | "price_change" | "other";
 export type PlaceOfSupply = "auto" | "intra" | "inter";
 export type PayTo = "party" | "expense";
 export const GST_RATES = [
@@ -507,6 +526,13 @@ export interface EntryIntent {
   party_invoice_date?: string;
   /** sales: invoice no. printed by another billing system (optional) */
   external_invoice_no?: string;
+  /** Plan 0018 B-C3 (credit/debit note): the posted Sales/Purchase it is against */
+  against_voucher_id?: string;
+  /** B-C3: required when `against_voucher_id` is absent */
+  original_invoice_no?: string;
+  original_invoice_date?: string;
+  /** B-C3: required for a note */
+  note_reason?: NoteReason;
 }
 
 export type EntryLineRole =
@@ -576,6 +602,31 @@ export interface EntryPreview {
   gst?: EntryGst | null;
   /** Plan 0018 A-C1: notes such as "Supplier invoice no. is required to post" */
   gst_warnings?: string[];
+  /** Plan 0018 B-C3: what is still creditable/debitable on the original (when one is given) */
+  note_balance?: NoteBalance | null;
+}
+
+/** Plan 0018 B-C6: what is still creditable/debitable on an invoice. */
+export interface NoteBalance {
+  by_rate: {
+    gst_rate: string;
+    taxable: string;
+    igst: string;
+    cgst: string;
+    sgst: string;
+  }[];
+  items: { stock_item_id: string; name: string; qty: string }[];
+}
+
+/** Plan 0018 B-C6: one note listed on its original invoice. */
+export interface VoucherNote {
+  id: string;
+  number: string | null;
+  type: string;
+  date: string;
+  status: VoucherStatus;
+  taxable: string;
+  tax: string;
 }
 
 export interface EntryGst {

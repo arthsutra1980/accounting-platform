@@ -14,6 +14,7 @@ import type {
   FinancialYear,
   GstRate,
   Ledger,
+  NoteReason,
   LedgerKind,
   PayTo,
   PartyRow,
@@ -30,6 +31,20 @@ export const ENTRY_TYPES: { type: EntryType; label: string }[] = [
   { type: "purchase", label: "Purchase" },
   { type: "receipt", label: "Receipt" },
   { type: "payment", label: "Payment" },
+];
+
+/** Plan 0018 B4: the Credit / Debit note tabs (full-page New entry only). */
+export const NOTE_ENTRY_TYPES: { type: EntryType; label: string }[] = [
+  { type: "credit_note", label: "Credit note" },
+  { type: "debit_note", label: "Debit note" },
+];
+export const isNoteType = (t: EntryType) =>
+  t === "credit_note" || t === "debit_note";
+
+export const NOTE_REASONS: { value: NoteReason; label: string }[] = [
+  { value: "return", label: "Return" },
+  { value: "price_change", label: "Price change" },
+  { value: "other", label: "Other" },
 ];
 
 /** Sales/Purchase: one taxable value, or item lines (S5, plan 0012). */
@@ -81,6 +96,12 @@ export interface EntryForm {
   partyInvoiceDate: string;
   /** sales: optional invoice no. from another billing system */
   externalInvoiceNo: string;
+  /** credit/debit note (plan 0018 B4): the linked original, or "" when typed */
+  againstVoucherId: string;
+  /** … typed when there is no linked original (both required then) */
+  originalInvoiceNo: string;
+  originalInvoiceDate: string;
+  noteReason: NoteReason | "";
 }
 
 export function emptyEntryForm(type: EntryType, date: string): EntryForm {
@@ -101,6 +122,10 @@ export function emptyEntryForm(type: EntryType, date: string): EntryForm {
     partyInvoiceNo: "",
     partyInvoiceDate: "",
     externalInvoiceNo: "",
+    againstVoucherId: "",
+    originalInvoiceNo: "",
+    originalInvoiceDate: "",
+    noteReason: "",
   };
 }
 
@@ -161,6 +186,35 @@ export function invoiceFieldProblem(form: EntryForm): string | null {
     form.partyInvoiceDate > form.date
   )
     return "Invoice date can't be after the entry date";
+  return null;
+}
+
+/**
+ * Plan 0018 B-C3 rules the user can fix before saving (the server still
+ * decides): the original is linked or typed (no. + date), a reason is chosen,
+ * items only for Return, and the printed dates/numbers are sane.
+ */
+export function noteFieldProblem(form: EntryForm): string | null {
+  if (!isNoteType(form.type)) return null;
+  if (!form.partyLedgerId) return null; // the party picker says it
+  if (!form.againstVoucherId) {
+    const no = form.originalInvoiceNo.trim();
+    if (!no || !form.originalInvoiceDate)
+      return "Pick the original invoice, or enter its invoice no. and date";
+    if (no.length > MAX_INVOICE_NO)
+      return `Original invoice no. can be at most ${MAX_INVOICE_NO} characters`;
+    if (form.date && form.originalInvoiceDate > form.date)
+      return "The note can't be dated before the original invoice";
+  }
+  if (!form.noteReason) return "Choose a reason for the note";
+  if (form.mode === "items" && form.noteReason !== "return")
+    return "Items can only be returned when the reason is Return";
+  if (form.type === "debit_note") {
+    if (form.partyInvoiceNo.trim().length > MAX_INVOICE_NO)
+      return `Credit note no. can be at most ${MAX_INVOICE_NO} characters`;
+    if (form.partyInvoiceDate && form.date && form.partyInvoiceDate > form.date)
+      return "The supplier's credit note date can't be after the entry date";
+  }
   return null;
 }
 
@@ -229,6 +283,41 @@ export function toEntryIntent(
   const narration = form.narration.trim();
   if (narration) base.narration = narration;
 
+  if (isNoteType(form.type)) {
+    if (!form.partyLedgerId || !form.noteReason || noteFieldProblem(form))
+      return null;
+    const taxable = toMoneyString(form.taxableValue);
+    const items = form.mode === "items" ? toItemsIntent(form.items) : null;
+    if (form.mode === "items" ? !items : !taxable) return null;
+    const linked = form.againstVoucherId
+      ? { against_voucher_id: form.againstVoucherId }
+      : {
+          original_invoice_no: form.originalInvoiceNo.trim(),
+          original_invoice_date: form.originalInvoiceDate,
+        };
+    const supplierNote =
+      form.type === "debit_note"
+        ? {
+            ...(form.partyInvoiceNo.trim()
+              ? { party_invoice_no: form.partyInvoiceNo.trim() }
+              : {}),
+            ...(form.partyInvoiceDate
+              ? { party_invoice_date: form.partyInvoiceDate }
+              : {}),
+          }
+        : {};
+    return {
+      ...base,
+      party_ledger_id: form.partyLedgerId,
+      note_reason: form.noteReason,
+      ...linked,
+      // with an original the tax split follows it (B-C2); typed: as for invoices
+      ...(form.againstVoucherId ? {} : { place_of_supply: form.placeOfSupply }),
+      ...(items ? { items } : { taxable_value: taxable!, gst_rate: form.gstRate }),
+      ...supplierNote,
+    };
+  }
+
   if ((form.type === "sales" || form.type === "purchase") && form.mode === "items") {
     const items = toItemsIntent(form.items);
     if (!form.partyLedgerId || !items) return null;
@@ -280,7 +369,9 @@ export type EntrySlot = "party" | "cashBank" | "expense";
 export function slotKinds(type: EntryType, slot: EntrySlot): LedgerKind[] {
   if (slot === "cashBank") return ["cash", "bank"];
   if (slot === "expense") return ["expense"];
-  return type === "sales" || type === "receipt" ? ["customer"] : ["supplier"];
+  return type === "sales" || type === "receipt" || type === "credit_note"
+    ? ["customer"]
+    : ["supplier"];
 }
 
 /** The kind "＋ New ledger" creates from a picker (C3 `kind`). */

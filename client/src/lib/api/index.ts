@@ -211,7 +211,7 @@ export const createLedger = (input: CreateLedgerInput) =>
 
 // ——— manual entry (plan 0009, ADR-0027) ————————————————————————————
 /** Refusals the builder explains inline (`entryFailure`): a normal answer. */
-const ENTRY_REFUSALS = [404, 422];
+const ENTRY_REFUSALS = [404, 409, 422]; // 409: note limits (plan 0018 B-C4)
 /** C4 — the server composes the lines; writes nothing. */
 export const previewEntry = (intent: EntryIntent) =>
   apiPost<{ preview: EntryPreview }>(
