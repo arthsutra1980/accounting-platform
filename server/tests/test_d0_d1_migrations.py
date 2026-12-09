@@ -27,6 +27,8 @@ _STOCK = "e8b4d2f6a1c3"         # plan 0012 BE1 stock core
 _MAPPINGS = "b7c4e9a2d6f1"      # plan 0012b BE1 stock_item_mappings
 _STOCK_GROUPS = "d2a6f8c4b1e7"  # plan 0015 B2 stock_groups
 _SUNDRY = "a4c9e1f7b3d5"        # plan 0016 BE2 Sundry sub-groups backfill
+_GST_SCHEMA = "c5e2a8d9f4b1"    # plan 0018 A1 voucher GST identity + lines
+_GST_BACKFILL = "d7f3b6a1c8e2"  # plan 0018 A5 GST backfill (data)
 
 
 def _tenant_ids():
@@ -75,7 +77,9 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_SUNDRY]
+    assert scripts.get_heads() == [_GST_BACKFILL]
+    assert scripts.get_revision(_GST_BACKFILL).down_revision == _GST_SCHEMA
+    assert scripts.get_revision(_GST_SCHEMA).down_revision == _SUNDRY
     assert scripts.get_revision(_SUNDRY).down_revision == _STOCK_GROUPS
     assert scripts.get_revision(_STOCK_GROUPS).down_revision == _MAPPINGS
     assert scripts.get_revision(_MAPPINGS).down_revision == _STOCK
