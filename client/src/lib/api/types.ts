@@ -727,6 +727,8 @@ export interface CompanyProfile {
   address: string;
   pincode: string;
   stock_enabled: boolean;
+  /** plan 0018 C-C1: how the GST page offers periods */
+  gst_filing_frequency: "monthly" | "quarterly";
   fy_start: string;
   has_posted_vouchers: boolean;
 }
@@ -757,6 +759,7 @@ export type CompanyPatch = Partial<
     | "address"
     | "pincode"
     | "stock_enabled"
+    | "gst_filing_frequency"
   >
 >;
 

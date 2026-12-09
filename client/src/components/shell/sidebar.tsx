@@ -17,6 +17,7 @@ import {
   ListTree,
   LogOut,
   Package,
+  Receipt,
   Scale,
   Settings,
   TrendingUp,
@@ -73,8 +74,8 @@ interface NavGroup {
 
 /**
  * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
- * (GST, Reconciliation, other Reports, Audit, Reference) stays HIDDEN
- * until its backend lands — no dead links.
+ * (Reconciliation, other Reports, Audit, Reference) stays HIDDEN
+ * until its backend lands — no dead links. GST returns landed with plan 0018 C.
  */
 const NAV_GROUPS: NavGroup[] = [
   {
@@ -147,6 +148,13 @@ const NAV_GROUPS: NavGroup[] = [
         icon: FilePlus2,
         writeOnly: true,
       },
+    ],
+  },
+  {
+    // GSTR-1 / 3B and the tax registers, from our own books (plan 0018 C)
+    label: "GST",
+    items: [
+      { href: "/gst", label: "GST returns", icon: Receipt, reportsOnly: true },
     ],
   },
   {

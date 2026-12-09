@@ -70,8 +70,61 @@ export function CompanyTab() {
         <ReadRow label="PIN code" value={c.pincode} />
         <ReadRow label="Financial year starts" value={c.fy_start} />
       </Panel>
+      <GstFrequency company={c} />
       <StockSwitch company={c} />
     </div>
+  );
+}
+
+const FREQUENCIES = [
+  { value: "monthly", label: "Monthly" },
+  { value: "quarterly", label: "Quarterly (QRMP)" },
+] as const;
+
+/**
+ * Plan 0018 C-C1: how the GST page offers periods. Only the picker changes —
+ * no data does. Editable with `org:manage`, as the other company fields.
+ */
+export function GstFrequency({ company }: { company: CompanyProfile }) {
+  const canEdit = useCan("org:manage");
+  const update = useUpdateCompany();
+  const [error, setError] = useState<string | null>(null);
+  // companies from before the setting read as monthly
+  const current = company.gst_filing_frequency ?? "monthly";
+  const label = FREQUENCIES.find((f) => f.value === current)?.label ?? current;
+
+  function change(value: string) {
+    if (value === current) return;
+    setError(null);
+    update.mutate(
+      { gst_filing_frequency: value as "monthly" | "quarterly" },
+      {
+        onSuccess: (o) => o.kind === "refused" && setError(o.message),
+      },
+    );
+  }
+
+  return (
+    <Panel title="GST filing" className="max-w-2xl">
+      {canEdit ? (
+        <Field label="GST filing frequency">
+          <Select
+            name="gst_filing_frequency"
+            value={current}
+            onChange={change}
+            options={FREQUENCIES.map((f) => ({ value: f.value, label: f.label }))}
+            disabled={update.isPending}
+          />
+        </Field>
+      ) : (
+        <ReadRow label="GST filing frequency" value={label} />
+      )}
+      <p className="pt-2 text-[13px] text-muted">
+        Decides whether the GST page offers months or quarters (Apr–Jun, Jul–Sep,
+        Oct–Dec, Jan–Mar). No figures change.
+      </p>
+      {error && <Notice tone="bad">{error}</Notice>}
+    </Panel>
   );
 }
 

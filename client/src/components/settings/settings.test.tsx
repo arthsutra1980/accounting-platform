@@ -15,6 +15,7 @@ import {
 import { STATE_OPTIONS } from "@/lib/states";
 import {
   button,
+  choose,
   click,
   field,
   host,
@@ -100,6 +101,42 @@ describe("Settings shell (FE2)", () => {
   it("offers Edit to an org admin", async () => {
     await mount(<SettingsView tab="company" onTab={vi.fn()} />);
     expect(button("Edit")).toBeDefined();
+  });
+});
+
+describe("GST filing frequency (plan 0018 C-C1)", () => {
+  it("is shown read-only to an auditor", async () => {
+    auth.role = "auditor";
+    await mount(<SettingsView tab="company" onTab={vi.fn()} />);
+    expect(host.textContent).toContain("GST filing frequency");
+    expect(host.textContent).toContain("Monthly");
+    expect(host.querySelector('[name="gst_filing_frequency"]')).toBeNull();
+  });
+
+  it("an org admin changes it, sending only that key", async () => {
+    vi.mocked(api.updateCompany).mockResolvedValue({
+      ...K1_COMPANY.company,
+      gst_filing_frequency: "quarterly",
+    });
+    await mount(<SettingsView tab="company" onTab={vi.fn()} />);
+    const sel = field<HTMLSelectElement>("gst_filing_frequency");
+    expect([...sel.options].map((o) => o.value)).toEqual(["monthly", "quarterly"]);
+    expect(sel.value).toBe("monthly");
+    await choose("gst_filing_frequency", "quarterly");
+    expect(api.updateCompany).toHaveBeenCalledWith({
+      gst_filing_frequency: "quarterly",
+    });
+  });
+
+  it("a company from before the setting reads as monthly", async () => {
+    const { gst_filing_frequency: _drop, ...old } = K1_COMPANY.company;
+    void _drop;
+    vi.mocked(api.getCompany).mockResolvedValue({
+      ...K1_COMPANY,
+      company: old as typeof K1_COMPANY.company,
+    });
+    await mount(<SettingsView tab="company" onTab={vi.fn()} />);
+    expect(field<HTMLSelectElement>("gst_filing_frequency").value).toBe("monthly");
   });
 });
 
