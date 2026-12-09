@@ -41,7 +41,6 @@ import type {
   PartyPatch,
   PartyRow,
   ProfitAndLoss,
-  ReconSummary,
   ReverseVoucherInput,
   ReviewedInvoice,
   StockItemFromLine,
@@ -103,15 +102,11 @@ export const deleteClient = (id: number) =>
     { method: "DELETE" }
   );
 
-// ——— extraction / import / recompute / reconcile ————————————————————
+// ——— extraction / import / recompute ————————————————————
 export const extract = (files: File[]) =>
   apiUpload<UploadResult>("/api/v1/extract", files);
-export const importGstr2a = (files: File[]) =>
-  apiUpload<UploadResult>("/api/v1/import/gstr2a", files);
 export const recompute = (invoices: Invoice[]) =>
   apiPost<Invoice[]>("/api/v1/recompute", { invoices });
-export const reconcile = (invoices: Invoice[]) =>
-  apiPost<ReconSummary>("/api/v1/reconcile", { invoices });
 
 // ——— stored documents → books ———————————————————————————————————————
 const id_ = encodeURIComponent;
