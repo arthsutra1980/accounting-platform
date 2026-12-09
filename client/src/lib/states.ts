@@ -60,3 +60,9 @@ export function stateFromGstin(gstin: string): string | null {
   const code = gstin.trim().slice(0, 2);
   return /^\d{2}$/.test(code) && code in STATE_CODES ? code : null;
 }
+
+/** "Odisha (21)" for a known code, the bare code otherwise (same as the entry preview). */
+export function placeOfSupplyLabel(code: string): string {
+  const name = STATE_CODES[code];
+  return name ? `${name} (${code})` : code;
+}
