@@ -13,7 +13,7 @@ What it defines:
     resolve them by code, never by display name. Tax heads mirror
     ``config.LEDGER_*``; Round Off mirrors ``config.LEDGER_ROUND_OFF``; the
     receivable/payable control ledgers are Sundry Debtors / Sundry Creditors.
-  * ``DEFAULT_VOUCHER_TYPES`` — the seven voucher types (SRS / Tally set), each
+  * ``DEFAULT_VOUCHER_TYPES`` — the nine voucher types (SRS / Tally set + credit/debit notes), each
     with its own numbering prefix + width so the series are distinct.
   * ``purchase_nominal`` / ``sales_nominal`` — the per-rate nominal ledger
     specs, resolved find-or-create by the seed service (C0.6). Names mirror
@@ -180,12 +180,16 @@ VT_RECEIPT = "receipt"
 VT_JOURNAL = "journal"
 VT_CONTRA = "contra"
 VT_OPENING_BALANCE = "opening_balance"
+# GST documents (plan 0018 B, ADR-0039): a credit note is issued to a customer
+# (sales return / price cut), a debit note to a supplier (purchase return).
+VT_CREDIT_NOTE = "credit_note"
+VT_DEBIT_NOTE = "debit_note"
 
 # Stable voucher-type code for the FY-close opening voucher (resolution key —
 # matches DEFAULT_VOUCHER_TYPES below).
 CODE_OPENING_BALANCE = "OPENING_BALANCE"
 
-# The seven default voucher types. Distinct prefixes ⇒ distinct number series
+# The nine default voucher types. Distinct prefixes ⇒ distinct number series
 # (the series row is keyed company × type × FY; the prefix makes the printed
 # numbers unambiguous across types).
 DEFAULT_VOUCHER_TYPES: tuple[VoucherTypeSpec, ...] = (
@@ -197,6 +201,8 @@ DEFAULT_VOUCHER_TYPES: tuple[VoucherTypeSpec, ...] = (
     VoucherTypeSpec("CONTRA", "Contra", VT_CONTRA, "C", 4),
     VoucherTypeSpec("OPENING_BALANCE", "Opening Balance", VT_OPENING_BALANCE,
                     "OB", 4),
+    VoucherTypeSpec("CREDIT_NOTE", "Credit Note", VT_CREDIT_NOTE, "CN", 4),
+    VoucherTypeSpec("DEBIT_NOTE", "Debit Note", VT_DEBIT_NOTE, "DN", 4),
 )
 
 

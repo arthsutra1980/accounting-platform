@@ -479,7 +479,7 @@ class VoucherType(TimestampMixin, Base):
     company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     code: Mapped[str] = mapped_column(String(32), nullable=False)
-    # sales|purchase|payment|receipt|journal|contra|opening_balance
+    # sales|purchase|payment|receipt|journal|contra|opening_balance|credit_note|debit_note
     nature: Mapped[str] = mapped_column(String(24), nullable=False)
     number_prefix: Mapped[str] = mapped_column(String(8), nullable=False,
                                                server_default=text("''"))
@@ -566,6 +566,11 @@ class Voucher(TimestampMixin, Base):
         CheckConstraint(
             "gst_detail_status IS NULL OR gst_detail_status IN "
             "('complete', 'incomplete')", name="gst_detail_status"),
+        CheckConstraint(
+            "note_reason IS NULL OR note_reason IN "
+            "('return', 'price_change', 'other')", name="note_reason"),
+        Index("ix_vouchers_against_voucher_id", "against_voucher_id",
+              postgresql_where=text("against_voucher_id IS NOT NULL")),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -613,10 +618,23 @@ class Voucher(TimestampMixin, Base):
     party_gstin: Mapped[Optional[str]] = mapped_column(String(15))
     # complete | incomplete (NULL for non-GST types)
     gst_detail_status: Mapped[Optional[str]] = mapped_column(String(12))
+    # Credit / debit notes (plan 0018 B, ADR-0039): the invoice a note is
+    # against (NULL for a note without a single original, then the typed
+    # ``original_invoice_no`` / ``original_invoice_date``) and why it was issued.
+    against_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="RESTRICT"))
+    original_invoice_no: Mapped[Optional[str]] = mapped_column(String(32))
+    original_invoice_date: Mapped[Optional[date]] = mapped_column(Date)
+    # return | price_change | other (NULL on non-note vouchers)
+    note_reason: Mapped[Optional[str]] = mapped_column(String(16))
 
     lines: Mapped[list["VoucherLine"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan",
         order_by="VoucherLine.line_no")
+    # The invoice a credit/debit note is against (read-only convenience).
+    against_voucher: Mapped[Optional["Voucher"]] = relationship(
+        "Voucher", remote_side="Voucher.id", foreign_keys="[Voucher.against_voucher_id]",
+        viewonly=True, lazy="select")
     # The voucher type (its ``nature`` drives which invoice no. a voucher shows).
     voucher_type: Mapped["VoucherType"] = relationship(
         viewonly=True, lazy="joined", innerjoin=True)
@@ -910,7 +928,9 @@ class StockEntry(Base):
     """One immutable, signed stock journal row (ADR-0030): one per posted item
     line. ``kind`` is the movement's ORIGINAL kind (an undo row keeps its
     original's kind and points at it with ``offsets_entry_id``). ``value``:
-    opening/purchase = cost (taxable), sales = taxable sale value. Append-only:
+    opening/purchase = cost (taxable), sales = taxable sale value; a
+    ``sales_return`` (credit note, qty +) / ``purchase_return`` (debit note,
+    qty −) carries the note line's taxable value. Append-only:
     a BEFORE UPDATE OR DELETE trigger rejects any mutation."""
 
     __tablename__ = "stock_entries"
@@ -925,10 +945,13 @@ class StockEntry(Base):
               "stock_item_id", "entry_date"),
         Index("uq_stock_entries_offsets", "offsets_entry_id", unique=True,
               postgresql_where=text("offsets_entry_id IS NOT NULL")),
-        CheckConstraint("kind IN ('opening', 'purchase', 'sales')", name="kind"),
+        CheckConstraint(
+            "kind IN ('opening', 'purchase', 'sales', 'sales_return', "
+            "'purchase_return')", name="kind"),
         CheckConstraint(
             "qty <> 0 AND (offsets_entry_id IS NOT NULL "
-            "OR (kind = 'sales') = (qty < 0))", name="sign"),
+            "OR (kind IN ('sales', 'purchase_return')) = (qty < 0))",
+            name="sign"),
         CheckConstraint("value = 0 OR (value > 0) = (qty > 0)",
                         name="value_sign"),
     )
