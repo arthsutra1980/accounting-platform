@@ -26,7 +26,8 @@ def company_dict(c: dto.Company) -> dict:
             "gstin": c.gstin, "state_code": c.state_code, "pan": c.pan,
             "registration_type": c.registration_type, "address": c.address,
             "pincode": c.pincode, "stock_enabled": c.stock_enabled,
-            "fy_start": c.fy_start.isoformat() if c.fy_start else None}
+            "fy_start": c.fy_start.isoformat() if c.fy_start else None,
+            "gst_filing_frequency": c.gst_filing_frequency}
 
 
 def membership_dict(m: dto.Membership) -> dict:

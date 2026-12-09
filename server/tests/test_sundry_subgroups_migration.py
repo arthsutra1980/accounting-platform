@@ -27,6 +27,7 @@ from app.services import ledgers as ledger_service
 from app.services import masters_seed, reports, trial_balance
 
 from _c3_helpers import make_draft, make_fy, post, seed_masters
+from _schema_shims import add_company_c1
 from test_cash_bank_backfill_migration import TEST_DATABASE_URL, _cfg
 
 _REV_BEFORE = "d2a6f8c4b1e7"
@@ -89,6 +90,7 @@ def _seed_as_before(monkeypatch, db, org, co):
 
 
 def _companies(engine, *names):
+    add_company_c1(engine)                # the ORM is at head (plan 0018 C1)
     with Session(engine) as s, s.begin():
         org = repo.SqlOrgRepo(s).create(name="Sundry Firm")
         ids = [repo.SqlCompanyRepo(s).create(
@@ -134,6 +136,9 @@ def _plan_0018_schema(engine):
                          ("original_invoice_date", "date"),
                          ("note_reason", "varchar(16)")):
             conn.execute(text(f"ALTER TABLE vouchers ADD COLUMN {col} {typ}"))
+        conn.execute(text(
+            "ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_filing_frequency "
+            "varchar(16) NOT NULL DEFAULT 'monthly'"))   # plan 0018 C1
         conn.execute(text(
             "CREATE TABLE voucher_gst_lines (id uuid PRIMARY KEY DEFAULT "
             "gen_random_uuid(), org_id uuid NOT NULL, company_id uuid NOT "

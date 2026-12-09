@@ -41,6 +41,7 @@ class Company:
     stock_enabled: bool
     fy_start: Optional[date]
     created_at: Optional[datetime] = None
+    gst_filing_frequency: str = "monthly"
 
 
 @dataclass(frozen=True)

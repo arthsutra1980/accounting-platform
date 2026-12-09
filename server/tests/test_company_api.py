@@ -16,7 +16,8 @@ GSTIN_MH = "27AAAAA0000A1Z2"      # valid checksum (Maharashtra)
 GSTIN_KA = "29BBBBB0000B1ZP"      # valid checksum (Karnataka)
 K1_COMPANY_KEYS = {"id", "org_id", "name", "gstin", "state_code", "pan",
                    "registration_type", "address", "pincode", "stock_enabled",
-                   "fy_start", "has_posted_vouchers"}
+                   "fy_start", "has_posted_vouchers",
+                   "gst_filing_frequency"}
 K1_BOOKS_KEYS = {"ready", "current_fy_id", "earliest_fy_id"}
 
 
@@ -172,3 +173,43 @@ def test_patch_stock_enabled_toggle(client):
     flips = [(r.before_json["stock_enabled"], r.after_json["stock_enabled"])
              for r in rows]
     assert sorted(flips) == [(False, True), (True, False)]
+
+
+def test_patch_gst_filing_frequency(client):
+    """Plan 0018 C1 (C-C1): monthly by default; PATCH sets quarterly/monthly;
+    any other value is a 422; audited as company.update; org:manage only."""
+    org_id, company_id = _org_company(client, gstin=GSTIN_MH)
+    assert client.get("/api/v1/company").json()["company"][
+        "gst_filing_frequency"] == "monthly"
+    r = _patch(client, {"gst_filing_frequency": "quarterly"})
+    assert r.status_code == 200, r.text
+    assert r.json()["company"]["gst_filing_frequency"] == "quarterly"
+    assert client.get("/api/v1/company").json()["company"][
+        "gst_filing_frequency"] == "quarterly"
+    for bad in ("yearly", "", None, 3):
+        r = _patch(client, {"gst_filing_frequency": bad})
+        assert r.status_code == 422, bad
+        assert r.json()["detail"] == (
+            "gst_filing_frequency must be one of monthly, quarterly")
+    assert _patch(client, {"gst_filing_frequency": "monthly"}).status_code == 200
+
+    from app import deps
+    from app.adapters.persistence import repositories as repo
+    from app.adapters.persistence.db import set_rls_context
+    with Session(deps.get_engine()) as s, s.begin():
+        set_rls_context(s, uuid.UUID(org_id), uuid.UUID(company_id))
+        rows = repo.SqlAuditLogRepo(s).list_for_company(
+            uuid.UUID(company_id), entity_type="company")
+    assert [r.action for r in rows] == ["company.update"] * 2
+    first = rows[-1]                     # newest first
+    assert first.before_json["gst_filing_frequency"] == "monthly"
+    assert first.after_json["gst_filing_frequency"] == "quarterly"
+
+    client.post(f"/api/v1/orgs/{org_id}/invitations",
+                json={"email": "acc@x.com",
+                      "grants": [{"company_id": company_id,
+                                  "role": "finance_manager"}]})
+    other = _new_client(client)
+    _signin(other, "acc", "acc@x.com")
+    assert _patch(other, {"gst_filing_frequency": "quarterly"}
+                  ).status_code == 403

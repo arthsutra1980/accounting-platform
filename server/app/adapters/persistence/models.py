@@ -94,6 +94,8 @@ class Company(TimestampMixin, Base):
         # yet) don't collide — mirrors the Phase-0 clients.gstin index.
         Index("uq_companies_org_gstin", "org_id", "gstin", unique=True,
               postgresql_where=text("gstin <> ''")),
+        CheckConstraint("gst_filing_frequency IN ('monthly', 'quarterly')",
+                        name="gst_filing_frequency"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -116,6 +118,9 @@ class Company(TimestampMixin, Base):
     stock_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true"))
     fy_start: Mapped[Optional[date]] = mapped_column(Date)
+    # GST return periods offered: monthly | quarterly (QRMP) — plan 0018 C1.
+    gst_filing_frequency: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'monthly'"))
 
     organization: Mapped["Organization"] = relationship(back_populates="companies")
     memberships: Mapped[list["Membership"]] = relationship(

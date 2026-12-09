@@ -18,6 +18,8 @@ from app.adapters.persistence import repositories as repo
 from app.adapters.persistence.db import normalize_database_url, set_rls_context
 from test_cash_bank_backfill_migration import _cfg
 
+from _schema_shims import add_company_c1, drop_company_c1
+
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 _REV_BEFORE = "d4e8b1c7a920"
 _REV = "f1a6c3d8e297"
@@ -59,6 +61,7 @@ def test_backfill_adds_opening_diff_idempotently(throwaway_db_url):
     cfg = _cfg(throwaway_db_url)
     engine = create_engine(throwaway_db_url)
     command.upgrade(cfg, _REV_BEFORE)
+    add_company_c1(engine)                # the ORM is at head (plan 0018 C1)
 
     with Session(engine) as s, s.begin():
         org = repo.SqlOrgRepo(s).create(name="Old Firm")
@@ -78,6 +81,7 @@ def test_backfill_adds_opening_diff_idempotently(throwaway_db_url):
     command.downgrade(cfg, _REV_BEFORE)
     assert _count(engine, org_id, old_id)[0] == 0
     command.upgrade(cfg, _REV)
+    drop_company_c1(engine)
     command.upgrade(cfg, "head")
     assert tuple(_count(engine, org_id, old_id)) == (1, True)
 
@@ -96,6 +100,7 @@ def test_backfill_adds_capital_idempotently(throwaway_db_url):
     cfg = _cfg(throwaway_db_url)
     engine = create_engine(throwaway_db_url)
     command.upgrade(cfg, _REV)
+    add_company_c1(engine)                # the ORM is at head (plan 0018 C1)
 
     with Session(engine) as s, s.begin():
         org = repo.SqlOrgRepo(s).create(name="Old Firm")

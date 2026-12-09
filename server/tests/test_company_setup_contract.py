@@ -17,10 +17,12 @@ CONTRACT_VERSION = 1
 K1_KEYS = {"company", "books"}
 K1_COMPANY_KEYS = {"id", "org_id", "name", "gstin", "state_code", "pan",
                    "registration_type", "address", "pincode", "stock_enabled",
-                   "fy_start", "has_posted_vouchers"}
+                   "fy_start", "has_posted_vouchers",
+                   "gst_filing_frequency"}          # plan 0018 C1
 K1_BOOKS_KEYS = {"ready", "current_fy_id", "earliest_fy_id"}
 K2_EDITABLE = {"name", "gstin", "state_code", "pan", "registration_type",
-               "address", "pincode", "stock_enabled"}
+               "address", "pincode", "stock_enabled",
+               "gst_filing_frequency"}              # plan 0018 C1
 K2_REGISTRATION_TYPES = {"Regular", "Composition", "Unregistered"}
 K3_KEYS = {"company", "active_company_id", "financial_year"}
 K3_FY_KEYS = {"id", "start_date", "end_date", "label", "status"}

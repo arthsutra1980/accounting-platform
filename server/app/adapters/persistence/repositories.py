@@ -75,7 +75,8 @@ def _company(c: m.Company) -> dto.Company:
         state_code=c.state_code, pan=c.pan,
         registration_type=c.registration_type, address=c.address,
         pincode=c.pincode, stock_enabled=c.stock_enabled, fy_start=c.fy_start,
-        created_at=c.created_at)
+        created_at=c.created_at,
+        gst_filing_frequency=c.gst_filing_frequency or "monthly")
 
 
 def _user(u: m.User) -> dto.User:
@@ -343,7 +344,8 @@ class SqlOrgRepo:
 # Company
 # ---------------------------------------------------------------------------
 _COMPANY_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
-                   "address", "pincode", "stock_enabled", "fy_start")
+                   "address", "pincode", "stock_enabled", "fy_start",
+                   "gst_filing_frequency")
 
 
 def _coerce_company_data(data: Dict) -> Dict:

@@ -23,7 +23,9 @@ TEXT_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
                "address", "pincode")
 # plan 0013 D1: the stock feature switch (boolean, not a profile string)
 BOOL_FIELDS = ("stock_enabled",)
-EDITABLE_FIELDS = TEXT_FIELDS + BOOL_FIELDS
+# plan 0018 C1 (C-C1): which GST return periods are offered; no data changes
+CHOICE_FIELDS = {"gst_filing_frequency": ("monthly", "quarterly")}
+EDITABLE_FIELDS = TEXT_FIELDS + BOOL_FIELDS + tuple(CHOICE_FIELDS)
 REGISTRATION_TYPES = pf.REGISTRATION_TYPES
 MAX_NAME_LEN = 200
 
@@ -71,6 +73,13 @@ def _clean(body: Dict[str, Any]) -> Dict[str, Any]:
         if key in BOOL_FIELDS:
             if not isinstance(value, bool):
                 raise CompanyInputError(f"{key} must be true or false")
+            out[key] = value
+            continue
+        if key in CHOICE_FIELDS:
+            allowed = CHOICE_FIELDS[key]
+            if value not in allowed:
+                raise CompanyInputError(
+                    f"{key} must be one of {', '.join(allowed)}")
             out[key] = value
             continue
         if value is None:
