@@ -1397,6 +1397,33 @@ class SqlVoucherRepo:
                 .order_by(m.Voucher.date, m.Voucher.created_at, m.Voucher.id))
         return [_voucher(v) for v in self._s.scalars(stmt)]
 
+    def list_gst_period(self, company_id: uuid.UUID, *, date_from: date,
+                        date_to: date,
+                        natures: Collection[str]) -> List[dto.Voucher]:
+        """Plan 0018 C3: the period's vouchers of the GST natures in one
+        statement per table (lines / GST lines / items / originals batched)."""
+        vt = m.VoucherType
+        stmt = (select(m.Voucher)
+                .join(vt, vt.id == m.Voucher.voucher_type_id)
+                .where(m.Voucher.company_id == company_id,
+                       m.Voucher.date >= date_from, m.Voucher.date <= date_to,
+                       m.Voucher.status != "draft",
+                       vt.nature.in_(list(natures)))
+                .options(selectinload(m.Voucher.lines),
+                         selectinload(m.Voucher.against_voucher))
+                .order_by(m.Voucher.date, m.Voucher.number, m.Voucher.id))
+        return [_voucher(v) for v in self._s.scalars(stmt)]
+
+    def get_many(self, voucher_ids: Collection[uuid.UUID]
+                 ) -> Dict[uuid.UUID, dto.Voucher]:
+        ids = list(set(voucher_ids))
+        if not ids:
+            return {}
+        stmt = (select(m.Voucher).where(m.Voucher.id.in_(ids))
+                .options(selectinload(m.Voucher.lines),
+                         selectinload(m.Voucher.against_voucher)))
+        return {v.id: _voucher(v) for v in self._s.scalars(stmt)}
+
     def lock_row(self, voucher_id: uuid.UUID) -> Optional[dto.Voucher]:
         v = self._s.scalar(select(m.Voucher)
                            .where(m.Voucher.id == voucher_id)

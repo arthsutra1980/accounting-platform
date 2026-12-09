@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Collection, List, Optional, Protocol, Sequence
+from typing import Any, Collection, Dict, List, Optional, Protocol, Sequence
 
 from .dto import Voucher
 
@@ -117,6 +117,20 @@ class VoucherRepo(Protocol):
     def notes_against(self, voucher_id: uuid.UUID) -> List[Voucher]:
         """Every credit/debit note whose ``against_voucher_id`` is this
         voucher (any status), oldest first."""
+        ...
+
+    def list_gst_period(self, company_id: uuid.UUID, *, date_from: date,
+                        date_to: date,
+                        natures: Collection[str]) -> List[Voucher]:
+        """Every non-draft voucher of the given type natures dated in
+        ``[date_from, date_to]`` (posted, cancelled, cancel contras and
+        reversal vouchers included), with lines, GST lines and item lines —
+        the GST returns' read (plan 0018 C3)."""
+        ...
+
+    def get_many(self, voucher_ids: Collection[uuid.UUID]
+                 ) -> Dict[uuid.UUID, Voucher]:
+        """The vouchers with these ids that the company can see, by id."""
         ...
 
     def lock_row(self, voucher_id: uuid.UUID) -> Optional[Voucher]:
