@@ -12,6 +12,7 @@ import {
   Contact,
   FilePlus2,
   Folder,
+  GitCompareArrows,
   Inbox,
   Landmark,
   ListTree,
@@ -74,7 +75,7 @@ interface NavGroup {
 
 /**
  * Only backend-backed screens are rendered (ADR-0018 FE scope). Unsupported nav
- * (Reconciliation, other Reports, Audit, Reference) stays HIDDEN
+ * (other Reports, Audit, Reference) stays HIDDEN
  * until its backend lands — no dead links. GST returns landed with plan 0018 C.
  */
 const NAV_GROUPS: NavGroup[] = [
@@ -155,6 +156,13 @@ const NAV_GROUPS: NavGroup[] = [
     label: "GST",
     items: [
       { href: "/gst", label: "GST returns", icon: Receipt, reportsOnly: true },
+      // books vs the portal's supplier data (plan 0018 D5); viewing = reports:read
+      {
+        href: "/gst/reconciliation",
+        label: "Reconciliation",
+        icon: GitCompareArrows,
+        reportsOnly: true,
+      },
     ],
   },
   {
@@ -167,8 +175,17 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const isActive = (pathname: string, href: string) =>
+const matches = (pathname: string, href: string) =>
   pathname === href || pathname.startsWith(`${href}/`);
+
+const NAV_HREFS = NAV_GROUPS.flatMap((g) =>
+  g.items.flatMap((i) => (i.children ? i.children.map((c) => c.href) : i.href ? [i.href] : []))
+);
+
+/** The most specific link wins: /gst/reconciliation is not also "/gst". */
+const isActive = (pathname: string, href: string) =>
+  matches(pathname, href) &&
+  !NAV_HREFS.some((h) => h.length > href.length && h.startsWith(`${href}/`) && matches(pathname, h));
 
 export function Sidebar() {
   const pathname = usePathname();

@@ -4,7 +4,8 @@ import { TriangleAlert } from "lucide-react";
 
 import { EmptyPanel, ErrorPanel, TableSkeleton } from "@/components/books/page-parts";
 import { gstr3bXlsxUrl, type Gstr3b, type Money3b } from "@/lib/api";
-import { useGstr3b } from "@/lib/gst-queries";
+import { useGstr3b, useGstr3bRecon } from "@/lib/gst-queries";
+import { isNoReconRun } from "@/lib/gst-recon";
 import { statementRefusal } from "@/lib/masters";
 
 import { GstTable, XlsxLink } from "./parts";
@@ -25,7 +26,20 @@ const line = (label: string, v: Money3b | undefined) => ({
   cess: v?.cess,
 });
 
-function Tables({ d }: { d: Gstr3b }) {
+/** Books and reconciliation figures of one 4(…) row, side by side. */
+const both = (label: string, books: Money3b | undefined, rec: Money3b | undefined) => ({
+  label,
+  igst: books?.igst,
+  cgst: books?.cgst,
+  sgst: books?.sgst,
+  cess: books?.cess,
+  r_igst: rec?.igst,
+  r_cgst: rec?.cgst,
+  r_sgst: rec?.sgst,
+  r_cess: rec?.cess,
+});
+
+function Tables({ d, recon }: { d: Gstr3b; recon?: Gstr3b | null }) {
   const s31 = d["3_1"];
   const s4 = d["4"];
   const s5 = d["5"];
@@ -44,18 +58,43 @@ function Tables({ d }: { d: Gstr3b }) {
           line("(e) Non-GST outward supplies", s31?.e),
         ]}
       />
-      <GstTable
-        id="4"
-        title="4 Eligible ITC"
-        note="ITC as per books — Reconciliation against GSTR-2B is a later step."
-        cols={[T("label", "Details"), ...TAX4]}
-        rows={[
-          line("(A)(5) All other ITC", s4?.a5),
-          line("(B)(2) ITC reversed — others (debit notes)", s4?.b2),
-          line("(D) Ineligible ITC", s4?.d),
-          line("Net ITC available", s4?.net),
-        ]}
-      />
+      {recon ? (
+        <GstTable
+          id="4"
+          title="4 Eligible ITC"
+          note="Books figures are what 3B uses; the reconciliation columns show what the portal-matched ITC would be. Nothing is replaced automatically."
+          cols={[
+            T("label", "Details"),
+            M("igst", "IGST (books)"),
+            M("cgst", "CGST (books)"),
+            M("sgst", "SGST (books)"),
+            M("cess", "Cess (books)"),
+            M("r_igst", "IGST (reconciliation)"),
+            M("r_cgst", "CGST (reconciliation)"),
+            M("r_sgst", "SGST (reconciliation)"),
+            M("r_cess", "Cess (reconciliation)"),
+          ]}
+          rows={[
+            both("(A)(5) All other ITC", s4?.a5, recon["4"]?.a5),
+            both("(B)(2) ITC reversed — others (debit notes)", s4?.b2, recon["4"]?.b2),
+            both("(D) Ineligible ITC", s4?.d, recon["4"]?.d),
+            both("Net ITC available", s4?.net, recon["4"]?.net),
+          ]}
+        />
+      ) : (
+        <GstTable
+          id="4"
+          title="4 Eligible ITC"
+          note="ITC as per books."
+          cols={[T("label", "Details"), ...TAX4]}
+          rows={[
+            line("(A)(5) All other ITC", s4?.a5),
+            line("(B)(2) ITC reversed — others (debit notes)", s4?.b2),
+            line("(D) Ineligible ITC", s4?.d),
+            line("Net ITC available", s4?.net),
+          ]}
+        />
+      )}
       <GstTable
         id="5"
         title="5 Exempt, nil-rated and non-GST inward supplies"
@@ -93,6 +132,11 @@ function Tables({ d }: { d: Gstr3b }) {
 
 export function Gstr3bTab({ period }: { period: string }) {
   const q = useGstr3b(period);
+  // the same return with ITC from the latest reconciliation run (plan 0018 D-C7);
+  // a 409 only means no run yet — said quietly, never as an error
+  const rq = useGstr3bRecon(period);
+  const recon = rq.data?.itc_basis === "reconciliation" ? rq.data : null;
+  const noRun = !recon && !!rq.error && isNoReconRun(rq.error);
   const refusal = statementRefusal(q.error);
   if (refusal)
     return (
@@ -108,11 +152,22 @@ export function Gstr3bTab({ period }: { period: string }) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 print:hidden">
         <p data-itc-basis className="text-[13px] text-muted">
           <b className="text-fg">{books ? "ITC as per books" : "ITC as per reconciliation"}</b>
-          {books && " — not yet matched with GSTR-2B."}
+          {recon && (
+            <span data-recon-note>
+              {" "}
+              — and as per reconciliation{recon.itc_run_id ? ` (latest run)` : ""}, side by side.
+            </span>
+          )}
+          {noRun && (
+            <span data-no-recon className="text-muted-2">
+              {" "}
+              — No reconciliation run for this period
+            </span>
+          )}
         </p>
         <XlsxLink href={gstr3bXlsxUrl(period)} label="GSTR-3B Excel" />
       </div>
-      <Tables d={q.data} />
+      <Tables d={q.data} recon={recon} />
     </div>
   );
 }

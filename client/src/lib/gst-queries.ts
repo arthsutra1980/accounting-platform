@@ -16,6 +16,14 @@ export const useGstr1 = (period: string, enabled = true) =>
 export const useGstr3b = (period: string, enabled = true) =>
   useCompanyQuery(["gst-gstr3b", period], () => api.getGstr3b(period), !!period && enabled);
 
+/** The same return with ITC from the latest reconciliation run; 409 = no run. */
+export const useGstr3bRecon = (period: string) =>
+  useCompanyQuery(
+    ["gst-gstr3b", period, "reconciliation"],
+    () => api.getGstr3b(period, "reconciliation"),
+    !!period
+  );
+
 export const useGstRegister = (
   dir: RegisterDirection,
   q: { period: string; partyLedgerId: string; gstRate: string },
