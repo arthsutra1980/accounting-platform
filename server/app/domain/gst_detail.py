@@ -24,6 +24,8 @@ from .money import ZERO, quantize_money
 
 KIND_SALES = "sales"
 KIND_PURCHASE = "purchase"
+KIND_CREDIT_NOTE = "credit_note"       # a Sales invoice's note (plan 0018 B)
+KIND_DEBIT_NOTE = "debit_note"         # a Purchase invoice's note
 
 STATUS_COMPLETE = "complete"
 STATUS_INCOMPLETE = "incomplete"
@@ -40,16 +42,31 @@ def normalise_invoice_no(raw: Optional[str]) -> str:
     return _NORM_RE.sub("", (raw or "")).upper()
 
 
+def direction(kind: Optional[str]) -> Optional[str]:
+    """``sales`` for a sales invoice / credit note, ``purchase`` for a purchase
+    invoice / debit note (the side of the books the document is on)."""
+    if kind in (KIND_SALES, KIND_CREDIT_NOTE):
+        return KIND_SALES
+    if kind in (KIND_PURCHASE, KIND_DEBIT_NOTE):
+        return KIND_PURCHASE
+    return None
+
+
 def invoice_no(nature: Optional[str], party_invoice_no: Optional[str],
                external_invoice_no: Optional[str], number: Optional[str]
                ) -> Optional[str]:
-    """The invoice no. a voucher is known by (plan 0018 A-C4): purchase → the
-    supplier's; sales → the external one, else our voucher number; None for
-    every other type."""
+    """The invoice no. a voucher is known by (plan 0018 A-C4, B-C6): purchase →
+    the supplier's; sales → the external one, else our voucher number; credit
+    note → our note number (the GST document number); debit note → the
+    supplier's credit-note no., else our number; None for every other type."""
     if nature == KIND_PURCHASE:
         return party_invoice_no
     if nature == KIND_SALES:
         return external_invoice_no or number
+    if nature == KIND_CREDIT_NOTE:
+        return number
+    if nature == KIND_DEBIT_NOTE:
+        return party_invoice_no or number
     return None
 
 
@@ -80,9 +97,12 @@ def nominal_rate(ledger_name: Optional[str],
                  kind: Optional[str] = None) -> Optional[Decimal]:
     """The GST rate a per-rate sales/purchase nominal ledger stands for
     ("Sales GST 18%" → 18, "Purchase exempted" → 0); None for any other name
-    (or, with ``kind``, for the other direction's nominal). Those names are
+    (or, with ``kind``, for the other direction's nominal; ``kind`` may be a
+    note kind, which stands for its side). Those names are
     reserved for the per-rate nominals, so the name alone is reliable."""
     mt = _NOMINAL_RATE_RE.match((ledger_name or "").strip().casefold())
+    if kind is not None:
+        kind = direction(kind) or kind
     if mt is None or (kind is not None and mt.group(1) != kind):
         return None
     return Decimal(mt.group(2)) if mt.group(2) else ZERO
@@ -100,20 +120,22 @@ def tally_ledger_lines(kind: str, rows: Iterable[Tuple[str, Optional[str],
     """From a voucher's ledger lines ``(ledger name, ledger code, debit,
     credit)``: the taxable value per rate (the per-rate sales/purchase
     nominals) and the total of each tax head (output heads for sales, input for
-    purchase), as ``(taxable_by_rate, cgst, sgst, igst)``."""
+    purchase), as ``(taxable_by_rate, cgst, sgst, igst)``. A credit note counts
+    like a sales invoice and a debit note like a purchase (its lines mirror
+    them: the party is on the other side), amounts positive."""
     taxable: Dict[Decimal, Decimal] = {}
+    out_side = direction(kind) == KIND_SALES
+    credit_positive = kind in (KIND_SALES, KIND_DEBIT_NOTE)
     heads = {"cgst": ZERO, "sgst": ZERO, "igst": ZERO}
     for name, code, debit, credit in rows:
         rate = nominal_rate(name, kind)
+        net = (credit - debit) if credit_positive else (debit - credit)
         if rate is not None:
-            net = (credit - debit) if kind == KIND_SALES else (debit - credit)
             taxable[rate] = taxable.get(rate, ZERO) + net
             continue
         for head, (out_code, in_code) in _HEADS.items():
-            if kind == KIND_SALES and code == out_code:
-                heads[head] += credit - debit
-            elif kind == KIND_PURCHASE and code == in_code:
-                heads[head] += debit - credit
+            if code == (out_code if out_side else in_code):
+                heads[head] += net
     return taxable, heads["cgst"], heads["sgst"], heads["igst"]
 
 
@@ -136,7 +158,8 @@ def place_of_supply(kind: str, company_state: Optional[str],
     with no state falls back to the company's. An explicit entry-time
     ``intra`` pins the supply to the company's state (that is what makes it a
     CGST+SGST supply) and ``inter`` to the customer's state, so the stored code
-    never contradicts the tax split."""
+    never contradicts the tax split. A note counts as its invoice's side."""
+    kind = direction(kind) or kind
     company, party = (company_state or "").strip(), (party_state or "").strip()
     if kind == KIND_PURCHASE:
         return company or None

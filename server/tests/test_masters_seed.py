@@ -132,9 +132,14 @@ def test_voucher_types_have_distinct_number_series(db, set_tenant):
     _seed(db, org_id, a)
 
     rows = vtypes.list_for_company(a)
-    assert len(rows) == 7
+    assert len(rows) == 9
     codes = {v.code for v in rows}
     assert codes == {s.code for s in coa.DEFAULT_VOUCHER_TYPES}
+    # plan 0018 B1: the GST note types, own series (CN / DN)
+    notes = {v.code: (v.nature, v.number_prefix) for v in rows
+             if v.code in ("CREDIT_NOTE", "DEBIT_NOTE")}
+    assert notes == {"CREDIT_NOTE": ("credit_note", "CN"),
+                     "DEBIT_NOTE": ("debit_note", "DN")}
     # distinct prefixes ⇒ distinct printed number series
     prefixes = [v.number_prefix for v in rows]
     assert len(set(prefixes)) == len(prefixes)

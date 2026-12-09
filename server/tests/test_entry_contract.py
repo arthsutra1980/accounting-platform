@@ -36,7 +36,9 @@ C4_REQUEST_KEYS = {"type", "fy_id", "date", "narration", "party_ledger_id",
                    "cash_bank_ledger_id", "pay_to", "expense_ledger_id",
                    "items",                      # plan 0012 S5
                    "party_invoice_no", "party_invoice_date",
-                   "external_invoice_no"}        # plan 0018 A-C1
+                   "external_invoice_no",        # plan 0018 A-C1
+                   "against_voucher_id", "original_invoice_no",
+                   "original_invoice_date", "note_reason"}   # plan 0018 B-C3
 # Contract v2 (plan 0010 K9): + balance_checks.
 C4_PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date",
                    "lines", "total_debit", "total_credit", "balanced", "tax",
@@ -57,7 +59,10 @@ C5_VOUCHER_KEYS = {"id", "fy_id", "voucher_type_id", "number", "date", "status",
                    "party_invoice_no", "party_invoice_date",
                    "external_invoice_no", "place_of_supply", "party_gstin",
                    "gst_detail_status", "gst_lines",
-                   "invoice_no"}                 # plan 0018 A-C4
+                   "invoice_no",                 # plan 0018 A-C4
+                   "against_voucher_id", "against_voucher_number",
+                   "original_invoice_no", "original_invoice_date",
+                   "note_reason"}                # plan 0018 B-C6
 
 
 def test_request_schemas_and_enums_are_pinned():
@@ -65,7 +70,8 @@ def test_request_schemas_and_enums_are_pinned():
     assert set(EntryIntentIn.model_fields) == C4_REQUEST_KEYS
     assert set(ledger_kind.KINDS) == C1_KINDS
     assert set(manual_entry.ENTRY_TYPES) == {"sales", "purchase", "receipt",
-                                             "payment"}
+                                             "payment", "credit_note",
+                                             "debit_note"}      # plan 0018 B
     assert {str(r) for r in manual_entry.GST_RATES} == C4_RATES
     assert set(manual_entry.PLACES_OF_SUPPLY) == {"auto", "intra", "inter"}
     assert set(manual_entry.PAY_TO) == {"party", "expense"}

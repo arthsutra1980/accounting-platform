@@ -171,9 +171,10 @@ def stock_movements(stock_repo: StockRepo, item: dto.StockItem,
 
 
 def stock_checks(stock_repo: StockRepo, fy: dto.FinancialYear, on: date,
-                 lines: List[tuple]) -> List[dict]:
-    """S5 ``stock_checks`` for a SALES entry: one row per distinct item, as at
-    the entry date (posted rows dated ≤ ``on``, this entry's qty taken out).
+                 lines: List[tuple], action: str = "sale") -> List[dict]:
+    """S5 ``stock_checks`` for a SALES entry (or, with ``action="return"``, a
+    debit note's purchase return): one row per distinct item, as at the entry
+    date (posted rows dated ≤ ``on``, this entry's qty taken out).
     ``lines`` = [(StockItem-like with id/name/unit, qty)]. One query."""
     order: List[uuid.UUID] = []
     want: Dict[uuid.UUID, Decimal] = {}
@@ -199,8 +200,18 @@ def stock_checks(stock_repo: StockRepo, fy: dto.FinancialYear, on: date,
             "qty_before": sd.fmt_qty(before), "qty_after": sd.fmt_qty(after),
             "status": "warn" if warn else "ok",
             "message": (f"{it.name} would be {_plain(-after)} {it.unit} "
-                        f"below zero after this sale." if warn else None)})
+                        f"below zero after this {action}." if warn else None)})
     return out
+
+
+def return_shortfall(stock_repo: StockRepo, fy: dto.FinancialYear, on: date,
+                     lines: List[tuple]) -> Optional[str]:
+    """Plan 0018 B-C5: the message of the first item a purchase return would
+    take below zero at ``on``, else None (a refusal, unlike a sale's warning)."""
+    for row in stock_checks(stock_repo, fy, on, lines, action="return"):
+        if row["status"] == "warn":
+            return row["message"]
+    return None
 
 
 def _plain(q: Decimal) -> str:

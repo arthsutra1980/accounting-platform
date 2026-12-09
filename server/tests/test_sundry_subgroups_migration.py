@@ -127,7 +127,12 @@ def _plan_0018_schema(engine):
                          ("external_invoice_no", "varchar(32)"),
                          ("place_of_supply", "varchar(2)"),
                          ("party_gstin", "varchar(15)"),
-                         ("gst_detail_status", "varchar(12)")):
+                         ("gst_detail_status", "varchar(12)"),
+                         # plan 0018 B1 columns (the models are newer too)
+                         ("against_voucher_id", "uuid"),
+                         ("original_invoice_no", "varchar(32)"),
+                         ("original_invoice_date", "date"),
+                         ("note_reason", "varchar(16)")):
             conn.execute(text(f"ALTER TABLE vouchers ADD COLUMN {col} {typ}"))
         conn.execute(text(
             "CREATE TABLE voucher_gst_lines (id uuid PRIMARY KEY DEFAULT "

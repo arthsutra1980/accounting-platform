@@ -200,6 +200,13 @@ class Voucher:
     gst_detail_status: Optional[str] = None
     gst_lines: List["VoucherGstLine"] = field(default_factory=list)
     nature: Optional[str] = None
+    # Credit / debit notes (plan 0018 B): the invoice a note is against, its
+    # number, the original's invoice no./date and why the note was issued.
+    against_voucher_id: Optional[uuid.UUID] = None
+    against_voucher_number: Optional[str] = None
+    original_invoice_no: Optional[str] = None
+    original_invoice_date: Optional[date] = None
+    note_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)

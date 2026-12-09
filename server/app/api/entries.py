@@ -25,11 +25,13 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_ledger_repo, get_party_repo, get_stock_repo,
                       get_voucher_repo, get_voucher_type_repo)
 from app.domain import coa, gst_detail, ledger_kind, manual_entry
+from app.domain import notes as note_rules
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.stock_repo import ItemLineInput
 from app.ports.voucher_repo import DraftLineInput, GstDetailInput
 from app.services import authz, cash_controls, masters_seed, voucher_gst, vouchers
+from app.services import notes as notes_service
 from app.services import stock_valuation
 from app.services.audit import ENTITY_VOUCHER, voucher_snapshot
 
@@ -59,7 +61,9 @@ class _Repos:
                  party_repo=Depends(get_party_repo),
                  voucher_type_repo=Depends(get_voucher_type_repo),
                  company_repo=Depends(get_company_repo),
-                 stock_repo=Depends(get_stock_repo)):
+                 stock_repo=Depends(get_stock_repo),
+                 voucher_repo=Depends(get_voucher_repo)):
+        self.vouchers = voucher_repo
         self.stock = stock_repo
         self.fy = fy_repo
         self.ledgers = ledger_repo
@@ -113,13 +117,15 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"voucher type {vt_code} is not set up for this "
                             f"company")
+    company = repos.companies.get(company_id)
+    original = _resolve_original(intent, company_id, repos)
     system: Dict[str, manual_entry.LedgerFact] = {}
     nominal: Optional[manual_entry.LedgerFact] = None
     nominal_name = ""
     item_facts: Dict[uuid.UUID, manual_entry.ItemFact] = {}
     nominals: Dict = {}
     nominal_names: Dict = {}
-    if intent.is_invoice:
+    if intent.is_gst_doc:
         for code in _TAX_CODES:
             led = repos.ledgers.find_by_code(company_id, code)
             if led is not None:
@@ -139,7 +145,8 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
         facts0 = manual_entry.EntryFacts(
             fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
             company_state_code="", voucher_type_id=vt.id,
-            voucher_type_name=vt.name, slots={}, item_facts=item_facts)
+            voucher_type_name=vt.name, slots={}, item_facts=item_facts,
+            original=original)
         for rate in {manual_entry.item_rate(x, facts0) for x in intent.items}:
             spec = manual_entry.nominal_spec_for(intent.type, rate)
             nominal_names[rate] = spec.name
@@ -147,19 +154,53 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
             nominals[rate] = (manual_entry.LedgerFact(found.id, found.name,
                                                       "nominal")
                               if found is not None else None)
-    elif intent.is_invoice:
+    elif intent.is_gst_doc:
         spec = intent.nominal_spec()
         nominal_name = spec.name
         found = repos.ledgers.find_by_name(company_id, spec.name)
         if found is not None:
             nominal = manual_entry.LedgerFact(found.id, found.name, "nominal")
-    company = repos.companies.get(company_id)
     return manual_entry.EntryFacts(
         fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
         company_state_code=(company.state_code or "") if company else "",
         voucher_type_id=vt.id, voucher_type_name=vt.name, slots=slots,
         system=system, nominal=nominal, nominal_name=nominal_name,
-        item_facts=item_facts, nominals=nominals, nominal_names=nominal_names)
+        item_facts=item_facts, nominals=nominals, nominal_names=nominal_names,
+        original=original,
+        stock_enabled=bool(company.stock_enabled) if company else True)
+
+
+def _resolve_original(intent, company_id: uuid.UUID, repos: _Repos
+                      ) -> Optional[note_rules.OriginalFacts]:
+    """The invoice a credit/debit note is against (B-C3): 404 when it is not in
+    this company, 409 when it is the wrong type / party / not posted+live."""
+    if not intent.is_note or intent.against_voucher_id is None:
+        return None
+    try:
+        return notes_service.resolve_original(
+            intent.type, intent.against_voucher_id, company_id=company_id,
+            party_ledger=intent.party_ledger_id,
+            ports=notes_service.NotePorts(
+                voucher_repo=repos.vouchers, ledger_repo=repos.ledgers,
+                company_repo=repos.companies))
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "against_voucher_id: voucher not found") from exc
+    except note_rules.NoteRefused as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+def _note_limit(intent, facts, preview) -> Optional[str]:
+    """B-C4 on a composed note: the first limit it would break, else None."""
+    if facts.original is None:
+        return None
+    lines = [gst_detail.line_from_dict(x) for x in preview["gst"]["lines"]]
+    items = [(uuid.UUID(x["stock_item_id"]), to_decimal(x["qty"]))
+             for x in preview["items"]]
+    names = {uuid.UUID(x["stock_item_id"]): x["name"]
+             for x in preview["items"]}
+    return notes_service.check_limits(intent.type, facts.original, lines,
+                                      items, names)
 
 
 def _compose(intent, facts) -> dict:
@@ -193,6 +234,13 @@ def preview_entry(body: EntryIntentIn, session: WriteCtx,
         on=intent.date, fy=fy, ledgers=repos.ledgers, groups=repos.groups,
         entries=entry_repo)
     preview["stock_checks"] = _stock_checks(intent, facts, fy, repos)
+    if intent.is_note and facts.original is not None:
+        # The preview shows what is left; an over-limit note is flagged here
+        # and refused (409) when it is saved or posted (B-C3/B-C4).
+        preview["note_balance"] = notes_service.balance_of(facts.original)
+        over = _note_limit(intent, facts, preview)
+        if over:
+            preview["gst_warnings"].append(over)
     return {"preview": preview}
 
 
@@ -221,12 +269,14 @@ def _duplicate_warning(intent, facts, preview, company_id, voucher_repo) -> None
 
 
 def _stock_checks(intent, facts, fy, repos: _Repos) -> list:
-    """S5: one row per distinct item of a SALES entry ([] otherwise)."""
-    if intent.type != "sales" or not intent.has_items:
+    """S5: one row per distinct item of a SALES entry — and of a debit note's
+    purchase return — ([] otherwise)."""
+    if intent.type not in ("sales", "debit_note") or not intent.has_items:
         return []
     return stock_valuation.stock_checks(
         repos.stock, fy, intent.date,
-        [(facts.item_facts[x.stock_item_id], x.qty) for x in intent.items])
+        [(facts.item_facts[x.stock_item_id], x.qty) for x in intent.items],
+        action="sale" if intent.type == "sales" else "return")
 
 
 @router.post("/entries", status_code=201)
@@ -243,7 +293,17 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
     facts = _resolve(intent, company_id, repos)
     preview = _compose(intent, facts)
     gst = None
-    if intent.is_invoice:
+    if intent.is_note:
+        over = _note_limit(intent, facts, preview)
+        if over is None and intent.type == "debit_note" and intent.has_items:
+            over = stock_valuation.return_shortfall(
+                repos.stock, repos.fy.get(intent.fy_id), intent.date,
+                [(facts.item_facts[x.stock_item_id], x.qty)
+                 for x in intent.items])
+        if over:
+            raise HTTPException(status.HTTP_409_CONFLICT, over)
+    if intent.is_gst_doc:
+        orig = facts.original
         gst = GstDetailInput(
             party_invoice_no=intent.party_invoice_no,
             party_invoice_date=intent.party_invoice_date,
@@ -253,9 +313,16 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
             gst_detail_status=manual_entry.gst_status(
                 intent, facts.slots["party"], preview),
             lines=[gst_detail.line_from_dict(x)
-                   for x in preview["gst"]["lines"]])
+                   for x in preview["gst"]["lines"]],
+            against_voucher_id=intent.against_voucher_id,
+            original_invoice_no=(orig.invoice_no if orig is not None
+                                 else intent.original_invoice_no),
+            original_invoice_date=(orig.invoice_date if orig is not None
+                                   else intent.original_invoice_date),
+            note_reason=intent.note_reason)
 
-    resolver = (masters_seed.resolve_sales_nominal if intent.type == "sales"
+    resolver = (masters_seed.resolve_sales_nominal
+                if intent.direction == "sales"
                 else masters_seed.resolve_purchase_nominal)
     rate_by_name = ({name: rate for rate, name in facts.nominal_names.items()}
                     if intent.has_items else

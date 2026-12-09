@@ -59,6 +59,12 @@ class GstDetailInput:
     party_gstin: Optional[str] = None
     gst_detail_status: Optional[str] = None
     lines: Optional[Sequence[Any]] = None
+    # plan 0018 B: a credit/debit note's link and reason (written once, at
+    # ``create_draft``; ``set_gst_detail`` never touches them)
+    against_voucher_id: Optional[uuid.UUID] = None
+    original_invoice_no: Optional[str] = None
+    original_invoice_date: Optional[date] = None
+    note_reason: Optional[str] = None
 
 
 class VoucherRepo(Protocol):
@@ -106,6 +112,17 @@ class VoucherRepo(Protocol):
             exclude_id: Optional[uuid.UUID] = None) -> Optional[Voucher]:
         """A posted, not cancelled, not reversed purchase of the same supplier
         GSTIN whose invoice no. normalises to ``invoice_no_normalised``."""
+        ...
+
+    def notes_against(self, voucher_id: uuid.UUID) -> List[Voucher]:
+        """Every credit/debit note whose ``against_voucher_id`` is this
+        voucher (any status), oldest first."""
+        ...
+
+    def lock_row(self, voucher_id: uuid.UUID) -> Optional[Voucher]:
+        """``SELECT … FOR UPDATE`` of the voucher row (serialises note posts
+        against an invoice with its cancel/reverse); the fresh voucher, or
+        None."""
         ...
 
     def has_posted(self, company_id: uuid.UUID) -> bool:

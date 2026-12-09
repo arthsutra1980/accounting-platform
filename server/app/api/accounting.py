@@ -43,6 +43,7 @@ from app.services import (account_groups, authz, company_setup, corrections,
 from app.services import ledgers as ledger_service
 from app.services import (masters_seed, opening_balances, periods, posting,
                           trial_balance, voucher_gst, vouchers)
+from app.services import notes as notes_service
 
 from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
                       LedgerCreateIn,
@@ -235,6 +236,12 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
     draft starts ``gst_detail_status='incomplete'`` — its GST lines are derived
     when it is posted (plan 0018 A-C3)."""
     vtype = voucher_type_repo.get(body.voucher_type_id)
+    if vtype is not None and vtype.nature in ("credit_note", "debit_note"):
+        # a raw-line draft would carry no original, reason or limits
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Credit and debit notes are created from New entry "
+            "(POST /entries), not as raw-line vouchers")
     gst = (GstDetailInput(gst_detail_status="incomplete")
            if vtype is not None and voucher_gst.is_gst_nature(vtype.nature)
            and body.source == "manual" else None)
@@ -275,11 +282,25 @@ def list_vouchers(session: WriteCtx,
 @router.get("/vouchers/{voucher_id}")
 def get_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                 _perm=Depends(require_permission(authz.VOUCHERS_READ)),
-                voucher_repo=Depends(get_voucher_repo)):
+                voucher_repo=Depends(get_voucher_repo),
+                ledger_repo=Depends(get_ledger_repo),
+                company_repo=Depends(get_company_repo)):
+    """One voucher. A Sales / Purchase voucher also carries its credit/debit
+    ``notes`` and, while it is posted and live, ``note_balance`` — what is still
+    creditable / debitable (plan 0018 B-C6)."""
     v = voucher_repo.get(voucher_id)
     if v is None:                      # RLS hides other tenants → 404
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
-    return {"voucher": voucher_dict(v)}
+    out = voucher_dict(v)
+    try:
+        extras = notes_service.detail_extras(v, notes_service.NotePorts(
+            voucher_repo=voucher_repo, ledger_repo=ledger_repo,
+            company_repo=company_repo))
+    except notes_service.NoteRefused:
+        extras = None
+    if extras is not None:
+        out.update(extras)
+    return {"voucher": out}
 
 
 @router.put("/vouchers/{voucher_id}")
@@ -374,7 +395,8 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
             account_group_repo=group_repo, stock_repo=stock_repo,
             party_repo=party_repo, company_repo=company_repo)
     except (posting.PeriodLocked, posting.CashShortfall, posting.ItemInvariant,
-            posting.OpeningStockMismatch, posting.GstDetailRefused) as exc:
+            posting.OpeningStockMismatch, posting.GstDetailRefused,
+            posting.NoteRefused) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except posting.PostingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

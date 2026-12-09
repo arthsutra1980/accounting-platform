@@ -289,3 +289,8 @@ class EntryIntentIn(BaseModel):
     party_invoice_no: Any = None
     party_invoice_date: Any = None
     external_invoice_no: Any = None
+    # plan 0018 B-C3: credit / debit notes (validated in parse_intent)
+    against_voucher_id: Any = None
+    original_invoice_no: Any = None
+    original_invoice_date: Any = None
+    note_reason: Any = None

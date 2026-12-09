@@ -81,7 +81,14 @@ def voucher_dict(v: dto.Voucher) -> dict:
             "gst_lines": [gst_detail.line_dict(x) for x in v.gst_lines],
             "invoice_no": gst_detail.invoice_no(
                 v.nature, v.party_invoice_no, v.external_invoice_no,
-                v.number)}
+                v.number),
+            # credit / debit notes (plan 0018 B-C6)
+            "against_voucher_id": _opt(v.against_voucher_id),
+            "against_voucher_number": v.against_voucher_number,
+            "original_invoice_no": v.original_invoice_no,
+            "original_invoice_date": (v.original_invoice_date.isoformat()
+                                      if v.original_invoice_date else None),
+            "note_reason": v.note_reason}
 
 
 def voucher_item_dict(x: dto.VoucherItemLine) -> dict:

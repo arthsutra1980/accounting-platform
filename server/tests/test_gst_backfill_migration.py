@@ -225,6 +225,12 @@ def test_backfill_fills_or_flags_without_touching_the_books(db_url):
     cfg = _cfg(db_url)
     command.upgrade(cfg, _REV_BEFORE)
     engine = create_engine(db_url)
+    with engine.begin() as conn:       # the models carry the plan 0018 B1 columns
+        for col, typ in (("against_voucher_id", "uuid"),
+                         ("original_invoice_no", "varchar(32)"),
+                         ("original_invoice_date", "date"),
+                         ("note_reason", "varchar(16)")):
+            conn.execute(text(f"ALTER TABLE vouchers ADD COLUMN {col} {typ}"))
     org, co, fy_id, ids = _fixture(engine)
     before = _snapshot(engine, org, co, fy_id)
     v0, gl0 = _gst(engine, org, co)
