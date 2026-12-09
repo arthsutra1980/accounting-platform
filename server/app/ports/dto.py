@@ -191,6 +191,15 @@ class Voucher:
     created_at: Optional[datetime] = None
     lines: List[VoucherLine] = field(default_factory=list)
     items: List["VoucherItemLine"] = field(default_factory=list)
+    # GST identity (plan 0018 A, ADR-0039); ``nature`` is the voucher type's.
+    party_invoice_no: Optional[str] = None
+    party_invoice_date: Optional[date] = None
+    external_invoice_no: Optional[str] = None
+    place_of_supply: Optional[str] = None
+    party_gstin: Optional[str] = None
+    gst_detail_status: Optional[str] = None
+    gst_lines: List["VoucherGstLine"] = field(default_factory=list)
+    nature: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -238,6 +247,21 @@ class StockMapping:
     created_at: Optional[datetime]
     updated_by: Optional[uuid.UUID]
     updated_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
+class VoucherGstLine:
+    """One (rate, HSN) row of a sales/purchase voucher's GST detail (plan 0018)."""
+    line_no: int
+    hsn_sac: Optional[str]
+    gst_rate: Decimal
+    taxable_value: Decimal
+    igst: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    cess: Decimal = Decimal("0.00")
+    qty: Optional[Decimal] = None
+    uqc: Optional[str] = None
 
 
 @dataclass(frozen=True)

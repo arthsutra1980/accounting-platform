@@ -18,7 +18,8 @@ R1 = {"fy_id", "from", "to", "q", "include_cancelled", "page", "page_size",
       "count", "total", "vouchers"}
 R1_VOUCHER = {"id", "number", "date", "type_code", "type_name", "status",
               "role", "party", "parties", "narration", "amount",
-              "reversed_by", "reverses", "cancelled_by"}
+              "reversed_by", "reverses", "cancelled_by",
+              "invoice_no", "party_gstin"}      # plan 0018 A-C5
 SECTIONS = ("revenue", "direct_incomes", "purchases", "direct_expenses",
             "other_incomes", "indirect_expenses")
 R2_MONEY = ("opening_stock", "closing_stock", "cogs", "gross_profit",

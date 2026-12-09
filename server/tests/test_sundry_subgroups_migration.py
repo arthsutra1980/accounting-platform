@@ -117,7 +117,32 @@ def _user_group(db, org, co, name, parent):
                          nature=p.nature, parent_id=p.id, is_system=False)
 
 
+def _plan_0018_schema(engine):
+    """This test seeds vouchers through the ORM at the pre-0018 schema, but the
+    models now carry the plan 0018 GST columns/table; add the bare minimum so
+    the ORM can read and write (the test never migrates past ``_REV``)."""
+    with engine.begin() as conn:
+        for col, typ in (("party_invoice_no", "varchar(32)"),
+                         ("party_invoice_date", "date"),
+                         ("external_invoice_no", "varchar(32)"),
+                         ("place_of_supply", "varchar(2)"),
+                         ("party_gstin", "varchar(15)"),
+                         ("gst_detail_status", "varchar(12)")):
+            conn.execute(text(f"ALTER TABLE vouchers ADD COLUMN {col} {typ}"))
+        conn.execute(text(
+            "CREATE TABLE voucher_gst_lines (id uuid PRIMARY KEY DEFAULT "
+            "gen_random_uuid(), org_id uuid NOT NULL, company_id uuid NOT "
+            "NULL, voucher_id uuid NOT NULL REFERENCES vouchers(id) ON "
+            "DELETE CASCADE, line_no int NOT NULL, hsn_sac varchar(8), "
+            "gst_rate numeric(9,4) NOT NULL, taxable_value numeric(18,2) NOT "
+            "NULL, igst numeric(18,2) NOT NULL DEFAULT 0, cgst numeric(18,2) "
+            "NOT NULL DEFAULT 0, sgst numeric(18,2) NOT NULL DEFAULT 0, cess "
+            "numeric(18,2) NOT NULL DEFAULT 0, qty numeric(18,3), uqc "
+            "varchar(8))"))
+
+
 def _fixture_s(monkeypatch, engine):
+    _plan_0018_schema(engine)
     org, (co,) = _companies(engine, "Fixture S")
     with _tenant(engine, org, co) as db:
         _seed_as_before(monkeypatch, db, org, co)

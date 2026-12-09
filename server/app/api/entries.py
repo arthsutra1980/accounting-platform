@@ -24,12 +24,12 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_financial_year_repo, get_ledger_entry_repo,
                       get_ledger_repo, get_party_repo, get_stock_repo,
                       get_voucher_repo, get_voucher_type_repo)
-from app.domain import coa, ledger_kind, manual_entry
+from app.domain import coa, gst_detail, ledger_kind, manual_entry
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.stock_repo import ItemLineInput
-from app.ports.voucher_repo import DraftLineInput
-from app.services import authz, cash_controls, masters_seed, vouchers
+from app.ports.voucher_repo import DraftLineInput, GstDetailInput
+from app.services import authz, cash_controls, masters_seed, voucher_gst, vouchers
 from app.services import stock_valuation
 from app.services.audit import ENTITY_VOUCHER, voucher_snapshot
 
@@ -78,6 +78,8 @@ def _fact(repos: _Repos, led) -> manual_entry.LedgerFact:
             led, group, party,
             ledger_kind.group_lineage(group, repos.groups.get)),
         state_code=(party.state_code or "") if party else "",
+        gstin=(party.gstin or "") if party else "",
+        registration_type=(party.registration_type or "") if party else "",
         is_control=led.code in (coa.CODE_SUNDRY_DEBTORS,
                                 coa.CODE_SUNDRY_CREDITORS))
 
@@ -132,7 +134,8 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
                                     f"items[{i}].stock_item_id: stock item "
                                     f"not found")
             item_facts[it.id] = manual_entry.ItemFact(
-                id=it.id, name=it.name, unit=it.unit, gst_rate=it.gst_rate)
+                id=it.id, name=it.name, unit=it.unit, gst_rate=it.gst_rate,
+                hsn_sac=it.hsn_sac)
         facts0 = manual_entry.EntryFacts(
             fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
             company_state_code="", voucher_type_id=vt.id,
@@ -172,12 +175,16 @@ def _compose(intent, facts) -> dict:
 def preview_entry(body: EntryIntentIn, session: WriteCtx,
                   _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
                   repos: _Repos = Depends(),
-                  entry_repo=Depends(get_ledger_entry_repo)):
+                  entry_repo=Depends(get_ledger_entry_repo),
+                  voucher_repo=Depends(get_voucher_repo)):
     """The balanced lines + GST for an intent (contract C4), plus the projected
-    cash/bank balances (plan 0010 K9 ``balance_checks``). Writes nothing."""
+    cash/bank balances (plan 0010 K9 ``balance_checks``) and the GST detail +
+    ``gst_warnings`` (plan 0018 A-C1). Writes nothing."""
     intent = _parse(body)
     facts = _resolve(intent, session.active_company_id, repos)
     preview = _compose(intent, facts)
+    _duplicate_warning(intent, facts, preview, session.active_company_id,
+                       voucher_repo)
     fy = repos.fy.get(intent.fy_id)
     preview["balance_checks"] = cash_controls.balance_checks(
         [(uuid.UUID(x["ledger_id"]), to_decimal(x["debit"]),
@@ -187,6 +194,30 @@ def preview_entry(body: EntryIntentIn, session: WriteCtx,
         entries=entry_repo)
     preview["stock_checks"] = _stock_checks(intent, facts, fy, repos)
     return {"preview": preview}
+
+
+class _DupPorts:
+    """Just the voucher repo, for the duplicate-invoice lookup."""
+
+    def __init__(self, voucher_repo):
+        self.voucher_repo = voucher_repo
+
+
+def _duplicate_warning(intent, facts, preview, company_id, voucher_repo) -> None:
+    """A-C1: a purchase whose supplier invoice is already posted warns (the post
+    itself is refused later)."""
+    if intent.type != "purchase" or not intent.party_invoice_no:
+        return
+    party = facts.slots.get("party")
+    if party is None or not party.gstin:
+        return
+    other = voucher_gst.duplicate_of(
+        company_id=company_id, fy_id=intent.fy_id, gstin=party.gstin,
+        invoice_no=intent.party_invoice_no, ports=_DupPorts(voucher_repo))
+    if other is not None:
+        preview["gst_warnings"].append(
+            f"A posted purchase from this supplier already has invoice no. "
+            f"{other.party_invoice_no} ({other.number})")
 
 
 def _stock_checks(intent, facts, fy, repos: _Repos) -> list:
@@ -211,6 +242,18 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
     intent = _parse(body)
     facts = _resolve(intent, company_id, repos)
     preview = _compose(intent, facts)
+    gst = None
+    if intent.is_invoice:
+        gst = GstDetailInput(
+            party_invoice_no=intent.party_invoice_no,
+            party_invoice_date=intent.party_invoice_date,
+            external_invoice_no=intent.external_invoice_no,
+            place_of_supply=preview["gst"]["place_of_supply"],
+            party_gstin=preview["gst"]["party_gstin"],
+            gst_detail_status=manual_entry.gst_status(
+                intent, facts.slots["party"], preview),
+            lines=[gst_detail.line_from_dict(x)
+                   for x in preview["gst"]["lines"]])
 
     resolver = (masters_seed.resolve_sales_nominal if intent.type == "sales"
                 else masters_seed.resolve_purchase_nominal)
@@ -243,7 +286,7 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
             narration=intent.narration
             or manual_entry.default_narration(intent, preview),
             source="manual", created_by=session.user_id, items=items,
-            stock_repo=repos.stock)
+            stock_repo=repos.stock, gst=gst)
     except vouchers.CrossCompanyReference as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except vouchers.VoucherValidationError as exc:

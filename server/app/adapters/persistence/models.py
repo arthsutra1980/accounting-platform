@@ -560,6 +560,12 @@ class Voucher(TimestampMixin, Base):
         Index("uq_vouchers_reverses_voucher_id", "reverses_voucher_id",
               unique=True,
               postgresql_where=text("reverses_voucher_id IS NOT NULL")),
+        # Duplicate-invoice lookups + reconciliation (plan 0018 A, ADR-0039).
+        Index("ix_vouchers_company_party_gstin_invoice", "company_id",
+              "party_gstin", "party_invoice_no"),
+        CheckConstraint(
+            "gst_detail_status IS NULL OR gst_detail_status IN "
+            "('complete', 'incomplete')", name="gst_detail_status"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -597,10 +603,27 @@ class Voucher(TimestampMixin, Base):
     posted_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     posted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # GST identity snapshot (plan 0018 A, ADR-0039); NULL on non-GST vouchers.
+    # purchase: the supplier's invoice no./date; sales: our `number` is the
+    # invoice no., `external_invoice_no` an optional one from another system.
+    party_invoice_no: Mapped[Optional[str]] = mapped_column(String(32))
+    party_invoice_date: Mapped[Optional[date]] = mapped_column(Date)
+    external_invoice_no: Mapped[Optional[str]] = mapped_column(String(32))
+    place_of_supply: Mapped[Optional[str]] = mapped_column(String(2))
+    party_gstin: Mapped[Optional[str]] = mapped_column(String(15))
+    # complete | incomplete (NULL for non-GST types)
+    gst_detail_status: Mapped[Optional[str]] = mapped_column(String(12))
 
     lines: Mapped[list["VoucherLine"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan",
         order_by="VoucherLine.line_no")
+    # The voucher type (its ``nature`` drives which invoice no. a voucher shows).
+    voucher_type: Mapped["VoucherType"] = relationship(
+        viewonly=True, lazy="joined", innerjoin=True)
+    # Per (rate, HSN) tax detail (plan 0018 A).
+    gst_lines: Mapped[list["VoucherGstLine"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan",
+        order_by="VoucherGstLine.line_no", lazy="selectin")
     # Stock item lines (plan 0012) — loaded with the voucher in one batched
     # SELECT … IN (selectin), so listing vouchers stays one query per table.
     items: Mapped[list["VoucherItemLine"]] = relationship(
@@ -653,6 +676,47 @@ class VoucherLine(Base):
     cost_centre_id: Mapped[Optional[uuid.UUID]] = mapped_column(PGUUID(as_uuid=True))
 
     voucher: Mapped["Voucher"] = relationship(back_populates="lines")
+
+
+class VoucherGstLine(Base):
+    """GST detail of a sales/purchase voucher: one row per (rate, HSN) with the
+    taxable value and tax heads (plan 0018 A, ADR-0039). Written with the draft
+    (or at post / by the backfill) and never changed once the voucher is posted
+    (trigger ``trg_voucher_gst_lines_frozen``)."""
+
+    __tablename__ = "voucher_gst_lines"
+    __table_args__ = (
+        UniqueConstraint("voucher_id", "line_no",
+                         name="uq_voucher_gst_lines_voucher_line_no"),
+        CheckConstraint("igst = 0 OR (cgst = 0 AND sgst = 0)",
+                        name="igst_xor_cgst_sgst"),
+        Index("ix_voucher_gst_lines_company_voucher", "company_id",
+              "voucher_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    voucher_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    hsn_sac: Mapped[Optional[str]] = mapped_column(String(8))
+    gst_rate: Mapped[Decimal] = mapped_column(Numeric(9, 4), nullable=False)
+    taxable_value: Mapped[Decimal] = mapped_column(Numeric(18, 2),
+                                                   nullable=False)
+    igst: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    cgst: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    sgst: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    cess: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, server_default=text("0"))
+    qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3))
+    uqc: Mapped[Optional[str]] = mapped_column(String(8))
+
+    voucher: Mapped["Voucher"] = relationship(back_populates="gst_lines")
 
 
 # ---------------------------------------------------------------------------

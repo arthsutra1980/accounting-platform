@@ -29,7 +29,7 @@ from app.ports.document_repo import DocumentRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.stock_repo import ItemLineInput, StockRepo
-from app.ports.voucher_repo import DraftLineInput, VoucherRepo
+from app.ports.voucher_repo import DraftLineInput, GstDetailInput, VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
 
 
@@ -162,7 +162,8 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  source_item_key: Optional[int] = None,
                  created_by: Optional[uuid.UUID] = None,
                  items: Optional[List[ItemLineInput]] = None,
-                 stock_repo: Optional[StockRepo] = None) -> dto.Voucher:
+                 stock_repo: Optional[StockRepo] = None,
+                 gst: Optional[GstDetailInput] = None) -> dto.Voucher:
     """Create a ``draft`` voucher (number NULL, no ledger impact) with validated,
     quantized lines. Raises ``VoucherValidationError`` for bad lines,
     ``CrossCompanyReference`` if a supplied master reference does not belong to
@@ -208,7 +209,7 @@ def create_draft(repo: VoucherRepo, *, org_id: uuid.UUID, company_id: uuid.UUID,
         narration=narration, source=source,
         source_document_id=source_document_id,
         source_item_key=source_item_key, created_by=created_by,
-        items=list(items or []))
+        items=list(items or []), gst=gst)
 
 
 def edit_draft(repo: VoucherRepo, voucher_id: uuid.UUID, *,

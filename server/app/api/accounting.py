@@ -27,7 +27,7 @@ from typing import Annotated, Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
 from app.deps import (get_account_group_repo, get_audit_log_repo,
-                      get_document_repo, get_party_repo,
+                      get_company_repo, get_document_repo, get_party_repo,
                       get_financial_period_repo, get_financial_year_repo,
                       get_ledger_entry_repo, get_ledger_repo,
                       get_numbering_repo, get_stock_repo, get_voucher_repo,
@@ -36,12 +36,13 @@ from app.domain import coa, ledger_kind
 from app.domain import periods as domain_periods
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
-from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
+from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
+                                    GstDetailInput)
 from app.services import (account_groups, authz, company_setup, corrections,
                           fy_close)
 from app.services import ledgers as ledger_service
 from app.services import (masters_seed, opening_balances, periods, posting,
-                          trial_balance, vouchers)
+                          trial_balance, voucher_gst, vouchers)
 
 from .schemas import (CancelVoucherIn, FinancialYearIn, FYCloseIn, FYLockIn,
                       LedgerCreateIn,
@@ -230,7 +231,13 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
                    financial_year_repo=Depends(get_financial_year_repo),
                    voucher_type_repo=Depends(get_voucher_type_repo),
                    document_repo=Depends(get_document_repo)):
-    """Create a draft voucher (no ledger impact until POST)."""
+    """Create a draft voucher (no ledger impact until POST). A Sales/Purchase
+    draft starts ``gst_detail_status='incomplete'`` — its GST lines are derived
+    when it is posted (plan 0018 A-C3)."""
+    vtype = voucher_type_repo.get(body.voucher_type_id)
+    gst = (GstDetailInput(gst_detail_status="incomplete")
+           if vtype is not None and voucher_gst.is_gst_nature(vtype.nature)
+           and body.source == "manual" else None)
     try:
         v = vouchers.create_draft(
             voucher_repo, org_id=session.active_org_id,
@@ -242,7 +249,7 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
             narration=body.narration, source=body.source,
             source_document_id=body.source_document_id,
             source_item_key=body.source_item_key,
-            created_by=session.user_id)
+            created_by=session.user_id, gst=gst)
     except vouchers.CrossCompanyReference as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except vouchers.VoucherValidationError as exc:
@@ -256,9 +263,12 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
 def list_vouchers(session: WriteCtx,
                   _perm=Depends(require_permission(authz.VOUCHERS_READ)),
                   voucher_repo=Depends(get_voucher_repo),
-                  status_: Optional[str] = Query(None, alias="status")):
-    """Vouchers for the active company (RLS-scoped), optionally by status."""
-    rows = voucher_repo.list_for_company(session.active_company_id, status=status_)
+                  status_: Optional[str] = Query(None, alias="status"),
+                  invoice_no: Optional[str] = Query(None, max_length=64)):
+    """Vouchers for the active company (RLS-scoped), optionally by status and
+    by invoice no. (normalised contains-match, plan 0018 A-C5)."""
+    rows = voucher_repo.list_for_company(session.active_company_id,
+                                         status=status_, invoice_no=invoice_no)
     return {"vouchers": [voucher_dict(v) for v in rows]}
 
 
@@ -279,8 +289,12 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
                  voucher_repo=Depends(get_voucher_repo),
                  ledger_repo=Depends(get_ledger_repo),
                  financial_year_repo=Depends(get_financial_year_repo),
-                 voucher_type_repo=Depends(get_voucher_type_repo)):
-    """Edit a draft's header and/or replace its lines (drafts only)."""
+                 voucher_type_repo=Depends(get_voucher_type_repo),
+                 party_repo=Depends(get_party_repo),
+                 company_repo=Depends(get_company_repo),
+                 stock_repo=Depends(get_stock_repo)):
+    """Edit a draft's header, invoice fields and/or replace its lines (drafts
+    only)."""
     if voucher_repo.get(voucher_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     try:
@@ -291,9 +305,22 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
             narration=body.narration,
             lines=_lines(body.lines) if body.lines is not None else None,
             voucher_type_repo=voucher_type_repo)
+        gst_ports = voucher_gst.GstPorts(
+            voucher_repo=voucher_repo, ledger_repo=ledger_repo,
+            party_repo=party_repo, company_repo=company_repo,
+            stock_repo=stock_repo)
+        if body.lines is not None:
+            v = voucher_gst.clear_stale_lines(v, gst_ports)
+        provided = {k: getattr(body, k) for k in (
+            "party_invoice_no", "party_invoice_date", "external_invoice_no")
+            if k in body.model_fields_set}
+        if provided:
+            v = voucher_gst.edit_identity(v, provided, effective_date=v.date,
+                                          ports=gst_ports)
     except vouchers.CrossCompanyReference as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-    except vouchers.VoucherValidationError as exc:
+    except (vouchers.VoucherValidationError,
+            voucher_gst.GstIdentityError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except vouchers.VoucherNotDraft as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
@@ -329,7 +356,9 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                  period_repo=Depends(get_financial_period_repo),
                  stock_repo=Depends(get_stock_repo),
                  group_repo=Depends(get_account_group_repo),
-                 audit_repo=Depends(get_audit_log_repo)):
+                 audit_repo=Depends(get_audit_log_repo),
+                 party_repo=Depends(get_party_repo),
+                 company_repo=Depends(get_company_repo)):
     """Post a draft into the immutable journal (idempotent, balanced, numbered,
     period-checked, no negative cash — plan 0010 K10). Audited as
     ``voucher.post``."""
@@ -342,9 +371,10 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
             ledger_repo=ledger_repo, financial_year_repo=fy_repo,
             period_repo=period_repo, voucher_id=voucher_id,
             posted_by=session.user_id, audit_repo=audit_repo,
-            account_group_repo=group_repo, stock_repo=stock_repo)
+            account_group_repo=group_repo, stock_repo=stock_repo,
+            party_repo=party_repo, company_repo=company_repo)
     except (posting.PeriodLocked, posting.CashShortfall, posting.ItemInvariant,
-            posting.OpeningStockMismatch) as exc:
+            posting.OpeningStockMismatch, posting.GstDetailRefused) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except posting.PostingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

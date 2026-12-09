@@ -60,7 +60,8 @@ from app.ports.stock_repo import ItemLineInput, StockRepo
 from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
                                      VoucherRepo)
 from app.ports.voucher_type_repo import VoucherTypeRepo
-from app.services import fy_resolver, masters_seed, posting, stock_inbox, vouchers
+from app.services import (fy_resolver, masters_seed, posting, stock_inbox,
+                          voucher_gst, vouchers)
 from app.services.extraction import recompute
 from shared.models import Invoice
 
@@ -106,9 +107,10 @@ class SourceVoucherCancelled(bridge.BridgeError):
 # system control-ledger code used when the invoice names no party.
 _DIRECTION = {
     "purchase": dict(vt_code="PURCHASE", party_type="supplier",
+                     gst_kind="purchase",
                      control_code=coa.CODE_SUNDRY_CREDITORS,
                      default_party="Sundry Creditor"),
-    "sale": dict(vt_code="SALES", party_type="customer",
+    "sale": dict(vt_code="SALES", party_type="customer", gst_kind="sales",
                  control_code=coa.CODE_SUNDRY_DEBTORS,
                  default_party="Sundry Debtor"),
 }
@@ -245,7 +247,8 @@ def extraction_to_draft(
         party_repo: PartyRepo, financial_year_repo: FinancialYearRepo,
         created_by: Optional[uuid.UUID] = None,
         item_lines: Optional[List[ItemLineInput]] = None,
-        stock_repo: Optional[StockRepo] = None) -> dto.Voucher:
+        stock_repo: Optional[StockRepo] = None,
+        company_state_code: str = "") -> dto.Voucher:
     """Bridge a classified ``invoice`` into a balanced **draft** voucher
     (``source='extraction'``) for ``company_id`` / ``fy_id``, linked to
     ``source_document_id``. ``source_item_key`` is the invoice's zero-based
@@ -313,6 +316,14 @@ def extraction_to_draft(
     narration = (f"Extraction draft — {direction} invoice "
                  f"{invoice.invoice_number}".rstrip())
 
+    # Plan 0018 A4: the invoice's GST identity + per-(rate, HSN) lines.
+    named = [(jl.ledger, bridge.SYSTEM_LEDGER_NAME_TO_CODE.get(jl.ledger),
+              bridge.journal_amount(jl.debit), bridge.journal_amount(jl.credit))
+             for jl in invoice.journal]
+    gst = voucher_gst.from_extraction(
+        invoice, _DIRECTION[direction]["gst_kind"], voucher_date,
+        company_state_code, named)
+
     try:
         return vouchers.create_draft(
             voucher_repo, org_id=org_id, company_id=company_id, fy_id=fy_id,
@@ -322,7 +333,7 @@ def extraction_to_draft(
             narration=narration, source=SOURCE_EXTRACTION,
             source_document_id=source_document_id,
             source_item_key=source_item_key, created_by=created_by,
-            items=item_lines, stock_repo=stock_repo)
+            items=item_lines, stock_repo=stock_repo, gst=gst)
     except DuplicateVoucherSource:
         # Lost a race to a concurrent bridge of the same invoice — return the
         # draft the winner created (still exactly one draft, C5.5).
@@ -512,6 +523,13 @@ def _journal_breakdown(invoice: Invoice) -> str:
         f"Cr {bridge.journal_amount(ln.credit)}" for ln in invoice.journal)
 
 
+def _company_state(ports: "BridgePorts", company_id: uuid.UUID) -> str:
+    if ports.company_repo is None:
+        return ""
+    company = ports.company_repo.get(company_id)
+    return (company.state_code or "") if company is not None else ""
+
+
 def _bridge_invoice(raw, index: int, document: dto.Document, ports: BridgePorts,
                     created_by: Optional[uuid.UUID],
                     stock_ctx=None) -> dto.Voucher:
@@ -542,7 +560,8 @@ def _bridge_invoice(raw, index: int, document: dto.Document, ports: BridgePorts,
             party_repo=ports.party_repo,
             financial_year_repo=ports.financial_year_repo,
             created_by=created_by, item_lines=item_lines,
-            stock_repo=ports.stock_repo)
+            stock_repo=ports.stock_repo,
+            company_state_code=_company_state(ports, document.company_id))
     except StockTotalMismatch as exc:
         raise _ItemError(STOCK_TOTAL_MISMATCH, str(exc)) from exc
     except bridge.BridgeImbalance as exc:

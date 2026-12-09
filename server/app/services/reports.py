@@ -64,6 +64,8 @@ class DayBookVoucher:
     reversed_by: Optional[uuid.UUID]
     reverses: Optional[uuid.UUID]
     cancelled_by: Optional[uuid.UUID]
+    invoice_no: Optional[str] = None
+    party_gstin: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -138,7 +140,8 @@ def day_book(*, entry_repo: LedgerEntryRepo, fy: dto.FinancialYear,
                                 reverses=r.reverses),
         party=r.party_name, parties=r.parties, narration=r.narration,
         amount=rules.money(r.amount), reversed_by=r.reversed_by,
-        reverses=r.reverses, cancelled_by=r.cancelled_by) for r in rows]
+        reverses=r.reverses, cancelled_by=r.cancelled_by,
+        invoice_no=r.invoice_no, party_gstin=r.party_gstin) for r in rows]
     return DayBook(
         fy_id=fy.id, date_from=start, date_to=end, q=text,
         include_cancelled=include_cancelled, page=page, page_size=page_size,
