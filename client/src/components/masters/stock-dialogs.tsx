@@ -44,6 +44,8 @@ import {
 } from "@/lib/stock-groups";
 import { cn } from "@/lib/utils";
 
+import { NewStockGroupDialog } from "./stock-group-dialogs";
+
 const GST_OPTIONS = GST_RATES.map((r) => ({ value: r, label: `${r}%` }));
 
 function unitOptions(current: string) {
@@ -59,6 +61,7 @@ function ItemFields({
   unitLockedReason,
   groups,
   onGroup,
+  onNewGroup,
   currentGroup,
 }: {
   form: StockItemForm;
@@ -66,6 +69,8 @@ function ItemFields({
   unitLockedReason?: string | null;
   groups: StockGroup[];
   onGroup: (groupId: string) => void;
+  /** when given, a "+ New group" link opens the create-group dialog */
+  onNewGroup?: () => void;
   /** the item's saved group, offered while the list is still loading */
   currentGroup?: { value: string; label: string } | null;
 }) {
@@ -93,6 +98,15 @@ function ItemFields({
           placeholder="No group"
           options={groupChoices}
         />
+        {onNewGroup && (
+          <button
+            type="button"
+            onClick={onNewGroup}
+            className="mt-1 text-[12px] font-medium text-brand hover:underline"
+          >
+            ＋ New group
+          </button>
+        )}
       </Field>
       <Field label="Unit">
         <Select
@@ -141,6 +155,13 @@ function ItemFields({
   );
 }
 
+/** `groups` plus `extra`, unless it is already listed. */
+function withGroup(groups: StockGroup[], extra: StockGroup | null) {
+  return extra && !groups.some((g) => g.id === extra.id)
+    ? [...groups, extra]
+    : groups;
+}
+
 function useForm(initial: StockItemForm) {
   const [form, setForm] = useState(initial);
   const set = (patch: Partial<StockItemForm>) =>
@@ -161,7 +182,11 @@ export function NewStockItemDialog({
   const create = useCreateStockItem();
   const [form, set] = useForm({ ...emptyStockItemForm(), name: initialName });
   const [error, setError] = useState<string | null>(null);
-  const groups = useStockGroups().data ?? [];
+  const listed = useStockGroups().data;
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  // the group just created: the cached list is stale until it refetches
+  const [extraGroup, setExtraGroup] = useState<StockGroup | null>(null);
+  const groups = withGroup(listed ?? [], extraGroup);
   // which of HSN / GST currently hold a value a group put there
   const [filled, setFilled] = useState({ hsn_sac: false, gst_rate: false });
 
@@ -177,8 +202,8 @@ export function NewStockItemDialog({
    * Create only (D-B1): the group's HSN / GST fill the form and stay
    * editable. A value an earlier group filled in doesn't outlive it.
    */
-  function chooseGroup(group_id: string) {
-    const from = groupDefaults(group_id, groups);
+  function chooseGroup(group_id: string, list: StockGroup[] = groups) {
+    const from = groupDefaults(group_id, list);
     const patch: Partial<StockItemForm> = { group_id };
     for (const key of ["hsn_sac", "gst_rate"] as const) {
       if (from[key]) patch[key] = from[key];
@@ -202,25 +227,39 @@ export function NewStockItemDialog({
   }
 
   return (
-    <Dialog
-      title="Add stock item"
-      confirmLabel="Add item"
-      onConfirm={confirm}
-      onClose={onClose}
-      busy={create.isPending}
-      error={error}
-    >
-      <ItemFields
-        form={form}
-        set={edit}
-        groups={groups}
-        onGroup={chooseGroup}
-      />
-      <Notice>
-        Quantities move only through posted entries: opening stock, purchases
-        and sales with items. Set opening quantities from Opening stock.
-      </Notice>
-    </Dialog>
+    <>
+      <Dialog
+        title="Add stock item"
+        confirmLabel="Add item"
+        onConfirm={confirm}
+        onClose={onClose}
+        busy={create.isPending}
+        error={error}
+      >
+        <ItemFields
+          form={form}
+          set={edit}
+          groups={groups}
+          onGroup={chooseGroup}
+          onNewGroup={() => setCreatingGroup(true)}
+        />
+        <Notice>
+          Quantities move only through posted entries: opening stock, purchases
+          and sales with items. Set opening quantities from Opening stock.
+        </Notice>
+      </Dialog>
+      {/* a sibling, not a child: no nested forms, Escape closes only this one */}
+      {creatingGroup && (
+        <NewStockGroupDialog
+          groups={groups}
+          onCreated={(g) => {
+            setExtraGroup(g);
+            chooseGroup(g.id, withGroup(groups, g));
+          }}
+          onClose={() => setCreatingGroup(false)}
+        />
+      )}
+    </>
   );
 }
 
@@ -235,7 +274,9 @@ export function EditStockItemDialog({
   const update = useUpdateStockItem();
   const [form, set] = useForm(stockItemForm(item));
   const [error, setError] = useState<string | null>(null);
-  const groups = useStockGroups().data ?? [];
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [extraGroup, setExtraGroup] = useState<StockGroup | null>(null);
+  const groups = withGroup(useStockGroups().data ?? [], extraGroup);
 
   function confirm() {
     const problem = stockItemProblem(form);
@@ -250,32 +291,45 @@ export function EditStockItemDialog({
   }
 
   return (
-    <Dialog
-      title={`Edit ${item.name}`}
-      confirmLabel="Save"
-      onConfirm={confirm}
-      onClose={onClose}
-      busy={update.isPending}
-      error={error}
-    >
-      <ItemFields
-        form={form}
-        set={set}
-        groups={groups}
-        onGroup={(group_id) => set({ group_id })}
-        currentGroup={
-          item.group_id
-            ? { value: item.group_id, label: item.group_name ?? "Current group" }
-            : null
-        }
-        unitLockedReason={
-          item.can_edit_unit ? null : "The unit can't change after the item is used."
-        }
-      />
-      <Notice>
-        Changes apply to new entries; posted vouchers keep their details.
-      </Notice>
-    </Dialog>
+    <>
+      <Dialog
+        title={`Edit ${item.name}`}
+        confirmLabel="Save"
+        onConfirm={confirm}
+        onClose={onClose}
+        busy={update.isPending}
+        error={error}
+      >
+        <ItemFields
+          form={form}
+          set={set}
+          groups={groups}
+          onGroup={(group_id) => set({ group_id })}
+          onNewGroup={() => setCreatingGroup(true)}
+          currentGroup={
+            item.group_id
+              ? { value: item.group_id, label: item.group_name ?? "Current group" }
+              : null
+          }
+          unitLockedReason={
+            item.can_edit_unit ? null : "The unit can't change after the item is used."
+          }
+        />
+        <Notice>
+          Changes apply to new entries; posted vouchers keep their details.
+        </Notice>
+      </Dialog>
+      {creatingGroup && (
+        <NewStockGroupDialog
+          groups={groups}
+          onCreated={(g) => {
+            setExtraGroup(g);
+            set({ group_id: g.id });
+          }}
+          onClose={() => setCreatingGroup(false)}
+        />
+      )}
+    </>
   );
 }
 
