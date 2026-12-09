@@ -28,10 +28,13 @@ function PartyFields({
   form,
   set,
   isNew,
+  supplier,
 }: {
   form: PartyForm;
   set: (patch: Partial<PartyForm>) => void;
   isNew: boolean;
+  /** suppliers get the reverse-charge default (plan 0018 E-C4) */
+  supplier: boolean;
 }) {
   const gstinState = stateFromGstin(form.gstin);
   return (
@@ -108,6 +111,23 @@ function PartyFields({
           className={cn(FIELD, "tabular")}
         />
       </Field>
+      {supplier && (
+        <label className="inline-flex cursor-pointer items-start gap-2 text-[13px] text-fg sm:col-span-2">
+          <input
+            type="checkbox"
+            name="reverse_charge_default"
+            checked={form.reverse_charge_default}
+            onChange={(e) => set({ reverse_charge_default: e.target.checked })}
+            className="mt-0.5"
+          />
+          <span>
+            Usually under reverse charge (e.g. GTA, legal services)
+            <span className="block text-[12px] text-muted">
+              New purchases from this supplier start with Reverse charge ticked.
+            </span>
+          </span>
+        </label>
+      )}
     </div>
   );
 }
@@ -160,7 +180,7 @@ export function NewPartyDialog({
           ]}
         />
       </Field>
-      <PartyFields form={form} set={set} isNew />
+      <PartyFields form={form} set={set} isNew supplier={type === "supplier"} />
     </Dialog>
   );
 }
@@ -168,9 +188,12 @@ export function NewPartyDialog({
 /** M6: only changed keys are sent; a rename renames the party's ledger too. */
 export function EditPartyDialog({
   party,
+  supplier = false,
   onClose,
 }: {
   party: PartyRow;
+  /** listed under Suppliers */
+  supplier?: boolean;
   onClose: () => void;
 }) {
   const update = useUpdateParty();
@@ -197,7 +220,7 @@ export function EditPartyDialog({
       busy={update.isPending}
       error={error}
     >
-      <PartyFields form={form} set={set} isNew={false} />
+      <PartyFields form={form} set={set} isNew={false} supplier={supplier} />
       <Notice>
         Changes apply to new entries; posted vouchers keep their details.
       </Notice>

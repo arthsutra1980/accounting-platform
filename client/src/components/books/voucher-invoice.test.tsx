@@ -5,7 +5,12 @@ import type { GstLine, Voucher } from "@/lib/api/types";
 import { $, button, click, host, mount, submit, type, unmount } from "@/test/dom";
 
 import { PostVoucher } from "./post-voucher";
-import { gstKind, IncompleteGstBadge, VoucherInvoice } from "./voucher-invoice";
+import {
+  gstKind,
+  IncompleteGstBadge,
+  ReverseChargeBadge,
+  VoucherInvoice,
+} from "./voucher-invoice";
 
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
@@ -118,6 +123,18 @@ describe("VoucherInvoice (plan 0018 A6)", () => {
 
   it("the badge is silent for complete / null status", async () => {
     await mount(<IncompleteGstBadge status={null} />);
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("E-C5: a reverse-charge purchase says so; the badge is silent otherwise", async () => {
+    await mount(
+      <VoucherInvoice voucher={{ ...PURCHASE, reverse_charge: true } as Voucher} typeCode="PURCHASE" />
+    );
+    expect(host.textContent).toContain("Reverse charge");
+    expect(host.textContent).toContain("Yes");
+    await mount(<ReverseChargeBadge on />);
+    expect($("[data-rcm]")!.textContent).toBe("Reverse charge");
+    await mount(<ReverseChargeBadge on={false} />);
     expect(host.innerHTML).toBe("");
   });
 

@@ -102,6 +102,11 @@ export interface EntryForm {
   originalInvoiceNo: string;
   originalInvoiceDate: string;
   noteReason: NoteReason | "";
+  /**
+   * Purchase (plan 0018 E-C3): the user's explicit choice, or null to follow
+   * the supplier's `reverse_charge_default` (then nothing is sent).
+   */
+  reverseCharge: boolean | null;
 }
 
 export function emptyEntryForm(type: EntryType, date: string): EntryForm {
@@ -126,6 +131,7 @@ export function emptyEntryForm(type: EntryType, date: string): EntryForm {
     originalInvoiceNo: "",
     originalInvoiceDate: "",
     noteReason: "",
+    reverseCharge: null,
   };
 }
 
@@ -141,6 +147,7 @@ function invoiceFields(form: EntryForm) {
   if (form.type === "purchase") {
     const no = form.partyInvoiceNo.trim();
     return {
+      ...(form.reverseCharge === null ? {} : { reverse_charge: form.reverseCharge }),
       ...(no ? { party_invoice_no: no } : {}),
       ...(form.partyInvoiceDate
         ? { party_invoice_date: form.partyInvoiceDate }
@@ -154,6 +161,15 @@ function invoiceFields(form: EntryForm) {
 /** A "Regular" supplier: has a GSTIN and is registered as Regular (A-reading 3). */
 export const isRegularSupplier = (p: PartyRow | undefined | null) =>
   !!p && !!p.gstin && p.registration_type === "Regular";
+
+/**
+ * Whether the purchase "Reverse charge" box shows ticked: the user's choice,
+ * else the supplier's default (E-C3), else forward charge.
+ */
+export const reverseChargeShown = (
+  form: Pick<EntryForm, "reverseCharge">,
+  supplier: PartyRow | undefined | null
+) => form.reverseCharge ?? !!supplier?.reverse_charge_default;
 
 export const INVOICE_REQUIRED_MESSAGE =
   "Enter the supplier's invoice no. and date before posting";

@@ -153,6 +153,28 @@ export const GSTR3B: Gstr3b = {
   itc_basis: "books",
 };
 
+/** Plan 0018 E-C7: one intra-state RCM freight purchase (10,000 @5%). */
+export const GSTR3B_RCM: Gstr3b = {
+  ...GSTR3B,
+  "3_1": {
+    ...GSTR3B["3_1"],
+    d: { taxable: "10000.00", igst: "0.00", cgst: "250.00", sgst: "250.00", cess: "0.00" },
+  },
+  "4": {
+    ...GSTR3B["4"],
+    a3: { igst: "0.00", cgst: "250.00", sgst: "250.00", cess: "0.00" },
+  },
+  "6_1": {
+    heads: GSTR3B["6_1"].heads.map((h) => ({
+      ...h,
+      rcm:
+        h.head === "IGST"
+          ? { liability: "0.00", cash: "0.00" }
+          : { liability: "250.00", cash: "250.00" },
+    })),
+  },
+};
+
 export const OUTPUT_REGISTER: Register = {
   period: "2026-05",
   rows: [

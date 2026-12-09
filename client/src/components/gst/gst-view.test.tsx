@@ -9,6 +9,7 @@ import {
   GSTR1,
   GSTR3B,
   MONTHLY,
+  GSTR3B_RCM,
   OUTPUT_REGISTER,
   QUARTERLY,
 } from "@/test/fixtures/gst";
@@ -201,7 +202,7 @@ describe("GSTR-3B tab", () => {
     // a figure the server left out reads as blank, not as zero
     expect(tableRows("3.1")[2].slice(1, 3)).toEqual(["₹5,000.00", ""]);
     expect(tableRows("4").map((r) => r[0])).toContain("Net ITC available");
-    expect(tableRows("4")[3].slice(1)).toEqual([
+    expect(tableRows("4")[4].slice(1)).toEqual([
       "₹2,000.00",
       "₹4,000.00",
       "₹4,000.00",
@@ -216,13 +217,29 @@ describe("GSTR-3B tab", () => {
   it("6.1 pays liability from credit, then cash, with the carry forward", async () => {
     await open();
     expect(tableRows("6.1")).toEqual([
-      ["IGST", "₹0.00", "₹0.00", "₹0.00", "₹0.00", "₹0.00", "₹0.00"],
-      ["CGST", "₹9,000.00", "₹2,000.00", "₹4,000.00", "₹0.00", "₹3,000.00", "₹0.00"],
-      ["SGST", "₹9,000.00", "₹0.00", "₹0.00", "₹4,000.00", "₹5,000.00", "₹0.00"],
+      // a pre-E server sends no `rcm`: blank, and total cash = cash
+      ["IGST", "₹0.00", "₹0.00", "₹0.00", "₹0.00", "₹0.00", "", "", "₹0.00", "₹0.00"],
+      ["CGST", "₹9,000.00", "₹2,000.00", "₹4,000.00", "₹0.00", "₹3,000.00", "", "", "₹3,000.00", "₹0.00"],
+      ["SGST", "₹9,000.00", "₹0.00", "₹0.00", "₹4,000.00", "₹5,000.00", "", "", "₹5,000.00", "₹0.00"],
     ]);
     expect($("a[data-xlsx]")!.getAttribute("href")).toContain(
       "/api/v1/gst/gstr3b.xlsx?period=2026-05"
     );
+  });
+
+  it("E-C7: 3.1(d) and 4(A)(3) carry the RCM figures; 6.1 adds the RCM cash and total cash", async () => {
+    vi.mocked(api.getGstr3b).mockResolvedValue(GSTR3B_RCM);
+    await open();
+    const d = tableRows("3.1")[3];
+    expect(d[0]).toContain("(d) Inward supplies (liable to reverse charge)");
+    expect(d.slice(1)).toEqual(["₹10,000.00", "₹0.00", "₹250.00", "₹250.00", "₹0.00"]);
+    const a3 = tableRows("4")[0];
+    expect(a3[0]).toContain("(A)(3)");
+    expect(a3.slice(1)).toEqual(["₹0.00", "₹250.00", "₹250.00", "₹0.00"]);
+    expect(tableRows("6.1")[1]).toEqual([
+      "CGST", "₹9,000.00", "₹2,000.00", "₹4,000.00", "₹0.00", "₹3,000.00",
+      "₹250.00", "₹250.00", "₹3,250.00", "₹0.00",
+    ]);
   });
 
   it("names the basis when reconciliation feeds the ITC", async () => {
@@ -247,6 +264,8 @@ describe("Registers", () => {
     expect(rows).toHaveLength(2);
     expect(rows[1][0]).toBe("CRN-0001");
     expect(rows[1].at(-1)).toBe("-₹11,800.00");
+    // E-C7 "Reverse charge" column (blank from a server without the field)
+    expect(rows[0][6]).toBe("");
     expect(totalsRow("output")).toContain("₹1,06,200.00");
     expect(totalsRow("output")).toContain("₹90,000.00");
   });
@@ -282,6 +301,22 @@ describe("Registers", () => {
     expect($("a[data-xlsx]")!.getAttribute("href")).toContain(
       "/api/v1/gst/registers/input.xlsx"
     );
+  });
+
+  it("E-C7: the input register shows Reverse charge Yes/No per row", async () => {
+    vi.mocked(api.getGstRegister).mockResolvedValue({
+      ...OUTPUT_REGISTER,
+      rows: [
+        { ...OUTPUT_REGISTER.rows[0], reverse_charge: true },
+        { ...OUTPUT_REGISTER.rows[0], voucher_id: "v-3", reverse_charge: false },
+      ],
+    });
+    await mount(<Harness start={P("tab=input")} />);
+    const head = [...host.querySelectorAll('[data-section="input"] thead th')].map(
+      (th) => th.textContent
+    );
+    expect(head).toContain("Reverse charge");
+    expect(tableRows("input").map((r) => r[6])).toEqual(["Yes", "No"]);
   });
 
   it("says so when nothing matches", async () => {
@@ -327,6 +362,25 @@ describe("Exceptions banner", () => {
     expect(rows[1].textContent).toContain("Purchase without invoice no.");
     await click(button("Hide list"));
     expect($("[data-exception]")).toBeNull();
+  });
+
+  it("E-C7: labels the reverse-charge supplier kind", async () => {
+    vi.mocked(api.getGstExceptions).mockResolvedValue([
+      {
+        voucher_id: "v-7",
+        number: "PUR-0007",
+        type: "Purchase",
+        date: "2026-05-10",
+        kind: "rcm_supplier_forward_charge",
+        message: "Freight from a GTA booked without reverse charge",
+        treatment: "included",
+      },
+    ]);
+    await mount(<Harness />);
+    await click(button("View list"));
+    expect($("tr[data-exception]")!.textContent).toContain(
+      "Reverse-charge supplier booked without reverse charge"
+    );
   });
 
   it("is on every tab", async () => {

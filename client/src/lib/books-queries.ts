@@ -233,6 +233,10 @@ export function useCreateLedger() {
       qc.setQueryData<Ledger[]>(key, (old) =>
         old ? [...old, outcome.ledger] : [outcome.ledger],
       );
+      // a supplier's reverse-charge default pre-ticks the purchase box (E-C4)
+      void qc.invalidateQueries({
+        queryKey: [...bookKeys.company(activeCompany?.id ?? null), "parties"],
+      });
       return qc.invalidateQueries({ queryKey: key });
     },
   });

@@ -20,7 +20,10 @@ import {
 } from "@/components/books/pills";
 import { PostVoucher } from "@/components/books/post-voucher";
 import { VoucherCorrections } from "@/components/books/voucher-corrections";
-import { VoucherInvoice } from "@/components/books/voucher-invoice";
+import {
+  ReverseChargeBadge,
+  VoucherInvoice,
+} from "@/components/books/voucher-invoice";
 import { VoucherNotes } from "@/components/books/voucher-notes";
 import { VoucherItems } from "@/components/books/voucher-items";
 import { VoucherJournal } from "@/components/books/voucher-journal";
@@ -87,6 +90,7 @@ export default function VoucherDetailPage() {
           <>
             {v.number ?? `Draft ${type?.toLowerCase() ?? ""} voucher`}
             <VoucherStatusPill voucher={v} />
+            <ReverseChargeBadge on={v.reverse_charge} />
           </>
         }
         aside={<BalancedBadge balanced={voucherTotals(v).balanced} />}

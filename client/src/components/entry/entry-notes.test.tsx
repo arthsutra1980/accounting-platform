@@ -346,6 +346,27 @@ describe("New entry — Credit / Debit note tabs (plan 0018 B4)", () => {
     expect(field("partyInvoiceNo")).toBeNull();
   });
 
+  it("a debit note shows Reverse charge read-only from its original and never sends it (E-C3)", async () => {
+    vi.mocked(api.getVoucher).mockImplementation(async (id) =>
+      id === "v-p2" ? ({ ...P0002, reverse_charge: true } as Voucher) : S0004
+    );
+    await mount({ initialType: "debit_note" });
+    choose("party", "l-sun");
+    await flush();
+    choose("againstVoucherId", "v-p2");
+    await flush();
+    choose("noteReason", "price_change");
+    await settle();
+    const box = field<HTMLInputElement>("reverseCharge")!;
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    expect(host.textContent).toContain("Follows the original invoice.");
+    expect(lastIntent()).not.toHaveProperty("reverse_charge");
+    // never on a credit note
+    await click(host.querySelector('[data-entry-type="credit_note"]'));
+    expect(field("reverseCharge")).toBeNull();
+  });
+
   it("opens linked and pre-filled when launched from the invoice (Issue credit note)", async () => {
     await mount({ initialAgainstId: "v-s4" });
     await flush();

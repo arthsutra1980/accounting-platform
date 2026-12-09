@@ -7,6 +7,7 @@ import { gstr3bXlsxUrl, type Gstr3b, type Money3b } from "@/lib/api";
 import { useGstr3b, useGstr3bRecon } from "@/lib/gst-queries";
 import { isNoReconRun } from "@/lib/gst-recon";
 import { statementRefusal } from "@/lib/masters";
+import { paiseToDecimal, sumPaise } from "@/lib/money";
 
 import { GstTable, XlsxLink } from "./parts";
 import type { Col } from "@/lib/gst";
@@ -38,6 +39,16 @@ const both = (label: string, books: Money3b | undefined, rec: Money3b | undefine
   r_sgst: rec?.sgst,
   r_cess: rec?.cess,
 });
+
+/**
+ * 6.1 total cash for a head (E-C7): forward-charge cash + the RCM cash, summed
+ * exactly; undefined when the server sent neither.
+ */
+export function totalCash(h: { cash?: string; rcm?: { cash?: string } }) {
+  if (h.cash === undefined && h.rcm?.cash === undefined) return undefined;
+  const sum = sumPaise([h.cash ?? "0.00", h.rcm?.cash ?? "0.00"]);
+  return sum === null ? undefined : paiseToDecimal(sum);
+}
 
 function Tables({ d, recon }: { d: Gstr3b; recon?: Gstr3b | null }) {
   const s31 = d["3_1"];
@@ -75,6 +86,8 @@ function Tables({ d, recon }: { d: Gstr3b; recon?: Gstr3b | null }) {
             M("r_cess", "Cess (reconciliation)"),
           ]}
           rows={[
+            // a3 is always books (E-C7), so both columns carry it
+            both("(A)(3) Inward supplies liable to reverse charge", s4?.a3, recon["4"]?.a3 ?? s4?.a3),
             both("(A)(5) All other ITC", s4?.a5, recon["4"]?.a5),
             both("(B)(2) ITC reversed — others (debit notes)", s4?.b2, recon["4"]?.b2),
             both("(D) Ineligible ITC", s4?.d, recon["4"]?.d),
@@ -88,6 +101,7 @@ function Tables({ d, recon }: { d: Gstr3b; recon?: Gstr3b | null }) {
           note="ITC as per books."
           cols={[T("label", "Details"), ...TAX4]}
           rows={[
+            line("(A)(3) Inward supplies liable to reverse charge", s4?.a3),
             line("(A)(5) All other ITC", s4?.a5),
             line("(B)(2) ITC reversed — others (debit notes)", s4?.b2),
             line("(D) Ineligible ITC", s4?.d),
@@ -114,8 +128,12 @@ function Tables({ d, recon }: { d: Gstr3b; recon?: Gstr3b | null }) {
           M("by_cgst", "Paid by CGST credit"),
           M("by_sgst", "Paid by SGST credit"),
           M("cash", "Paid in cash"),
+          M("rcm_liability", "Reverse charge payable"),
+          M("rcm_cash", "Reverse charge paid in cash"),
+          M("total_cash", "Total cash"),
           M("carry_forward", "Credit carried forward"),
         ]}
+        note="Reverse-charge tax is always paid in cash; ITC never sets it off."
         rows={heads.map((h) => ({
           head: h.head,
           liability: h.liability,
@@ -123,6 +141,9 @@ function Tables({ d, recon }: { d: Gstr3b; recon?: Gstr3b | null }) {
           by_cgst: h.paid_by?.cgst,
           by_sgst: h.paid_by?.sgst,
           cash: h.cash,
+          rcm_liability: h.rcm?.liability,
+          rcm_cash: h.rcm?.cash,
+          total_cash: totalCash(h),
           carry_forward: h.carry_forward,
         }))}
       />

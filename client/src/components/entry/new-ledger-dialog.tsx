@@ -38,7 +38,14 @@ export function expenseLedgerGroups(groups: AccountGroup[]): AccountGroup[] {
 /** The C3 body for what was typed — only the fields `kind` uses. */
 export function toCreateLedgerInput(
   kind: Kind,
-  values: { name: string; gstin: string; stateCode: string; groupId: string }
+  values: {
+    name: string;
+    gstin: string;
+    stateCode: string;
+    groupId: string;
+    /** supplier: usually under reverse charge (plan 0018 E-C4) */
+    rcm?: boolean;
+  }
 ): CreateLedgerInput {
   const input: CreateLedgerInput = { kind, name: values.name.trim() };
   if (kind === "customer" || kind === "supplier") {
@@ -46,6 +53,7 @@ export function toCreateLedgerInput(
     if (gstin) input.gstin = gstin;
     if (values.stateCode) input.state_code = values.stateCode;
   }
+  if (kind === "supplier" && values.rcm) input.reverse_charge_default = true;
   if (kind === "expense" && values.groupId)
     input.account_group_id = values.groupId;
   return input;
@@ -71,6 +79,7 @@ export function NewLedgerDialog({
     gstin: "",
     stateCode: "",
     groupId: "",
+    rcm: false,
   });
   const [error, setError] = useState<string | null>(null);
   const isParty = kind === "customer" || kind === "supplier";
@@ -151,6 +160,18 @@ export function NewLedgerDialog({
                 options={STATE_SELECT_OPTIONS}
               />
             </Field>
+            {kind === "supplier" && (
+              <label className="flex cursor-pointer items-start gap-2 text-[13px] text-fg">
+                <input
+                  type="checkbox"
+                  name="reverse_charge_default"
+                  checked={values.rcm}
+                  onChange={(e) => set({ rcm: e.target.checked })}
+                  className="mt-0.5"
+                />
+                Usually under reverse charge (e.g. GTA, legal services)
+              </label>
+            )}
           </>
         )}
         {kind === "expense" && (
