@@ -66,6 +66,16 @@ def _upload(client, data=PDF, name="inv.pdf", path="/api/v1/extract",
     return _post(client, path, (name, data, ctype))
 
 
+# The only xlsx upload since plan 0018 D6 retired /import/gstr2a.
+RECON_RUNS = "/api/v1/gst/recon/runs"
+
+
+def _recon_upload(client, data, name="b.xlsx"):
+    return client.post(RECON_RUNS, data={"period": "2026-05",
+                                         "source_kind": "gstr2a"},
+                       files={"file": (name, data, "application/octet-stream")})
+
+
 def _rows(engine, org_id, company_id):
     with make_session_factory(engine)() as s, s.begin():
         set_rls_context(s, org_id, company_id)
@@ -129,25 +139,6 @@ def test_images_are_stored_under_their_sniffed_type(client, engine, tenant,
     assert row.content_type == content_type
 
 
-def test_gstr2a_upload_is_retained_with_its_id(client, engine, tenant):
-    org_id, a, _b = tenant
-    data = _gstr2a_xlsx()
-    r = _upload(client, data, name="2a.xlsx", path="/api/v1/import/gstr2a")
-    (doc,) = after_extraction(client, r)
-    assert doc["status"] == "extracted"
-    assert doc["invoices"][0]["invoice_number"] == "G-1"
-    (row,) = _rows(engine, org_id, a)
-    assert str(row.id) == doc["id"] and row.kind == "gstr2a"
-    assert row.byte_size == len(data) and row.storage_ref.endswith(".xlsx")
-
-
-def test_unreadable_gstr2a_workbook_is_a_failed_document(client, tenant):
-    r = _upload(client, _xlsx(), name="2a.xlsx", path="/api/v1/import/gstr2a")
-    (doc,) = after_extraction(client, r)
-    assert doc["status"] == "failed"
-    assert doc["invoices"][0]["exceptions"][0]["code"] == "GSTR2A_NO_ROWS"
-
-
 def test_response_groups_invoices_by_document_in_upload_order(client, tenant):
     r = _post(client, "/api/v1/extract",
               ("one.pdf", PDF, "application/pdf"),
@@ -161,10 +152,9 @@ def test_response_groups_invoices_by_document_in_upload_order(client, tenant):
 
 def test_openapi_documents_the_upload_response(client):
     spec = client.get("/openapi.json").json()
-    for path in ("/api/v1/extract", "/api/v1/import/gstr2a"):
-        schema = spec["paths"][path]["post"]["responses"]["202"]["content"][
-            "application/json"]["schema"]
-        assert schema["$ref"].endswith("/UploadResultOut")
+    schema = spec["paths"]["/api/v1/extract"]["post"]["responses"]["202"][
+        "content"]["application/json"]["schema"]
+    assert schema["$ref"].endswith("/UploadResultOut")
 
 
 # --- refusals ----------------------------------------------------------------
@@ -173,8 +163,6 @@ def test_openapi_documents_the_upload_response(client):
     ("/api/v1/extract", b""),
     ("/api/v1/extract", b"MZ\x90\x00 executable"),
     ("/api/v1/extract", _xlsx()),                       # allowed type, wrong route
-    ("/api/v1/import/gstr2a", PDF),
-    ("/api/v1/import/gstr2a", _rezip(_xlsx(), {})[:40]),  # truncated zip
 ])
 def test_wrong_content_is_415_and_nothing_is_saved(client, engine, tenant,
                                                    path, data):
@@ -183,6 +171,22 @@ def test_wrong_content_is_415_and_nothing_is_saved(client, engine, tenant,
                 ctype="application/pdf")
     assert r.status_code == 415, r.text
     assert _rows(engine, org_id, a) == [] and _stored_files(client) == []
+
+
+@pytest.mark.parametrize("path", [
+    "/api/v1/import/gstr2a", "/api/v1/reconcile",
+    "/api/v1/export/recon-xlsx", "/api/v1/export/recon-pdf"])
+def test_v1_gstr2a_routes_are_gone(client, tenant, path):
+    """Plan 0018 D6 (D-C8): the v1 GSTR-2A import and reconcile are retired."""
+    r = _upload(client, _gstr2a_xlsx(), name="2a.xlsx", path=path)
+    assert r.status_code in (404, 405), r.text
+    assert _stored_files(client) == []
+
+
+def test_a_truncated_workbook_is_415_on_the_recon_upload(client, tenant):
+    r = _recon_upload(client, _rezip(_xlsx(), {})[:40])
+    assert r.status_code == 415, r.text
+    assert _stored_files(client) == []
 
 
 def test_a_plain_zip_is_not_an_xlsx():
@@ -221,9 +225,8 @@ def test_total_over_the_request_cap_is_413(client, tenant, limits):
     assert _post(client, "/api/v1/extract", one, one).status_code == 413
 
 
-@pytest.mark.parametrize("path", ["/api/v1/extract", "/api/v1/import/gstr2a"])
 @pytest.mark.parametrize("chunked", [False, True])
-def test_oversize_request_is_refused_before_parsing(client, monkeypatch, path,
+def test_oversize_request_is_refused_before_parsing(client, monkeypatch,
                                                     chunked):
     """The middleware cap: no sign-in or handler needed to turn it away, with a
     declared length or a chunked body."""
@@ -235,7 +238,7 @@ def test_oversize_request_is_refused_before_parsing(client, monkeypatch, path,
             b"filename=\"a.pdf\"\r\n\r\n" + b"%PDF-" + b"0" * 5000
             + b"\r\n--B--\r\n")
     content = iter([body[:500], body[500:]]) if chunked else body
-    r = client.post(path, content=content, headers={
+    r = client.post("/api/v1/extract", content=content, headers={
         "content-type": "multipart/form-data; boundary=B"})
     deps.get_settings.cache_clear()
     assert r.status_code == 413, r.text
@@ -246,14 +249,14 @@ def test_zip_bomb_is_refused(client, engine, tenant):
     org_id, a, _b = tenant
     bomb = _rezip(_xlsx(), {"xl/media/pad.bin": b"\0" * (20 * 1024 * 1024)})
     assert len(bomb) < 100_000
-    r = _upload(client, bomb, name="b.xlsx", path="/api/v1/import/gstr2a")
+    r = _recon_upload(client, bomb)
     assert r.status_code == 422 and "compression ratio" in r.text
     assert _rows(engine, org_id, a) == [] and _stored_files(client) == []
 
 
 def test_uncompressed_size_cap(client, tenant, limits):
     limits(max_xlsx_uncompressed_bytes=100)
-    r = _upload(client, _xlsx(), name="b.xlsx", path="/api/v1/import/gstr2a")
+    r = _recon_upload(client, _xlsx())
     assert r.status_code == 422 and "too large" in r.text
 
 

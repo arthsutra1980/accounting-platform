@@ -7,7 +7,7 @@ every exporter, and compares the artifacts across versions.
 Artifacts compared (all deterministic — no run-time dates in the content):
   - masters.xml / vouchers.xml        (text, byte-for-byte)
   - masters.xlsx / vouchers.xlsx      (as a cell grid per sheet)
-  - reconcile(batch)                  (the ReconSummary JSON)
+(The v1 reconcile summary was dropped with plan 0018 D6, which retired it.)
 
 Usage:
   # golden captured from v1 (run with v1 on PYTHONPATH):
@@ -43,20 +43,18 @@ FIXTURES = json.loads((HERE / "fixtures.json").read_text())
 
 
 def _modules(version: str):
-    """Import the classify + exporters + reconcile for the requested version."""
+    """Import the classify + exporters for the requested version."""
     if version == "v1":
         import app.classify as classify_mod
         import app.excel_export as excel
         import app.xml_export as xml
-        import app.reconcile as reconcile_mod
         from app.models import Invoice
     else:
         import app.domain.classify as classify_mod
         import app.domain.excel_export as excel
         import app.domain.xml_export as xml
-        import app.domain.reconcile as reconcile_mod
         from shared.models import Invoice
-    return classify_mod.classify, excel, xml, reconcile_mod.reconcile, Invoice
+    return classify_mod.classify, excel, xml, Invoice
 
 
 def _cell(v):
@@ -73,14 +71,13 @@ def _xlsx_cells(data: bytes) -> dict:
 
 
 def artifacts(version: str) -> dict:
-    classify, excel, xml, reconcile, Invoice = _modules(version)
+    classify, excel, xml, Invoice = _modules(version)
     invs = [classify(Invoice.model_validate(d)) for d in FIXTURES]
     return {
         "masters.xml": xml.build_masters_xml(invs),
         "vouchers.xml": xml.build_vouchers_xml(invs),
         "masters_xlsx_cells": _xlsx_cells(excel.build_masters_workbook(invs)),
         "vouchers_xlsx_cells": _xlsx_cells(excel.build_vouchers_workbook(invs)),
-        "reconcile": reconcile(invs).model_dump(),
     }
 
 
@@ -88,7 +85,7 @@ def _write(d: Path, arts: dict) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for name in ("masters.xml", "vouchers.xml"):
         (d / name).write_text(arts[name])
-    for name in ("masters_xlsx_cells", "vouchers_xlsx_cells", "reconcile"):
+    for name in ("masters_xlsx_cells", "vouchers_xlsx_cells"):
         (d / f"{name}.json").write_text(json.dumps(arts[name], indent=2, sort_keys=True))
 
 
@@ -102,7 +99,7 @@ def _check(d: Path, arts: dict) -> int:
             print(f"  MISMATCH {name}"); failures += 1
         else:
             print(f"  ok  {name} ({len(arts[name])} chars)")
-    for name in ("masters_xlsx_cells", "vouchers_xlsx_cells", "reconcile"):
+    for name in ("masters_xlsx_cells", "vouchers_xlsx_cells"):
         if arts[name] != load_json(name):
             print(f"  MISMATCH {name}"); failures += 1
         else:

@@ -401,7 +401,7 @@ def test_an_empty_reading_is_422_with_status_unchanged(client, engine, env,
 def test_a_gstr2a_document_is_refused(client, engine, env):
     reading = extraction_payload([_reading(source="gstr2a")])
     for fields in (
-            # what /import/gstr2a stores
+            # what the retired v1 GSTR-2A import stored (D6)
             {"kind": "gstr2a", "status": "extracted",
              "extraction_json": reading},
             # 2A rows mislabelled as an invoice document

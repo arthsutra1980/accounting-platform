@@ -28,7 +28,7 @@ class UploadedDocumentOut(BaseModel):
 
 
 class UploadResultOut(BaseModel):
-    """Response of ``/extract`` and ``/import/gstr2a``, in upload order."""
+    """Response of ``/extract``, in upload order."""
     documents: List[UploadedDocumentOut]
 
 

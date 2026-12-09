@@ -9,7 +9,7 @@ How to run, configure and operate the ingestion pipeline built in plan 0007. For
 > **has not been run end to end.** The staging run is pending the operator's choice of host. Read
 > [Not yet verified](#not-yet-verified) before relying on it.
 
-> **Client dependency:** `POST /extract` and `POST /import/gstr2a` now answer `202` with `queued`
+> **Client dependency:** `POST /extract` now answers `202` with `queued`
 > documents and no invoices. The web client does not handle this yet (plan 0007 step E.1 is open).
 > Do not deploy this backend to users until a client that polls `GET /documents` ships with it.
 

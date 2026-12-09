@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.deps import get_settings
 
-UPLOAD_PATHS = frozenset({"/api/v1/extract", "/api/v1/import/gstr2a"})
+UPLOAD_PATHS = frozenset({"/api/v1/extract"})
 # Multipart boundaries and part headers on top of the file bytes.
 _MULTIPART_ALLOWANCE = 1024 * 1024
 _TOO_LARGE = "Upload is too large"

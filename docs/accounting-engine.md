@@ -192,9 +192,8 @@ because each file is its own job.
 
 ## Documents: upload and review
 
-`POST /api/v1/extract` (PDF, PNG, JPEG) and `/api/v1/import/gstr2a` (XLSX) check each file by its
-bytes and keep the original (see [storage](#documents-storage)). Both answer `202` with one entry per
-file. A new document is `queued` with no invoices; poll `GET /documents`, then read
+`POST /api/v1/extract` (PDF, PNG, JPEG) checks each file by its bytes and keeps the original (see
+[storage](#documents-storage)). It answers `202` with one entry per file. A new document is `queued` with no invoices; poll `GET /documents`, then read
 `GET /documents/{id}`:
 
 ```json
@@ -205,8 +204,10 @@ Both changes (a flat invoice array replaced by this shape, then `200` with readi
 `202`) are **breaking** for clients. Snapshot:
 [openapi-documents.json](api/openapi-documents.json).
 
-**GSTR-2A is never booked.** `/import/gstr2a` rows are reconciliation input, matched against the
-purchase register by `/reconcile`; booking them would count those purchases twice. The bridge answers
+**GSTR-2A is never booked.** GSTR-2A files go to `POST /api/v1/gst/recon/runs` (plan 0018 D), which
+matches them against the purchase register; booking them would count those purchases twice. The v1
+`/import/gstr2a` and `/reconcile` were retired in plan 0018 D6; documents of kind `gstr2a` stored
+before that stay readable. The bridge answers
 `422` for a document of any kind but `invoice`, or one whose reading holds a `gstr2a` row.
 
 **Duplicate uploads.** When a company sends `/extract` a file it already holds (same SHA-256,

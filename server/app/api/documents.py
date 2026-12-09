@@ -1,4 +1,8 @@
-"""Extraction, GSTR-2A import, reconciliation and recompute endpoints.
+"""Extraction and recompute endpoints.
+
+The v1 GSTR-2A import and ``/reconcile`` were retired in plan 0018 D6 (D-C8);
+GSTR-2A files now go to ``/gst/recon/runs``. Documents of kind ``gstr2a`` stored
+before that stay readable here.
 
 Made tenant-aware (B4): every request runs under the active company (RLS +
 ``use_company`` so classify/exporters post into that company's books, never the
@@ -42,7 +46,6 @@ from app.deps import (get_account_group_repo, get_blob_storage,
                       get_voucher_repo, get_voucher_type_repo)
 from app.domain import document_status, upload_types
 from app.domain.config import CompanyConfig, use_company
-from app.domain.reconcile import reconcile
 from app.ports import dto
 from app.ports.blob_storage import BlobStorage, BlobStorageError
 from app.ports.session_store import SessionData
@@ -71,7 +74,6 @@ WriteCtx = Annotated[SessionData, Depends(tenant_context)]
 _STALE_MINUTES = int(extraction_job.STALE_AFTER.total_seconds() // 60)
 _FILENAME_MAX = 512                              # documents.filename
 _INVOICE_TYPES = (upload_types.PDF, upload_types.PNG, upload_types.JPG)
-_GSTR2A_TYPES = (upload_types.XLSX,)
 
 
 @dataclass(frozen=True)
@@ -214,42 +216,6 @@ def extract(company: Company, session: WriteCtx,
         for digest, repeat in zip(digests, repeats)]
     return JSONResponse({"documents": entries},
                         status_code=status.HTTP_202_ACCEPTED)
-
-
-# ---- GSTR-2A import (SOP 11.3) ---------------------------------------------
-@router.post("/import/gstr2a", response_model=UploadResultOut,
-             status_code=status.HTTP_202_ACCEPTED, responses=_UPLOAD_ERRORS)
-def import_gstr2a(company: Company, session: WriteCtx,
-                  _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
-                  docs=Depends(get_document_repo),
-                  blobs: BlobStorage = Depends(get_blob_storage),
-                  on_rollback=Depends(get_on_rollback),
-                  on_commit=Depends(get_on_commit),
-                  task_queue: TaskQueue = Depends(get_task_queue),
-                  settings: Settings = Depends(get_settings),
-                  files: List[UploadFile] = File(...)):
-    """Accept GSTR-2A Excel downloads and queue them to be read into money-only
-    purchase rows. They are reconciliation input (``/reconcile``) and are never
-    bridged into vouchers.
-
-    **Response changed (plan 0007):** now 202 with ``status: "queued"`` and
-    empty ``invoices``; poll ``GET /documents`` (``duplicate`` is always false
-    here)."""
-    uploads = _read_uploads(files, _GSTR2A_TYPES, settings)
-    return JSONResponse(
-        {"documents": _queue_uploads(
-            docs, blobs, on_rollback, on_commit, task_queue, session, uploads,
-            kind="gstr2a")},
-        status_code=status.HTTP_202_ACCEPTED)
-
-
-# ---- GSTR-2A vs books reconciliation (SOP 12) ------------------------------
-@router.post("/reconcile")
-def reconcile_batch(batch: InvoiceBatch, company: Company,
-                    _ctx: WriteCtx,
-                    _perm=Depends(require_permission(authz.DOCUMENTS_READ))):
-    with use_company(company):
-        return JSONResponse(reconcile(batch.invoices).model_dump())
 
 
 # ---- recompute after edits -------------------------------------------------
