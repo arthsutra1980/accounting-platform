@@ -66,9 +66,15 @@ ENGINE_TABLES = (
     # plan 0015 — stock groups
     "stock_groups",
     # plan 0018 — per (rate, HSN) GST detail of sales/purchase vouchers
-    "voucher_gst_lines")
+    "voucher_gst_lines",
+    # plan 0018 D — saved GST reconciliation runs (all write-once)
+    "gst_recon_runs", "gst_recon_portal_rows", "gst_recon_results",
+    "gst_recon_actions")
+_RECON_TABLES = ("gst_recon_runs", "gst_recon_portal_rows",
+                 "gst_recon_results", "gst_recon_actions")
 # voucher_gst_lines: frozen once its voucher is posted (the fixture posts one)
-_IMMUTABLE = ("ledger_entries", "stock_entries", "voucher_gst_lines")
+_IMMUTABLE = ("ledger_entries", "stock_entries",
+              "voucher_gst_lines") + _RECON_TABLES
 # every table under tenant RLS: the engine's, plus the documents they come from
 TENANT_TABLES = ENGINE_TABLES + ("documents",)
 
@@ -173,12 +179,42 @@ def _populate(db, org_id, company_id):
         source_document_id=None, actor_user_id=None)
     group = repo.SqlAccountGroupRepo(db).get(control.account_group_id)
     period = repo.SqlFinancialPeriodRepo(db).find(fy.id, 1)
+    _recon_run(db, org_id, company_id, posted.id)
     return SimpleNamespace(
         company_id=company_id, fy=fy, period=period, group=group,
         control=control, party_id=control.party_id, journal_type=journal_type,
         draft=draft, posted=posted, document_id=document.id,
         lines=h.balanced_lines(
             led, coa.CODE_SUNDRY_DEBTORS, coa.CODE_OUTPUT_CGST))
+
+
+def _recon_run(db, org_id, company_id, voucher_id):
+    """plan 0018 D: one saved reconciliation run with a portal row, a result
+    pairing it with the posted purchase, and an action."""
+    from app.adapters.persistence import models as m
+    run = m.GstReconRun(
+        org_id=org_id, company_id=company_id, period="2026-04",
+        period_from=dt.date(2026, 4, 1), period_to=dt.date(2026, 4, 30),
+        source_kind="gstr2a", file_name="2a.xlsx", file_ref="local:x",
+        file_sha256=_SHA, config={}, status="ready", counts={})
+    db.add(run)
+    db.flush()
+    row = m.GstReconPortalRow(
+        org_id=org_id, company_id=company_id, run_id=run.id, row_no=1,
+        doc_type="invoice", supplier_gstin="21AAAAA0000A1Z5", doc_no="INV-1",
+        doc_no_norm="INV1", lines=[])
+    db.add(row)
+    db.flush()
+    result = m.GstReconResult(
+        org_id=org_id, company_id=company_id, run_id=run.id,
+        portal_row_id=row.id, voucher_id=voucher_id, outcome="suggested",
+        match_kind="suggested")
+    db.add(result)
+    db.flush()
+    db.add(m.GstReconAction(
+        org_id=org_id, company_id=company_id, run_id=run.id,
+        result_id=result.id, action="accept"))
+    db.flush()
 
 
 @pytest.fixture()

@@ -1110,3 +1110,180 @@ class AuditLog(Base):
     reason: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# ---------------------------------------------------------------------------
+# GST purchase reconciliation (plan 0018 D, contract D-C1, ADR-0039). Saved runs:
+# the uploaded portal file's parsed documents, the matcher's results and the
+# user's actions. Every table carries org_id + company_id under RLS, and all
+# four are write-once: a BEFORE UPDATE OR DELETE trigger raises (migration
+# b7d4e2a9c6f1). A result's current state is its latest action.
+# ---------------------------------------------------------------------------
+class GstReconRun(Base):
+    """One reconciliation run: one uploaded portal file for one period."""
+
+    __tablename__ = "gst_recon_runs"
+    __table_args__ = (
+        UniqueConstraint("company_id", "id",
+                         name="uq_gst_recon_runs_company_id_id"),
+        CheckConstraint("source_kind IN ('gstr2a', 'gstr2b')",
+                        name="source_kind"),
+        CheckConstraint("status IN ('ready', 'failed')", name="status"),
+        CheckConstraint("period_from <= period_to", name="period_range"),
+        Index("ix_gst_recon_runs_company_period", "company_id", "period",
+              "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    period: Mapped[str] = mapped_column(String(16), nullable=False)
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_ref: Mapped[str] = mapped_column(String(1024), nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    config: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    error: Mapped[Optional[str]] = mapped_column(Text)
+    counts: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class GstReconPortalRow(Base):
+    """One parsed portal document (invoice / credit note / debit note) of a
+    run, with its per-rate lines."""
+
+    __tablename__ = "gst_recon_portal_rows"
+    __table_args__ = (
+        UniqueConstraint("company_id", "id",
+                         name="uq_gst_recon_portal_rows_company_id_id"),
+        UniqueConstraint("run_id", "row_no",
+                         name="uq_gst_recon_portal_rows_run_row_no"),
+        ForeignKeyConstraint(
+            ["company_id", "run_id"],
+            ["gst_recon_runs.company_id", "gst_recon_runs.id"],
+            name="fk_gst_recon_portal_rows_company_run", ondelete="RESTRICT"),
+        CheckConstraint(
+            "doc_type IN ('invoice', 'credit_note', 'debit_note')",
+            name="doc_type"),
+        Index("ix_gst_recon_portal_rows_company_run", "company_id", "run_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    run_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                              nullable=False)
+    row_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    sheet: Mapped[Optional[str]] = mapped_column(String(64))
+    doc_type: Mapped[str] = mapped_column(String(12), nullable=False)
+    supplier_gstin: Mapped[str] = mapped_column(String(32), nullable=False)
+    supplier_name: Mapped[Optional[str]] = mapped_column(String(256))
+    doc_no: Mapped[str] = mapped_column(String(64), nullable=False)
+    doc_no_norm: Mapped[str] = mapped_column(String(64), nullable=False)
+    doc_date: Mapped[Optional[date]] = mapped_column(Date)
+    doc_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2))
+    place_of_supply: Mapped[Optional[str]] = mapped_column(String(2))
+    reverse_charge: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+    lines: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    itc_available: Mapped[Optional[bool]] = mapped_column(Boolean)
+    itc_reason: Mapped[Optional[str]] = mapped_column(Text)
+    filing_period: Mapped[Optional[str]] = mapped_column(String(16))
+    filing_date: Mapped[Optional[date]] = mapped_column(Date)
+    flags: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+
+
+class GstReconResult(Base):
+    """One pairing (portal row ↔ voucher) or orphan of a run."""
+
+    __tablename__ = "gst_recon_results"
+    __table_args__ = (
+        UniqueConstraint("company_id", "id",
+                         name="uq_gst_recon_results_company_id_id"),
+        ForeignKeyConstraint(
+            ["company_id", "run_id"],
+            ["gst_recon_runs.company_id", "gst_recon_runs.id"],
+            name="fk_gst_recon_results_company_run", ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["company_id", "portal_row_id"],
+            ["gst_recon_portal_rows.company_id", "gst_recon_portal_rows.id"],
+            name="fk_gst_recon_results_company_portal_row",
+            ondelete="RESTRICT"),
+        CheckConstraint(
+            "outcome IN ('matched', 'amount_mismatch', 'missing_in_portal', "
+            "'missing_in_books', 'suggested')", name="outcome"),
+        CheckConstraint(
+            "match_kind IS NULL OR match_kind IN "
+            "('exact', 'normalised', 'suggested')", name="match_kind"),
+        CheckConstraint("portal_row_id IS NOT NULL OR voucher_id IS NOT NULL",
+                        name="has_side"),
+        Index("ix_gst_recon_results_company_run", "company_id", "run_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    run_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                              nullable=False)
+    portal_row_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True))
+    voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="RESTRICT"),
+        index=True)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)
+    match_kind: Mapped[Optional[str]] = mapped_column(String(12))
+    diffs: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    flags: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+
+
+class GstReconAction(Base):
+    """One user action on a result (append-only)."""
+
+    __tablename__ = "gst_recon_actions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "run_id"],
+            ["gst_recon_runs.company_id", "gst_recon_runs.id"],
+            name="fk_gst_recon_actions_company_run", ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["company_id", "result_id"],
+            ["gst_recon_results.company_id", "gst_recon_results.id"],
+            name="fk_gst_recon_actions_company_result", ondelete="RESTRICT"),
+        CheckConstraint(
+            "action IN ('accept', 'reject', 'resolve', 'ignore', 'link')",
+            name="action"),
+        CheckConstraint("action <> 'link' OR voucher_id IS NOT NULL",
+                        name="link_voucher"),
+        Index("ix_gst_recon_actions_company_run", "company_id", "run_id",
+              "at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = _TenantColumns.org_fk()
+    company_id: Mapped[uuid.UUID] = _TenantColumns.company_fk()
+    run_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                              nullable=False)
+    result_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                                 nullable=False)
+    action: Mapped[str] = mapped_column(String(8), nullable=False)
+    voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("vouchers.id", ondelete="RESTRICT"),
+        index=True)
+    note: Mapped[Optional[str]] = mapped_column(Text)
+    actor: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id"))
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=text("clock_timestamp()"))
