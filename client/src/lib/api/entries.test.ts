@@ -6,7 +6,9 @@ import {
   createLedger,
   listAccountGroups,
   listLedgers,
+  listVouchers,
   previewEntry,
+  updateVoucherInvoice,
 } from "@/lib/api";
 import type { EntryIntent } from "@/lib/api/types";
 import {
@@ -87,5 +89,40 @@ describe("entry API (plan 0009 contract v1)", () => {
     );
     expect(err.status).toBe(409);
     expect(err.message).toBe("A ledger named Cash already exists");
+  });
+});
+
+describe("invoice identity API (plan 0018 A-C2/A-C5)", () => {
+  it("listVouchers sends status and invoice_no only when set", async () => {
+    const fetch = vi
+      .fn()
+      .mockImplementation(async () => json(200, { vouchers: [] }));
+    vi.stubGlobal("fetch", fetch);
+    await listVouchers();
+    expect(fetch.mock.calls[0][0]).toMatch(/\/api\/v1\/vouchers$/);
+    await listVouchers("draft", " AT/001 ");
+    expect(fetch.mock.calls[1][0]).toMatch(
+      /\/api\/v1\/vouchers\?status=draft&invoice_no=AT%2F001$/
+    );
+    await listVouchers(undefined, "  ");
+    expect(fetch.mock.calls[2][0]).toMatch(/\/api\/v1\/vouchers$/);
+  });
+
+  it("updateVoucherInvoice PUTs only the given keys and unwraps the voucher", async () => {
+    const fetch = mockFetch(200, { voucher: ENTRY_DRAFT });
+    expect(
+      await updateVoucherInvoice("v-new", { party_invoice_no: "AT/001" })
+    ).toEqual(ENTRY_DRAFT);
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toMatch(/\/api\/v1\/vouchers\/v-new$/);
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body)).toEqual({ party_invoice_no: "AT/001" });
+  });
+
+  it("a 409 (not a draft) is a refusal the caller can show", async () => {
+    mockFetch(409, { detail: "Only a draft can be edited" });
+    await expect(
+      updateVoucherInvoice("v-new", { external_invoice_no: "" })
+    ).rejects.toMatchObject({ status: 409 });
   });
 });

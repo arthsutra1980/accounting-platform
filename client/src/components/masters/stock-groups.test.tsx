@@ -1,3 +1,4 @@
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "@/lib/api";
@@ -9,6 +10,7 @@ import {
   choose,
   click,
   field,
+  flush,
   host,
   mount,
   submit,
@@ -16,6 +18,7 @@ import {
   unmount,
 } from "@/test/dom";
 
+import { NewStockGroupDialog } from "./stock-group-dialogs";
 import { StockGroupsView } from "./stock-groups";
 import { StockItemsView } from "./stock-items";
 
@@ -163,6 +166,47 @@ describe("Stock groups page (plan 0015 B8)", () => {
   });
 });
 
+describe("NewStockGroupDialog onCreated (plan 0017 FE1)", () => {
+  it("hands the created group to onCreated, then closes", async () => {
+    const created = { ...SG1_GROUPS[2], id: "sg-new", name: "Wire" };
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(created);
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    await mount(
+      <NewStockGroupDialog
+        groups={SG1_GROUPS}
+        onCreated={onCreated}
+        onClose={onClose}
+      />
+    );
+    await type("name", "Wire");
+    await submit(dialogForm());
+    expect(onCreated).toHaveBeenCalledWith(created);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't call onCreated when the create is refused", async () => {
+    const said = "A stock group named \"Wire\" already exists";
+    vi.mocked(api.createStockGroup).mockRejectedValueOnce(
+      new ApiError(said, 409, said)
+    );
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    await mount(
+      <NewStockGroupDialog
+        groups={SG1_GROUPS}
+        onCreated={onCreated}
+        onClose={onClose}
+      />
+    );
+    await type("name", "Wire");
+    await submit(dialogForm());
+    expect(alertText()).toBe(said);
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
 describe("Stock item dialog: group (plan 0015 B8)", () => {
   const openNew = async () => {
     await mount(<StockItemsView />);
@@ -222,6 +266,142 @@ describe("Stock item dialog: group (plan 0015 B8)", () => {
     await submit(dialogForm());
     expect(api.updateStockItem).toHaveBeenCalledWith("si-monitor", {
       group_id: "sg-flat",
+    });
+  });
+});
+
+describe("Stock item dialog: + New group (plan 0017)", () => {
+  const dialogs = () => [
+    ...host.querySelectorAll<HTMLElement>('[role="dialog"]'),
+  ];
+  const top = () => dialogs().at(-1)!;
+  const inTop = <T extends HTMLElement>(name: string) =>
+    top().querySelector<T>(`[name="${name}"]`)!;
+  const pick = async (name: string, v: string) => {
+    const el = inTop<HTMLSelectElement>(name);
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value"
+      )!.set!.call(el, v);
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  };
+  const created = (over: object) => ({
+    id: "sg-new",
+    parent_id: null,
+    name: "X",
+    hsn_sac: null,
+    gst_rate: null,
+    item_count: 0,
+    child_count: 0,
+    ...over,
+  });
+  const newGroup = async (name: string) => {
+    await click(button("＋ New group"));
+    await type(inTop<HTMLInputElement>("name"), name);
+  };
+  const createGroup = () => submit(top().querySelector("form"));
+  const openAdd = async () => {
+    await mount(<StockItemsView />);
+    await click(button("Add item"));
+    await type("name", "Angle 40mm");
+  };
+
+  it("(a) selects the new group and fills its HSN / GST", async () => {
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(
+      created({ hsn_sac: "7208", gst_rate: "18" })
+    );
+    await openAdd();
+    await newGroup("X");
+    await type(inTop<HTMLInputElement>("hsn_sac"), "7208");
+    await pick("gst_rate", "18");
+    await createGroup();
+    expect(dialogs()).toHaveLength(1);
+    expect(value("group_id")).toBe("sg-new");
+    expect([value("hsn_sac"), value("gst_rate")]).toEqual(["7208", "18"]);
+  });
+
+  it("(b) a group with blank HSN / GST inherits its parent's", async () => {
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(
+      created({ name: "Rods", parent_id: "sg-steel" })
+    );
+    await openAdd();
+    await newGroup("Rods");
+    await pick("parent_id", "sg-steel");
+    await createGroup();
+    expect(value("group_id")).toBe("sg-new");
+    expect([value("hsn_sac"), value("gst_rate")]).toEqual(["7216", "12"]);
+  });
+
+  it("(c) keeps what was typed before opening", async () => {
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(created({}));
+    await openAdd();
+    await type("reorder_level", "5");
+    await newGroup("X");
+    await createGroup();
+    expect(value("name")).toBe("Angle 40mm");
+    expect(value("reorder_level")).toBe("5");
+  });
+
+  it("(d) Cancel and Escape close only the group dialog", async () => {
+    await openAdd();
+    await click(button("＋ New group"));
+    expect(dialogs()).toHaveLength(2);
+    act(() => {
+      top().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+    });
+    await flush();
+    expect(dialogs().map((d) => d.getAttribute("aria-label"))).toEqual([
+      "Add stock item",
+    ]);
+    await click(button("＋ New group"));
+    await click(button("Cancel", top()));
+    expect(dialogs()).toHaveLength(1);
+    expect(value("name")).toBe("Angle 40mm");
+  });
+
+  it("(e) a refused create shows in the group dialog; item untouched", async () => {
+    const said = 'A stock group named "Steel" already exists';
+    vi.mocked(api.createStockGroup).mockRejectedValueOnce(
+      new ApiError(said, 409, said)
+    );
+    await openAdd();
+    await newGroup("Steel");
+    await createGroup();
+    expect(dialogs()).toHaveLength(2);
+    expect(top().querySelector('[role="alert"]')?.textContent).toBe(said);
+    expect(value("group_id")).toBe("");
+    expect(value("name")).toBe("Angle 40mm");
+  });
+
+  it("the form never nests: the group dialog is a sibling", async () => {
+    await openAdd();
+    await click(button("＋ New group"));
+    expect(host.querySelectorAll("form form")).toHaveLength(0);
+    expect(dialogs()[0].contains(dialogs()[1])).toBe(false);
+  });
+
+  it("FE4 edit: selects the new group, no HSN / GST refill, sends group_id", async () => {
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(
+      created({ hsn_sac: "7208", gst_rate: "18" })
+    );
+    await mount(<StockItemsView />);
+    await click(
+      host.querySelector<HTMLElement>('button[aria-label="Edit LED Monitor 24in"]')
+    );
+    await newGroup("X");
+    await type(inTop<HTMLInputElement>("hsn_sac"), "7208");
+    await createGroup();
+    expect(dialogs()).toHaveLength(1);
+    expect(value("group_id")).toBe("sg-new");
+    expect([value("hsn_sac"), value("gst_rate")]).toEqual(["8528", "18"]);
+    await submit(dialogForm());
+    expect(api.updateStockItem).toHaveBeenCalledWith("si-monitor", {
+      group_id: "sg-new",
     });
   });
 });

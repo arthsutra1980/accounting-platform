@@ -2,8 +2,10 @@ import { Loader2, OctagonAlert, TriangleAlert } from "lucide-react";
 
 import { Amount } from "@/components/books/amount";
 import { BalancedBadge } from "@/components/books/pills";
+import { GstLinesTable } from "@/components/books/gst-lines";
 import type {
   BalanceCheck,
+  EntryGst,
   EntryPreview,
   EntryPreviewItem,
   StockCheck,
@@ -76,6 +78,8 @@ export function EntryPreviewTable({ preview }: { preview: EntryPreview }) {
       {preview.note && (
         <p className="text-[12.5px] text-muted">{preview.note}</p>
       )}
+      <GstBreakdown gst={preview.gst} />
+      <GstWarnings warnings={preview.gst_warnings ?? []} />
       <BalanceChecks checks={preview.balance_checks ?? []} />
       <StockChecks checks={preview.stock_checks ?? []} />
     </div>
@@ -129,6 +133,44 @@ function PreviewItems({
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** Plan 0018 A-C1 `gst`: place of supply, party GSTIN and per-rate/HSN lines, as sent. */
+export function GstBreakdown({ gst }: { gst: EntryGst | null | undefined }) {
+  if (!gst) return null;
+  return (
+    <div data-gst-breakdown className="space-y-1.5">
+      <p className="text-[12.5px] text-muted">
+        Place of supply:{" "}
+        <b className="text-fg">
+          {gst.place_of_supply_name ?? gst.place_of_supply ?? "—"}
+        </b>
+        {gst.place_of_supply_name && gst.place_of_supply
+          ? ` (${gst.place_of_supply})`
+          : ""}
+        {" · "}Party GSTIN:{" "}
+        <b className="tabular text-fg">{gst.party_gstin ?? "Unregistered"}</b>
+      </p>
+      <GstLinesTable lines={gst.lines} label="Preview GST" />
+    </div>
+  );
+}
+
+/** Plan 0018 `gst_warnings`: informing notes (e.g. invoice no. needed to post). */
+export function GstWarnings({ warnings }: { warnings: string[] }) {
+  if (warnings.length === 0) return null;
+  return (
+    <ul className="space-y-1.5">
+      {warnings.map((w) => (
+        <li key={w} data-gst-warning>
+          <p className="flex gap-2 rounded-lg bg-warning-bg px-3 py-2 text-[13px] text-warning-fg">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+            <span>{w}</span>
+          </p>
+        </li>
+      ))}
+    </ul>
   );
 }
 

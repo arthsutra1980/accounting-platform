@@ -142,6 +142,16 @@ export function partyName(
   return null;
 }
 
+/**
+ * Plan 0018 A7: the invoice no. worth a column — a purchase's supplier no., or
+ * a sale's external no. A sale with none shows our own number, which already
+ * has its column, so it reads as nothing here.
+ */
+export const listInvoiceNo = (v: {
+  invoice_no?: string | null;
+  number?: string | null;
+}): string | null => (v.invoice_no && v.invoice_no !== v.number ? v.invoice_no : null);
+
 // ——— reviewed reading ———————————————————————————————————————————————
 
 /** Only the printed facts; the server recomputes tax, journal and warnings. */

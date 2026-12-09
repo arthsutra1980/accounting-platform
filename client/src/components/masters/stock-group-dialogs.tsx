@@ -94,9 +94,12 @@ function useForm(initial: StockGroupForm) {
 export function NewStockGroupDialog({
   groups,
   onClose,
+  onCreated,
 }: {
   groups: StockGroup[];
   onClose: () => void;
+  /** called with the created group just before the dialog closes */
+  onCreated?: (group: StockGroup) => void;
 }) {
   const create = useCreateStockGroup();
   const [form, set] = useForm(stockGroupForm());
@@ -107,7 +110,11 @@ export function NewStockGroupDialog({
     if (problem) return setError(problem);
     setError(null);
     create.mutate(stockGroupInput(form), {
-      onSuccess: (o) => (o.kind === "refused" ? setError(o.message) : onClose()),
+      onSuccess: (o) => {
+        if (o.kind === "refused") return setError(o.message);
+        onCreated?.(o.value);
+        onClose();
+      },
     });
   }
 

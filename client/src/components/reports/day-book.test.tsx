@@ -93,6 +93,7 @@ describe("Day Book (plan 0014, Fixture A)", () => {
       "1-Apr-2026",
       "OB0001",
       "Opening Balance",
+      "—",
       "Opening balances",
       "",
       "₹90,000.00",
@@ -101,11 +102,12 @@ describe("Day Book (plan 0014, Fixture A)", () => {
       "10-Nov-2026",
       "S0001",
       "Sales",
+      "—",
       "Acme Traders18 × LED Monitor 24in",
       "",
       "₹2,54,880.00",
     ]);
-    expect(cells().map((c) => c[4])).toEqual([
+    expect(cells().map((c) => c[5])).toEqual([
       "",
       "",
       "",
@@ -120,10 +122,17 @@ describe("Day Book (plan 0014, Fixture A)", () => {
     expect($('nav[aria-label="Pages"]')).toBeNull();
   });
 
+  it("shows the supplier's invoice no. for a purchase, nothing for a sale on our own number (plan 0018 A7)", async () => {
+    await mount(<Harness />);
+    const col = host.querySelector('table[aria-label="Day book"] th:nth-child(4)')!;
+    expect(col.textContent).toBe("Invoice no.");
+    expect(cells().map((c) => c[3])).toEqual(["—", "AT/001", "—", "—", "—"]);
+  });
+
   it("marks a reversal pair and counts several parties", async () => {
     get().mockResolvedValue(R1_REVERSAL);
     await mount(<Harness />);
-    expect(cells().map((c) => [c[3], c[4]])).toEqual([
+    expect(cells().map((c) => [c[4], c[5]])).toEqual([
       ["Bharat Components", "Reversed"],
       ["2 parties", "Reversal"],
     ]);

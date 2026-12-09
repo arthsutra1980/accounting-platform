@@ -9,6 +9,7 @@ import { PILL, SearchBox, SELECT, TH, THEAD_ROW } from "@/components/masters/par
 import { Button } from "@/components/ui/button";
 import type { DayBook, DayBookRole, DayBookVoucher } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
+import { listInvoiceNo } from "@/lib/books";
 import { statementRefusal } from "@/lib/masters";
 import { money } from "@/lib/money";
 import { useDayBook } from "@/lib/report-queries";
@@ -215,6 +216,7 @@ function DayBookTable({
               <th className={TH}>Date</th>
               <th className={TH}>Voucher</th>
               <th className={TH}>Type</th>
+              <th className={TH}>Invoice no.</th>
               <th className={TH}>Party / narration</th>
               <th className={TH}>Status</th>
               <th className={cn(TH, "text-right")}>Amount</th>
@@ -243,6 +245,9 @@ function DayBookTable({
                   </Link>
                 </td>
                 <td className={cn(td, "whitespace-nowrap")}>{v.type_name}</td>
+                <td className={cn(td, "whitespace-nowrap")}>
+                  {listInvoiceNo(v) ?? <span className="text-muted">—</span>}
+                </td>
                 <td className={cn(td, "max-w-[44ch]")}>
                   {partyLabel(v) || (v.narration ? null : "—")}
                   {v.narration && (
@@ -263,7 +268,7 @@ function DayBookTable({
           {/* a row group, not <tfoot>: print must not repeat the total per sheet */}
           <tbody>
             <tr data-row="total" className="border-t-2 border-border font-semibold">
-              <td className={td} colSpan={5}>
+              <td className={td} colSpan={6}>
                 Total ({voucherCount(book.count)})
               </td>
               <td className={cn(td, "tabular whitespace-nowrap text-right")}>

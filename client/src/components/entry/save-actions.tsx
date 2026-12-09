@@ -21,6 +21,7 @@ export function SaveActions({
   intent,
   ready,
   postBlocked = false,
+  postNeeds = null,
   onSaved,
 }: {
   intent: EntryIntent | null;
@@ -28,6 +29,8 @@ export function SaveActions({
   ready: boolean;
   /** K9 `block`: cash would go below zero — Save draft stays available */
   postBlocked?: boolean;
+  /** plan 0018 A6: why Save & post must wait (Regular supplier, no invoice no./date) */
+  postNeeds?: string | null;
   onSaved?: () => void;
 }) {
   const router = useRouter();
@@ -73,11 +76,13 @@ export function SaveActions({
         </Button>
         {canPost && (
           <Button
-            disabled={disabled || postBlocked}
+            disabled={disabled || postBlocked || !!postNeeds}
             title={
-              postBlocked
-                ? "Cash would go below zero — record the cash coming in first"
-                : undefined
+              postNeeds
+                ? postNeeds
+                : postBlocked
+                  ? "Cash would go below zero — record the cash coming in first"
+                  : undefined
             }
             onClick={() => run("post")}
           >

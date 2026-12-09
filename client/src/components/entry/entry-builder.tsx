@@ -9,12 +9,16 @@ import {
   useEntryPreview,
   useFinancialYears,
   useLedgers,
+  useSupplierParties,
 } from "@/lib/books-queries";
 import {
   defaultEntryDate,
   emptyEntryForm,
   ENTRY_TYPES,
+  invoiceFieldProblem,
   ledgersForSlot,
+  MAX_INVOICE_NO,
+  postRequirement,
   switchMode,
   toEntryIntent,
   type EntryForm,
@@ -71,6 +75,19 @@ export function EntryBuilder({
     : { ...switchMode(form, "amount"), date };
   const intent = toEntryIntent(current, fy?.id ?? null);
   const preview = useEntryPreview(intent);
+  // plan 0018 A6: a Regular supplier needs the invoice no. + date to post
+  const parties = useSupplierParties(
+    fy?.id ?? null,
+    current.type === "purchase" && !!current.partyLedgerId
+  );
+  const supplier = parties.data?.suppliers.find(
+    (p) => p.ledger_id === current.partyLedgerId
+  );
+  const postNeeds = postRequirement(current, supplier);
+  const invoiceProblem =
+    current.type === "sales" || current.type === "purchase"
+      ? invoiceFieldProblem(current)
+      : null;
 
   const set = (patch: Partial<EntryForm>) =>
     setForm((f) => ({ ...f, ...patch }));
@@ -144,7 +161,13 @@ export function EntryBuilder({
             setMode={(mode) => setForm((f) => switchMode(f, mode))}
             minDate={fy?.start_date ?? undefined}
             maxDate={fy?.end_date ?? undefined}
+            postNeeds={postNeeds}
           />
+          {invoiceProblem && (
+            <p role="alert" className="text-[13px] text-danger-fg">
+              {invoiceProblem}
+            </p>
+          )}
           {refusal && (
             <p role="alert" className="text-[13px] text-danger-fg">
               {refusal}
@@ -174,6 +197,7 @@ export function EntryBuilder({
                 preview.data?.kind === "preview" &&
                 postBlocked(preview.data.preview)
               }
+              postNeeds={postNeeds}
               onSaved={onSaved}
             />
           </div>
@@ -196,6 +220,7 @@ function TypeFields({
   setMode,
   minDate,
   maxDate,
+  postNeeds,
 }: {
   form: EntryForm;
   ledgers: Ledger[];
@@ -204,6 +229,8 @@ function TypeFields({
   setMode: (mode: EntryForm["mode"]) => void;
   minDate?: string;
   maxDate?: string;
+  /** Save & post is blocked until the invoice no. + date are filled */
+  postNeeds?: string | null;
 }) {
   const t = form.type;
   const dateField = (
@@ -326,6 +353,51 @@ function TypeFields({
             options={PLACES}
           />
         </Field>
+        {t === "purchase" ? (
+          <>
+            <Field label="Supplier invoice no.">
+              <input
+                type="text"
+                name="partyInvoiceNo"
+                value={form.partyInvoiceNo}
+                maxLength={MAX_INVOICE_NO + 8}
+                placeholder="As printed on the bill"
+                onChange={(e) => set({ partyInvoiceNo: e.target.value })}
+                className={FIELD}
+              />
+            </Field>
+            <Field label="Invoice date">
+              <input
+                type="date"
+                name="partyInvoiceDate"
+                value={form.partyInvoiceDate}
+                max={form.date || maxDate}
+                onChange={(e) => set({ partyInvoiceDate: e.target.value })}
+                className={FIELD}
+              />
+            </Field>
+            {postNeeds && (
+              <p
+                data-post-needs
+                className="text-[12.5px] text-warning-fg sm:col-span-2"
+              >
+                {postNeeds}. You can still save a draft.
+              </p>
+            )}
+          </>
+        ) : (
+          <Field label="External invoice no. (optional)" className="sm:col-span-2">
+            <input
+              type="text"
+              name="externalInvoiceNo"
+              value={form.externalInvoiceNo}
+              maxLength={MAX_INVOICE_NO + 8}
+              placeholder="Only if another billing system issued the invoice"
+              onChange={(e) => set({ externalInvoiceNo: e.target.value })}
+              className={FIELD}
+            />
+          </Field>
+        )}
         {narrationField}
       </div>
     );
