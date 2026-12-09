@@ -36,7 +36,8 @@ from app.ports.stock_repo import StockRepo
 from app.ports.voucher_repo import GstDetailInput, VoucherRepo
 
 NEEDS_SUPPLIER_INVOICE = "Enter the supplier's invoice no. and date before posting"
-_GST_NATURES = (gd.KIND_SALES, gd.KIND_PURCHASE)
+_GST_NATURES = (gd.KIND_SALES, gd.KIND_PURCHASE, gd.KIND_CREDIT_NOTE,
+                gd.KIND_DEBIT_NOTE)
 
 
 class GstDetailRefused(ValueError):

@@ -39,6 +39,7 @@ from app.ports.stock_repo import ItemLineInput, StockRepo
 from app.ports.voucher_repo import DraftLineInput, VoucherRepo
 from app.ports.voucher_type_repo import VoucherTypeRepo
 from app.services import audit as _audit
+from app.services import notes as notes_service
 from app.services import posting, vouchers
 
 
@@ -119,6 +120,16 @@ def _load_posted(voucher_repo: VoucherRepo,
     return original
 
 
+def _refuse_live_notes(original: dto.Voucher, ports: PostingPorts) -> None:
+    """Plan 0018 B-C4: an invoice with a live credit/debit note cannot be
+    cancelled or reversed until the note is (cancelling/reversing a note frees
+    its amounts)."""
+    try:
+        notes_service.refuse_if_live_notes(original, ports.voucher_repo)
+    except notes_service.NoteRefused as exc:
+        raise CorrectionError(str(exc)) from exc
+
+
 def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
                    reason: Optional[str] = None,
                    posted_by: Optional[uuid.UUID] = None,
@@ -141,6 +152,7 @@ def cancel_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         raise CorrectionError(
             f"voucher {voucher_id} has been reversed by "
             f"{original.reversal_voucher_id}; it cannot also be cancelled")
+    _refuse_live_notes(original, ports)
 
     contra = vouchers.create_draft(
         ports.voucher_repo, org_id=original.org_id,
@@ -204,6 +216,7 @@ def reverse_voucher(*, ports: PostingPorts, voucher_id: uuid.UUID,
         raise CorrectionError(
             f"voucher {voucher_id} is already reversed by "
             f"{original.reversal_voucher_id}")
+    _refuse_live_notes(original, ports)
 
     reversal = vouchers.create_draft(
         ports.voucher_repo, org_id=original.org_id,

@@ -123,7 +123,14 @@ def _voucher(v: m.Voucher) -> dto.Voucher:
         place_of_supply=v.place_of_supply, party_gstin=v.party_gstin,
         gst_detail_status=v.gst_detail_status,
         gst_lines=[_voucher_gst_line(x) for x in v.gst_lines],
-        nature=v.voucher_type.nature if v.voucher_type is not None else None)
+        nature=v.voucher_type.nature if v.voucher_type is not None else None,
+        against_voucher_id=v.against_voucher_id,
+        against_voucher_number=(v.against_voucher.number
+                                if v.against_voucher_id is not None
+                                and v.against_voucher is not None else None),
+        original_invoice_no=v.original_invoice_no,
+        original_invoice_date=v.original_invoice_date,
+        note_reason=v.note_reason)
 
 
 def _voucher_gst_line(x: m.VoucherGstLine) -> dto.VoucherGstLine:
@@ -1262,6 +1269,10 @@ def _invoice_no_matches(raw: str):
     shown = case(
         (m.Voucher.voucher_type.has(m.VoucherType.nature == "purchase"),
          m.Voucher.party_invoice_no),
+        (m.Voucher.voucher_type.has(m.VoucherType.nature == "credit_note"),
+         m.Voucher.number),
+        (m.Voucher.voucher_type.has(m.VoucherType.nature == "debit_note"),
+         func.coalesce(m.Voucher.party_invoice_no, m.Voucher.number)),
         else_=func.coalesce(m.Voucher.external_invoice_no, m.Voucher.number))
     return _norm_sql(shown).like(pat, escape="\\")
 
@@ -1378,6 +1389,19 @@ class SqlVoucherRepo:
         found = self._s.scalar(stmt)
         return _voucher(found) if found else None
 
+    def notes_against(self, voucher_id: uuid.UUID) -> List[dto.Voucher]:
+        stmt = (select(m.Voucher)
+                .where(m.Voucher.against_voucher_id == voucher_id)
+                .order_by(m.Voucher.date, m.Voucher.created_at, m.Voucher.id))
+        return [_voucher(v) for v in self._s.scalars(stmt)]
+
+    def lock_row(self, voucher_id: uuid.UUID) -> Optional[dto.Voucher]:
+        v = self._s.scalar(select(m.Voucher)
+                           .where(m.Voucher.id == voucher_id)
+                           .with_for_update()
+                           .execution_options(populate_existing=True))
+        return _voucher(v) if v else None
+
     def has_posted(self, company_id: uuid.UUID) -> bool:
         """True once any voucher of the company has been posted (a cancelled
         voucher was posted too — it keeps its number)."""
@@ -1421,6 +1445,10 @@ class SqlVoucherRepo:
             v.gst_detail_status = gst.gst_detail_status
             v.gst_lines = self._orm_gst_lines(
                 org_id=org_id, company_id=company_id, lines=gst.lines or [])
+            v.against_voucher_id = gst.against_voucher_id
+            v.original_invoice_no = gst.original_invoice_no
+            v.original_invoice_date = gst.original_invoice_date
+            v.note_reason = gst.note_reason
         try:
             with self._s.begin_nested():
                 self._s.add(v)
@@ -2136,13 +2164,17 @@ class SqlStockRepo:
                ) -> List[ItemTotals]:
         se = m.StockEntry
 
-        def s(col, kind):
-            return func.coalesce(func.sum(case((se.kind == kind, col),
+        def s(col, *kinds):
+            return func.coalesce(func.sum(case((se.kind.in_(kinds), col),
                                                else_=0)), 0)
+        # plan 0018 B: a purchase return (qty/value −) reduces what was
+        # bought, a sales return (+) reduces what was sold
         stmt = (select(se.stock_item_id,
                        s(se.qty, "opening"), s(se.value, "opening"),
-                       s(se.qty, "purchase"), s(se.value, "purchase"),
-                       s(se.qty, "sales"), s(se.value, "sales"))
+                       s(se.qty, "purchase", "purchase_return"),
+                       s(se.value, "purchase", "purchase_return"),
+                       s(se.qty, "sales", "sales_return"),
+                       s(se.value, "sales", "sales_return"))
                 .where(se.fy_id == fy_id))
         if as_of is not None:
             stmt = stmt.where(se.entry_date <= as_of)

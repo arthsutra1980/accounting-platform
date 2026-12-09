@@ -54,6 +54,8 @@ from app.ports.voucher_type_repo import VoucherTypeRepo
 from app.services import audit as _audit
 from app.services import cash_controls
 from app.services import vouchers as vouchers_mod
+from app.services import notes as notes_service
+from app.services import stock_valuation
 from app.services import voucher_gst
 
 
@@ -86,6 +88,13 @@ class GstDetailRefused(PostingError):
     """The GST identity blocks the post (→ 409): a purchase from a Regular
     supplier without the supplier's invoice no. / date, or a duplicate of a
     posted supplier invoice (plan 0018 A-C3)."""
+
+
+class NoteRefused(PostingError):
+    """A credit/debit note refused at post (→ 409): its invoice is gone, not
+    live or another party's; over a per-rate / per-item limit once the notes
+    posted since it was saved are counted; or a purchase return that would
+    take an item below zero (plan 0018 B-C4/B-C5)."""
 
 
 class StockInHandRefused(PostingError):
@@ -181,9 +190,14 @@ def _signed_item_total(voucher: dto.Voucher) -> Decimal:
 
 
 def _nominal_net(voucher: dto.Voucher, kind: str, ledger_repo: LedgerRepo,
-                 group_repo: AccountGroupRepo) -> Decimal:
+                 group_repo: AccountGroupRepo, *,
+                 credit_side: Optional[bool] = None) -> Decimal:
     """|Σ Cr − Σ Dr| (sales) / |Σ Dr − Σ Cr| (purchase) over the voucher's
-    ledger lines whose kind is ``sales`` / ``purchase``."""
+    ledger lines whose kind is ``sales`` / ``purchase``; ``credit_side``
+    overrides the side (a credit note debits the sales nominal, a debit note
+    credits the purchase one)."""
+    if credit_side is None:
+        credit_side = kind == "sales"
     groups: dict = {}
 
     def group(gid):
@@ -197,14 +211,16 @@ def _nominal_net(voucher: dto.Voucher, kind: str, ledger_repo: LedgerRepo,
         lineage = ledger_kind.group_lineage(grp, group)
         if ledger_kind.ledger_kind(led, grp, None, lineage) != kind:
             continue
-        net += (ln.credit - ln.debit) if kind == "sales" else (ln.debit -
-                                                               ln.credit)
+        net += (ln.credit - ln.debit) if credit_side else (ln.debit -
+                                                           ln.credit)
     return net
 
 
 def _validate_stock(voucher: dto.Voucher, vtype: dto.VoucherType,
                     ledger_repo: LedgerRepo, stock_repo: Optional[StockRepo],
-                    group_repo: Optional[AccountGroupRepo]) -> Optional[str]:
+                    group_repo: Optional[AccountGroupRepo],
+                    fy_repo: Optional[FinancialYearRepo] = None
+                    ) -> Optional[str]:
     """Plan 0012 post-time stock rules, BEFORE any write. Returns the stock row
     kind for the voucher's original (non-contra) item lines."""
     sih = ledger_repo.find_by_code(voucher.company_id, coa.CODE_STOCK_IN_HAND)
@@ -227,7 +243,8 @@ def _validate_stock(voucher: dto.Voucher, vtype: dto.VoucherType,
             f"voucher {voucher.id} has item lines but no stock repository was "
             f"given to the posting engine")
     item_ids = {x.stock_item_id for x in voucher.items}
-    stock_repo.lock_items(item_ids, exclusive=False)
+    stock_repo.lock_items(item_ids, exclusive=(
+        kind == stock_rules.KIND_PURCHASE_RETURN))
     found = stock_repo.get_items(item_ids)
     for x in voucher.items:
         it = found.get(x.stock_item_id)
@@ -236,19 +253,38 @@ def _validate_stock(voucher: dto.Voucher, vtype: dto.VoucherType,
                 f"voucher {voucher.id} item line {x.line_no} references stock "
                 f"item {x.stock_item_id} which is not an item of this company")
     originals = [x for x in voucher.items if not x.is_contra]
-    if originals and kind in (stock_rules.KIND_SALES,
-                              stock_rules.KIND_PURCHASE):
+    if originals and kind in _INVOICE_STOCK_KINDS:
         if group_repo is None:
             raise PostingError(
                 "posting a Sales/Purchase voucher with item lines needs the "
                 "account-group repository")
         items_total = sum((x.value for x in originals), ZERO)
+        side, credit_side = _INVOICE_STOCK_KINDS[kind]
         msg = stock_rules.invariant_message(
-            items_total, _nominal_net(voucher, kind, ledger_repo, group_repo),
-            kind)
+            items_total,
+            _nominal_net(voucher, side, ledger_repo, group_repo,
+                         credit_side=credit_side), side)
         if msg is not None:
             raise ItemInvariant(msg)
+    if originals and kind == stock_rules.KIND_PURCHASE_RETURN:
+        fy = fy_repo.get(voucher.fy_id) if fy_repo is not None else None
+        if fy is not None:
+            held = stock_valuation.return_shortfall(
+                stock_repo, fy, voucher.date,
+                [(found[x.stock_item_id], x.qty) for x in originals])
+            if held is not None:
+                raise NoteRefused(held)
     return kind
+
+
+# stock kind → (ledger kind its nominal is on, whether that nominal is net
+# credited): sales/purchase invoices and the notes that mirror them
+_INVOICE_STOCK_KINDS = {
+    stock_rules.KIND_SALES: ("sales", True),
+    stock_rules.KIND_PURCHASE: ("purchase", False),
+    stock_rules.KIND_SALES_RETURN: ("sales", False),
+    stock_rules.KIND_PURCHASE_RETURN: ("purchase", True),
+}
 
 
 def _stock_rows(voucher: dto.Voucher, kind: Optional[str],
@@ -320,10 +356,14 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
         raise PostingError(
             f"voucher type {voucher.voucher_type_id} not found for "
             f"voucher {voucher_id}")
+    # Plan 0018 B — a note locks its invoice's row before anything else (the
+    # same order as cancel/reverse of that invoice, so they cannot deadlock).
+    if voucher.against_voucher_id is not None:
+        voucher_repo.lock_row(voucher.against_voucher_id)
     # Plan 0012 — Stock-in-Hand guard, item type guard, opening Σ check,
     # Σitems ≤ nominal invariant; items locked FOR SHARE (still no write).
     stock_kind = _validate_stock(voucher, vtype, ledger_repo, stock_repo,
-                                 account_group_repo)
+                                 account_group_repo, financial_year_repo)
 
     # Plan 0018 A-C3 — GST identity refusals + what to store (still no write).
     gst_plan = None
@@ -335,6 +375,18 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                 stock_repo=stock_repo))
         except voucher_gst.GstDetailRefused as exc:
             raise GstDetailRefused(str(exc)) from exc
+        # Plan 0018 B-C4 — a note re-checked against its invoice and the notes
+        # posted since it was saved (locks the invoice row; still no write).
+        if voucher.against_voucher_id is not None and gst_plan is not None:
+            try:
+                notes_service.check_post(
+                    voucher, (gst_plan.gst.lines if gst_plan.replace_lines
+                              else voucher.gst_lines),
+                    notes_service.NotePorts(
+                        voucher_repo=voucher_repo, ledger_repo=ledger_repo,
+                        company_repo=company_repo))
+            except notes_service.NoteRefused as exc:
+                raise NoteRefused(str(exc)) from exc
 
     # C3.2 — resolve the monthly period and refuse a locked one, still BEFORE
     # any write (ADR-0025 #6). The period is stamped on every journal row below.
