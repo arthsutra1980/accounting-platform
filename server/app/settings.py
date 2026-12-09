@@ -167,7 +167,7 @@ class Settings(BaseSettings):
     # Secret: .env / env vars only. Required when queue=redis.
     queue_redis_url: str = ""
 
-    # --- upload limits (/extract, /import/gstr2a) --------------------------
+    # --- upload limits (/extract) ------------------------------------------
     max_upload_file_bytes: int = 25 * 1024 * 1024
     max_upload_files: int = 50
     max_upload_request_bytes: int = 100 * 1024 * 1024

@@ -13,7 +13,7 @@ from app.services import document_storage
 from app.services.extraction_job import MAX_ATTEMPTS
 from conftest import _FakeExtractor, after_extraction
 from test_documents import _org_two_companies
-from test_upload_security import PDF, PNG, _gstr2a_xlsx, _post
+from test_upload_security import PDF, PNG, _post
 
 OTHER_PDF = b"%PDF-1.4 a different file"
 EXTRACT = "/api/v1/extract"
@@ -153,15 +153,6 @@ def test_two_orgs_get_independent_documents(client):
     [theirs] = _send(other, ("inv.pdf", PDF))
 
     assert theirs["duplicate"] is False and theirs["id"] != mine["id"]
-
-
-def test_gstr2a_imports_are_not_deduplicated(client):
-    _setup(client)
-    data = _gstr2a_xlsx()
-    [one], [two] = (_send(client, ("2a.xlsx", data),
-                          path="/api/v1/import/gstr2a") for _ in range(2))
-    assert one["id"] != two["id"]
-    assert one["duplicate"] is False and two["duplicate"] is False
 
 
 # --- the lookup itself ------------------------------------------------------

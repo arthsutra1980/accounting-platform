@@ -18,10 +18,9 @@ from app.ports.task_queue import EXTRACT_DOCUMENT_JOB
 from app.services.extraction_job import MAX_ATTEMPTS
 from conftest import _FakeExtractor, after_extraction
 from test_documents import _org_two_companies
-from test_upload_security import PDF, _gstr2a_xlsx, _post, _rows
+from test_upload_security import PDF, _post, _rows
 
 EXTRACT = "/api/v1/extract"
-GSTR2A = "/api/v1/import/gstr2a"
 
 
 class _Held:
@@ -113,13 +112,10 @@ class _FailingPut:
         raise BlobStorageError("disk full")
 
 
-@pytest.mark.parametrize("path,data", [(EXTRACT, PDF),
-                                       (GSTR2A, _gstr2a_xlsx())])
-def test_a_failed_put_leaves_no_document_and_no_job(client, engine, tenant,
-                                                    path, data):
+def test_a_failed_put_leaves_no_document_and_no_job(client, engine, tenant):
     held = _hold(client)
     client.app.dependency_overrides[deps.get_blob_storage] = _FailingPut
-    assert _send(client, data, path=path).status_code == 503
+    assert _send(client, PDF, path=EXTRACT).status_code == 503
     assert _rows(engine, tenant[0], tenant[1]) == [] and held.jobs == []
 
 
@@ -169,14 +165,6 @@ def test_a_job_naming_the_wrong_company_does_nothing(client, engine, tenant):
     [(_name, payload)] = held.jobs
     deps.extract_document_job({**payload, "company_id": tenant[2]})
     assert reader.reads == 0 and _row(engine, tenant).status == "queued"
-
-
-def test_gstr2a_import_is_read_by_the_job(client, tenant):
-    data = _gstr2a_xlsx()
-    [entry] = after_extraction(client, _send(client, data, path=GSTR2A,
-                                             name="2a.xlsx"))
-    assert entry["status"] == "extracted"
-    assert entry["invoices"][0]["invoice_number"] == "G-1"
 
 
 # --- failure ----------------------------------------------------------------

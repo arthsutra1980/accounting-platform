@@ -41,23 +41,6 @@
         "title": "Body_extract_api_v1_extract_post",
         "type": "object"
       },
-      "Body_import_gstr2a_api_v1_import_gstr2a_post": {
-        "properties": {
-          "files": {
-            "items": {
-              "format": "binary",
-              "type": "string"
-            },
-            "title": "Files",
-            "type": "array"
-          }
-        },
-        "required": [
-          "files"
-        ],
-        "title": "Body_import_gstr2a_api_v1_import_gstr2a_post",
-        "type": "object"
-      },
       "BridgeItemOut": {
         "description": "What the bridge did with the invoice at ``invoice_index``. An error has no\nvoucher, except ``VOUCHER_CANCELLED``, which names the cancelled one.",
         "properties": {
@@ -823,7 +806,7 @@
         "type": "object"
       },
       "UploadResultOut": {
-        "description": "Response of ``/extract`` and ``/import/gstr2a``, in upload order.",
+        "description": "Response of ``/extract``, in upload order.",
         "properties": {
           "documents": {
             "items": {
@@ -1370,57 +1353,6 @@
           }
         },
         "summary": "Extract",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
-    "/api/v1/import/gstr2a": {
-      "post": {
-        "description": "Accept GSTR-2A Excel downloads and queue them to be read into money-only\npurchase rows. They are reconciliation input (``/reconcile``) and are never\nbridged into vouchers.\n\n**Response changed (plan 0007):** now 202 with ``status: \"queued\"`` and\nempty ``invoices``; poll ``GET /documents`` (``duplicate`` is always false\nhere).",
-        "operationId": "import_gstr2a_api_v1_import_gstr2a_post",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_import_gstr2a_api_v1_import_gstr2a_post"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UploadResultOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "413": {
-            "description": "Too many files, or a file / request over the size cap"
-          },
-          "415": {
-            "description": "A file's content is not an accepted type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "description": "The original could not be stored; nothing was saved"
-          }
-        },
-        "summary": "Import Gstr2A",
         "tags": [
           "documents"
         ]

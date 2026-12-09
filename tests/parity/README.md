@@ -9,7 +9,7 @@ exporter in each version must produce identical artifacts.
   intra-state purchase 12% two-line, inter-state sale 5%, exempt purchase 0%),
   with real-check-digit GSTINs so vouchers are not dropped as INVALID_GSTIN.
 - `golden/` — artifacts captured from **v1**: `masters.xml`, `vouchers.xml`,
-  `masters_xlsx_cells.json`, `vouchers_xlsx_cells.json`, `reconcile.json`.
+  `masters_xlsx_cells.json`, `vouchers_xlsx_cells.json`.
 - `parity_exports.py` — the driver: builds the artifacts for a version and
   either `--emit`s them (golden) or `--check`s against golden.
 - `gen_fixtures.py` — regenerates `fixtures.json` (uses v2 models + valid GSTINs).
@@ -29,7 +29,6 @@ PYTHONPATH=/path/to/Codebase/v1-finance/backend python tests/parity/parity_expor
 
 ## What is compared (all deterministic — no run-time dates in the content)
 masters/vouchers XML byte-for-byte; masters/vouchers XLSX as a per-sheet cell
-grid; and `reconcile(batch)`'s summary JSON. The recon XLSX/PDF formatting layer
-is not diffed directly (reportlab/zip embed timestamps); its inputs are covered
-by the `reconcile` JSON comparison. OCR/LLM reading is out of scope here — this
+grid. (The v1 `reconcile(batch)` summary was compared too until plan 0018 D6
+retired it.) OCR/LLM reading is out of scope here — this
 gate covers the deterministic accounting + export half.

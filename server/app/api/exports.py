@@ -1,4 +1,4 @@
-"""TallyPrime export endpoints (xlsx / xml) and the reconciliation report.
+"""TallyPrime export endpoints (xlsx / xml).
 
 Scoped to the active company (B4): the exporters stamp the company's name/GSTIN
 onto the output, so each export runs under ``use_company`` with the active
@@ -12,9 +12,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from app.domain import excel_export, recon_export, xml_export
+from app.domain import excel_export, xml_export
 from app.domain.config import CompanyConfig, use_company
-from app.domain.reconcile import reconcile
 from app.ports.session_store import SessionData
 from app.services import authz
 from app.services.extraction import recompute
@@ -71,21 +70,3 @@ def export_vouchers_xml(batch: InvoiceBatch, company: Company, _ctx: ReadCtx,
         invs = [recompute(i) for i in batch.invoices]
         data = xml_export.build_vouchers_xml(invs).encode("utf-8")
     return _stream(data, "Tally_Vouchers.xml", "application/xml")
-
-
-@router.post("/recon-xlsx")
-def export_recon_xlsx(batch: InvoiceBatch, company: Company, _ctx: ReadCtx,
-                      _perm=ReadPerm):
-    with use_company(company):
-        data = recon_export.build_recon_workbook(reconcile(batch.invoices))
-        filename = recon_export.report_filename("xlsx")
-    return _stream(data, filename, _XLSX)
-
-
-@router.post("/recon-pdf")
-def export_recon_pdf(batch: InvoiceBatch, company: Company, _ctx: ReadCtx,
-                     _perm=ReadPerm):
-    with use_company(company):
-        data = recon_export.build_recon_pdf(reconcile(batch.invoices))
-        filename = recon_export.report_filename("pdf")
-    return _stream(data, filename, "application/pdf")
