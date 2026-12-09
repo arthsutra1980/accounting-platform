@@ -163,6 +163,26 @@ describe("GSTR-1 tab", () => {
     expect(host.textContent).toContain("29AAAAA0000A1ZY");
   });
 
+  it("E-C7: cess fills its column in b2b, the HSN summary and the summed footer", async () => {
+    const b2b = { ...GSTR1.sections.b2b[0], cess: "1200.00" };
+    vi.mocked(api.getGstr1).mockResolvedValue({
+      ...GSTR1,
+      totals: {},
+      sections: {
+        ...GSTR1.sections,
+        b2b: [b2b],
+        hsn_b2b: [
+          { hsn: "2701", description: "Coal", uqc: "MTS", rate: "5", total_qty: "10", total_value: "11700.00",
+            taxable: "10000.00", igst: "0.00", cgst: "250.00", sgst: "250.00", cess: "1200.00" },
+        ],
+      },
+    });
+    await mount(<Harness />);
+    expect(tableRows("b2b")[0].at(-1)).toBe("₹1,200.00");
+    expect(tableRows("hsn_b2b")[0].at(-1)).toBe("₹1,200.00");
+    expect(totalsRow("b2b").at(-1)).toBe("₹1,200.00");
+  });
+
   it("links the Excel download for the period", async () => {
     await mount(<Harness />);
     const a = $<HTMLAnchorElement>("a[data-xlsx]")!;

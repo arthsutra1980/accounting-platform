@@ -10,7 +10,7 @@ import {
   newEntryItemRow,
   type EntryItemRow,
 } from "@/lib/entry";
-import { formatQty } from "@/lib/stock";
+import { formatQty, plainCess } from "@/lib/stock";
 import { useStockAccess, useStockItems } from "@/lib/stock-queries";
 import { cn } from "@/lib/utils";
 
@@ -60,6 +60,7 @@ export function ItemLines({
               <th className="w-20 py-1 pr-2 text-right font-semibold">Qty</th>
               <th className="w-24 py-1 pr-2 text-right font-semibold">Rate (₹)</th>
               <th className="w-20 py-1 pr-2 font-semibold">GST</th>
+              <th className="w-20 py-1 pr-2 text-right font-semibold">Cess %</th>
               <th className="w-7" />
             </tr>
           </thead>
@@ -123,6 +124,18 @@ export function ItemLines({
                       onChange={(gstRate) => set(r.key, { gstRate })}
                       options={RATES}
                       placeholder="Item's"
+                    />
+                  </td>
+                  <td className="py-1 pr-2">
+                    <input
+                      name={`cess-${i}`}
+                      aria-label="Cess %"
+                      inputMode="decimal"
+                      value={r.cessRate}
+                      // blank = the item's own cess (E-C3), shown as the hint
+                      placeholder={plainCess(item?.cess_rate) || "—"}
+                      onChange={(e) => set(r.key, { cessRate: e.target.value })}
+                      className={cn(FIELD, "text-right tabular")}
                     />
                   </td>
                   <td className="py-1">

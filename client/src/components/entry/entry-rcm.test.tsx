@@ -244,3 +244,65 @@ describe("EntryBuilder — reverse charge (plan 0018 E2)", () => {
     expect(host.querySelector("[data-rcm-note]")).toBeNull();
   });
 });
+
+describe("EntryBuilder — cess (plan 0018 E4)", () => {
+  const CESS_PREVIEW: EntryPreview = {
+    ...PURCHASE_PREVIEW,
+    tax: { ...PURCHASE_PREVIEW.tax!, cess: "120.00", invoice_total: "1300.00" },
+  };
+
+  it("money-only: the optional Cess % is sent only when typed, and checked", async () => {
+    vi.mocked(api.previewEntry).mockResolvedValue(PURCHASE_PREVIEW);
+    await mount("purchase");
+    await fillPurchase();
+    await settlePreview();
+    expect(lastIntent()).not.toHaveProperty("cess_rate");
+    await type("cessRate", "12");
+    await settlePreview();
+    expect(lastIntent()).toMatchObject({ taxable_value: "10000.00", gst_rate: "18", cess_rate: "12" });
+    vi.mocked(api.previewEntry).mockClear();
+    await type("cessRate", "-1");
+    await settlePreview();
+    expect(api.previewEntry).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Cess is a % from 0 to 400");
+    expect(button("Save draft")!.disabled).toBe(true);
+  });
+
+  it("sales has it too; receipt does not", async () => {
+    await mount("sales");
+    expect(field("cessRate")).toBeTruthy();
+    await mount("receipt");
+    expect(field("cessRate")).toBeNull();
+  });
+
+  it("the preview shows the cess total with the invoice total, and the GST lines' cess", async () => {
+    vi.mocked(api.previewEntry).mockResolvedValue({
+      ...CESS_PREVIEW,
+      gst: {
+        place_of_supply: "21",
+        place_of_supply_name: "Odisha",
+        party_gstin: null,
+        lines: [
+          { line_no: 1, hsn_sac: "2701", gst_rate: "5", taxable_value: "1000.00", igst: "0.00", cgst: "25.00", sgst: "25.00", cess: "120.00", qty: null, uqc: null },
+        ],
+      },
+    });
+    await mount("purchase");
+    await fillPurchase();
+    await type("cessRate", "12");
+    await settlePreview();
+    const t = host.querySelector("[data-tax-cess]")!.textContent;
+    expect(t).toContain("₹120.00");
+    expect(t).toContain("₹1,300.00");
+    const line = host.querySelector("[data-gst-line]")!;
+    expect([...line.querySelectorAll("td")].map((c) => c.textContent)[6]).toBe("₹120.00");
+  });
+
+  it("no cess line when the entry has none", async () => {
+    vi.mocked(api.previewEntry).mockResolvedValue(PURCHASE_PREVIEW);
+    await mount("purchase");
+    await fillPurchase();
+    await settlePreview();
+    expect(host.querySelector("[data-tax-cess]")).toBeNull();
+  });
+});

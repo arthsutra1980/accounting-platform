@@ -181,6 +181,30 @@ describe("New entry — With items (FE5)", () => {
     ]);
   });
 
+  it("E-C3: a line's Cess % is optional (hint = the item's), sent only when typed, and checked", async () => {
+    vi.mocked(api.getStockItems).mockResolvedValue({
+      ...S1_STOCK.stock,
+      items: [{ ...S5_ITEM_A, cess_rate: "12.0000" }, S5_ITEM_B],
+    });
+    await mount();
+    await click(modeButton("items"));
+    choose("party", "l-acme");
+    choose("item-0", "si-a");
+    type("qty-0", "2");
+    type("rate-0", "500");
+    await settle();
+    expect(field<HTMLInputElement>("cess-0")!.placeholder).toBe("12");
+    expect(vi.mocked(api.previewEntry).mock.lastCall![0].items![0]).not.toHaveProperty("cess_rate");
+    vi.mocked(api.previewEntry).mockClear();
+    type("cess-0", "450");
+    await settle();
+    expect(api.previewEntry).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Cess is a % from 0 to 400");
+    type("cess-0", "15");
+    await settle();
+    expect(vi.mocked(api.previewEntry).mock.lastCall![0].items![0]).toMatchObject({ cess_rate: "15" });
+  });
+
   it("switching mode clears the other mode's fields", async () => {
     vi.mocked(api.previewEntry).mockResolvedValue(SALES_PREVIEW);
     await mount();

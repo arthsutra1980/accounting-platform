@@ -8,7 +8,7 @@ import type {
   StockGroupInput,
   StockGroupPatch,
 } from "@/lib/api/types";
-import { formatQty, isHsn } from "@/lib/stock";
+import { CESS_PROBLEM, formatQty, isCessRate, isHsn } from "@/lib/stock";
 
 /** G / SG name limit. */
 export const GROUP_NAME_MAX = 120;
@@ -56,16 +56,18 @@ export const plainRate = (rate: string | null) =>
 export function groupDefaults(
   groupId: string,
   groups: StockGroup[]
-): { hsn_sac: string; gst_rate: string } {
+): { hsn_sac: string; gst_rate: string; cess_rate: string } {
   const byId = new Map(groups.map((g) => [g.id, g]));
   let hsn = "";
   let gst = "";
+  let cess = "";
   for (let at = byId.get(groupId), hops = 0; at && hops < groups.length; hops++) {
     hsn ||= at.hsn_sac ?? "";
     gst ||= plainRate(at.gst_rate);
+    cess ||= plainRate(at.cess_rate ?? null); // plan 0018 E-C4, like gst_rate
     at = at.parent_id ? byId.get(at.parent_id) : undefined;
   }
-  return { hsn_sac: hsn, gst_rate: gst };
+  return { hsn_sac: hsn, gst_rate: gst, cess_rate: cess };
 }
 
 /** The groups a group may sit under: not itself, nor anything below it. */
@@ -93,6 +95,8 @@ export interface StockGroupForm {
   parent_id: string;
   hsn_sac: string;
   gst_rate: string;
+  /** plan 0018 E-C4: "" = not set */
+  cess_rate: string;
 }
 
 export const stockGroupForm = (g?: StockGroup): StockGroupForm => ({
@@ -100,6 +104,7 @@ export const stockGroupForm = (g?: StockGroup): StockGroupForm => ({
   parent_id: g?.parent_id ?? "",
   hsn_sac: g?.hsn_sac ?? "",
   gst_rate: plainRate(g?.gst_rate ?? null),
+  cess_rate: plainRate(g?.cess_rate ?? null),
 });
 
 export function stockGroupProblem(form: StockGroupForm): string | null {
@@ -108,6 +113,7 @@ export function stockGroupProblem(form: StockGroupForm): string | null {
   if (name.length > GROUP_NAME_MAX)
     return `Keep the name to ${GROUP_NAME_MAX} characters.`;
   if (!isHsn(form.hsn_sac)) return "HSN/SAC is 4, 6 or 8 digits.";
+  if (!isCessRate(form.cess_rate)) return CESS_PROBLEM;
   return null;
 }
 
@@ -116,6 +122,7 @@ export function stockGroupInput(form: StockGroupForm): StockGroupInput {
   if (form.parent_id) input.parent_id = form.parent_id;
   if (form.hsn_sac.trim()) input.hsn_sac = form.hsn_sac.trim();
   if (form.gst_rate) input.gst_rate = form.gst_rate;
+  if (form.cess_rate.trim()) input.cess_rate = form.cess_rate.trim();
   return input;
 }
 
@@ -132,5 +139,7 @@ export function stockGroupPatch(
   const hsn = form.hsn_sac.trim();
   if (hsn !== before.hsn_sac) patch.hsn_sac = hsn || null;
   if (form.gst_rate !== before.gst_rate) patch.gst_rate = form.gst_rate || null;
+  const cess = form.cess_rate.trim();
+  if (cess !== before.cess_rate) patch.cess_rate = cess || null;
   return patch;
 }

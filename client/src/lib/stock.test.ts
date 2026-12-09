@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CESS_PROBLEM,
   derivedRate,
+  emptyStockItemForm,
+  isCessRate,
   filterStock,
   formatQty,
   formatRate,
@@ -71,8 +74,21 @@ describe("stock permissions", () => {
 describe("item form", () => {
   it("S2 body leaves blanks out", () => {
     expect(
-      stockItemInput({ name: "  Pen  ", unit: "BOX", hsn_sac: "", gst_rate: "12", reorder_level: "", group_id: "" })
+      stockItemInput({ name: "  Pen  ", unit: "BOX", hsn_sac: "", gst_rate: "12", reorder_level: "", group_id: "", cess_rate: "" })
     ).toEqual({ name: "Pen", unit: "BOX", gst_rate: "12" });
+  });
+  it("E-C4: cess % is validated, sent when typed, null when blank in a group, patched as changed", () => {
+    expect(["", "0", "12", "12.5", "0.0001", "400", "400.0000"].every(isCessRate)).toBe(true);
+    expect(["-1", "400.01", "401", "1e2", "12.12345", "abc"].some(isCessRate)).toBe(false);
+    const base = { ...emptyStockItemForm(), name: "Coal", gst_rate: "5" };
+    expect(stockItemInput({ ...base, cess_rate: " 12 " })).toMatchObject({ cess_rate: "12" });
+    expect(stockItemInput(base)).not.toHaveProperty("cess_rate");
+    expect(stockItemInput({ ...base, group_id: "g1" })).toMatchObject({ cess_rate: null });
+    expect(stockItemProblem({ ...base, cess_rate: "500" })).toBe(CESS_PROBLEM);
+    const withCess = { ...S1_MONITOR, cess_rate: "12.0000" };
+    expect(stockItemForm(withCess).cess_rate).toBe("12");
+    expect(stockItemPatch(withCess, stockItemForm(withCess))).toEqual({});
+    expect(stockItemPatch(withCess, { ...stockItemForm(withCess), cess_rate: "" })).toEqual({ cess_rate: null });
   });
   it("S3 patch is only the changed keys; untouched = {}", () => {
     expect(stockItemPatch(S1_MONITOR, stockItemForm(S1_MONITOR))).toEqual({});

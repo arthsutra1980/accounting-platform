@@ -79,6 +79,17 @@ function GroupFields({
           options={GST_OPTIONS}
         />
       </Field>
+      <Field label="Cess % (optional)">
+        <input
+          name="cess_rate"
+          value={form.cess_rate}
+          inputMode="decimal"
+          maxLength={8}
+          placeholder="No cess"
+          onChange={(e) => set({ cess_rate: e.target.value })}
+          className={cn(FIELD, "tabular")}
+        />
+      </Field>
     </div>
   );
 }

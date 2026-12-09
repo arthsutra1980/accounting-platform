@@ -21,6 +21,7 @@ import {
 import {
   defaultEntryDate,
   emptyEntryForm,
+  cessProblem,
   ENTRY_TYPES,
   invoiceFieldProblem,
   isNoteType,
@@ -139,6 +140,7 @@ export function EntryBuilder({
     setForm((f) => applyOriginal(f, originalData, ledgers.data!, allowItems));
   }
   const noteProblem = note ? noteFieldProblem(current) : null;
+  const cessIssue = cessProblem(current);
   const previewBalance =
     preview.data?.kind === "preview" ? preview.data.preview.note_balance : null;
   const balance = previewBalance ?? originalData?.note_balance;
@@ -274,6 +276,11 @@ export function EntryBuilder({
               {noteProblem}
             </p>
           )}
+          {cessIssue && (
+            <p role="alert" className="text-[13px] text-danger-fg">
+              {cessIssue}
+            </p>
+          )}
           {refusal && (
             <p role="alert" className="text-[13px] text-danger-fg">
               {refusal}
@@ -387,6 +394,20 @@ function TypeFields({
       />
     </Field>
   );
+  // plan 0018 E-C3: optional ad-valorem cess on a money-only entry
+  const cessField = (
+    <Field label="Cess % (optional)" className="sm:col-span-2">
+      <input
+        type="text"
+        inputMode="decimal"
+        name="cessRate"
+        value={form.cessRate}
+        placeholder="No cess"
+        onChange={(e) => set({ cessRate: e.target.value })}
+        className={cn(FIELD, "tabular")}
+      />
+    </Field>
+  );
   const party = (label: string) => (
     <LedgerPicker
       label={label}
@@ -480,6 +501,7 @@ function TypeFields({
                 options={RATES}
               />
             </Field>
+            {cessField}
           </>
         )}
         {t === "debit_note" && (
@@ -557,6 +579,7 @@ function TypeFields({
                 options={RATES}
               />
             </Field>
+            {cessField}
           </>
         )}
         <Field label="Place of supply" className="sm:col-span-2">

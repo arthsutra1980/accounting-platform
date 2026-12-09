@@ -79,6 +79,7 @@ export function EntryPreviewTable({ preview }: { preview: EntryPreview }) {
         <p className="text-[12.5px] text-muted">{preview.note}</p>
       )}
       <ReverseChargeNote preview={preview} />
+      <CessTotal preview={preview} />
       <GstBreakdown gst={preview.gst} />
       <GstWarnings warnings={preview.gst_warnings ?? []} />
       <BalanceChecks checks={preview.balance_checks ?? []} />
@@ -102,6 +103,21 @@ export function ReverseChargeNote({ preview }: { preview: EntryPreview }) {
       <b className="tabular">{money(preview.tax.invoice_total).formatted}</b>{" "}
       (taxable value only). The GST is booked on the Input (RCM) and Output
       (RCM) ledgers: you pay it in cash in GSTR-3B and claim it back as ITC.
+    </p>
+  );
+}
+
+/** Plan 0018 E-C3 `tax.cess`: shown when the entry carries cess (as sent). */
+export function CessTotal({ preview }: { preview: EntryPreview }) {
+  const cess = preview.tax?.cess;
+  if (!cess || money(cess).isZero) return null;
+  return (
+    <p data-tax-cess className="text-[12.5px] text-muted">
+      Cess <b className="tabular text-fg">{money(cess).formatted}</b> · Invoice
+      total{" "}
+      <b className="tabular text-fg">
+        {money(preview.tax!.invoice_total).formatted}
+      </b>
     </p>
   );
 }

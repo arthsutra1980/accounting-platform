@@ -958,6 +958,8 @@ export interface StockItemRow {
   /** plan 0015: the item's stock group, if any */
   group_id: string | null;
   group_name: string | null;
+  /** Plan 0018 E-C4: ad-valorem cess %; null = no cess */
+  cess_rate?: string | null;
 }
 
 /** S1 `stock`. */
@@ -983,6 +985,8 @@ export interface StockItemInput {
   hsn_sac?: string | null;
   reorder_level?: string;
   group_id?: string;
+  /** Plan 0018 E-C4: 0–400; null = no cess */
+  cess_rate?: string | null;
 }
 
 /** S3 body: changed keys only (`hsn_sac`/`reorder_level` null clears). */
@@ -993,6 +997,7 @@ export type StockItemPatch = Partial<{
   hsn_sac: string | null;
   reorder_level: string | null;
   group_id: string | null;
+  cess_rate: string | null;
 }>;
 
 /** SG1 row (plan 0015); counts are direct. */
@@ -1002,6 +1007,8 @@ export interface StockGroup {
   name: string;
   hsn_sac: string | null;
   gst_rate: string | null;
+  /** Plan 0018 E-C4 */
+  cess_rate?: string | null;
   item_count: number;
   child_count: number;
 }
@@ -1012,6 +1019,8 @@ export interface StockGroupInput {
   parent_id?: string;
   hsn_sac?: string;
   gst_rate?: string;
+  /** Plan 0018 E-C4 */
+  cess_rate?: string;
 }
 
 /** SG3 body: changed keys only; null clears a default (or the parent). */
@@ -1020,6 +1029,7 @@ export type StockGroupPatch = Partial<{
   parent_id: string | null;
   hsn_sac: string | null;
   gst_rate: string | null;
+  cess_rate: string | null;
 }>;
 
 /** S5 intent `items[]`. */
@@ -1029,6 +1039,8 @@ export interface EntryItemInput {
   rate: string;
   /** default = the item's */
   gst_rate?: string;
+  /** Plan 0018 E-C3: default = the item's (on a note: the original's) */
+  cess_rate?: string;
 }
 
 /** S5 preview `items[]`. */
