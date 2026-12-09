@@ -15,11 +15,23 @@ export function formatDisplayDate(iso: string): string {
   return `${Number(m[3])}-${MONTHS[Number(m[2]) - 1]}-${m[1]}`;
 }
 
-/** Today as ISO YYYY-MM-DD (local). */
-export function todayIso(): string {
-  const d = new Date();
+/** A Date as ISO YYYY-MM-DD in the browser's time zone. */
+function localIso(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** Today as ISO YYYY-MM-DD (local). */
+export function todayIso(): string {
+  return localIso(new Date());
+}
+
+/** A server timestamp (UTC, e.g. created_at) → D-MMM-YYYY on the local calendar
+ *  ("" if unparseable). Slicing the UTC string would show the previous day for
+ *  anything stamped between midnight and 05:30 IST. */
+export function formatDisplayTimestampDate(ts: string | null | undefined): string {
+  const d = ts ? new Date(ts) : null;
+  return d && !Number.isNaN(d.getTime()) ? formatDisplayDate(localIso(d)) : "";
 }
 
 /** Format a number as Indian-rupee currency (₹1,22,562.00). */

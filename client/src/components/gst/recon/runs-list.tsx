@@ -3,7 +3,7 @@
 import { TH, THEAD_ROW } from "@/components/masters/parts";
 import { reconRunXlsxUrl, type ReconRun } from "@/lib/api";
 import { OUTCOME_LABEL, outcomeCount } from "@/lib/gst-recon";
-import { cn, formatDisplayDate } from "@/lib/utils";
+import { cn, formatDisplayTimestampDate } from "@/lib/utils";
 
 import { XlsxLink } from "../parts";
 
@@ -47,7 +47,7 @@ export function RunsList({
               )}
             >
               <td className="px-3 py-2 whitespace-nowrap">
-                {formatDisplayDate((r.created_at ?? "").slice(0, 10)) || r.created_at}
+                {formatDisplayTimestampDate(r.created_at) || r.created_at}
               </td>
               <td className="px-3 py-2">{r.file_name}</td>
               <td className="px-3 py-2">{SOURCE[r.source_kind] ?? r.source_kind}</td>
