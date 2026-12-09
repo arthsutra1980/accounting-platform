@@ -32,6 +32,7 @@ from .adapters.email.resend_sender import ResendEmailSender
 from .adapters.extraction.http import HttpExtractor
 from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
+from .adapters.persistence.gst_recon_repo import SqlGstReconRepo
 from .adapters.persistence.db import (make_engine, make_session_factory,
                                       set_rls_context)
 from .adapters.sessions.redis_session_store import RedisSessionStore
@@ -47,6 +48,7 @@ from .ports.document_repo import DocumentRepo
 from .ports.email_sender import EmailSender
 from .ports.financial_period_repo import FinancialPeriodRepo
 from .ports.financial_year_repo import FinancialYearRepo
+from .ports.gst_recon_repo import GstReconRepo
 from .ports.identity_provider import IdentityProvider
 from .ports.invitation_repo import InvitationRepo
 from .ports.invoice_extractor import InvoiceExtractor
@@ -234,6 +236,10 @@ def get_ledger_entry_repo(db=Depends(get_db)) -> LedgerEntryRepo:
 # state-changing action (post / cancel / reverse / period lock+unlock / FY close).
 def get_audit_log_repo(db=Depends(get_db)) -> AuditLogRepo:
     return repo.SqlAuditLogRepo(db)
+
+
+def get_gst_recon_repo(db=Depends(get_db)) -> GstReconRepo:
+    return SqlGstReconRepo(db)
 
 
 # ---------------------------------------------------------------------------

@@ -195,8 +195,9 @@ def upgrade() -> None:
         sa.Column('note', sa.Text(), nullable=True),
         sa.Column('actor', sa.UUID(), sa.ForeignKey('users.id'),
                   nullable=True),
+        # clock_timestamp(): actions in one transaction still order by time
         sa.Column('at', sa.DateTime(timezone=True),
-                  server_default=sa.text('now()'), nullable=False),
+                  server_default=sa.text('clock_timestamp()'), nullable=False),
         sa.PrimaryKeyConstraint('id', name='pk_gst_recon_actions'),
         sa.ForeignKeyConstraint(
             ['company_id', 'run_id'],

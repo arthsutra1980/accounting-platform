@@ -25,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.bootstrap import ensure_seed_org_company
 from .api import (accounting, auth, company, documents, entries, exports, gst,
+                  gst_recon,
                   invitations, masters,
                   orgs, reports, session_ctx, stock, stock_mappings)
 from .api.upload_limit import UploadSizeLimitMiddleware
@@ -88,3 +89,4 @@ app.include_router(stock.router)
 app.include_router(stock_mappings.router)
 app.include_router(reports.router)
 app.include_router(gst.router)
+app.include_router(gst_recon.router)

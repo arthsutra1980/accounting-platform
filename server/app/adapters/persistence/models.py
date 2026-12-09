@@ -1285,4 +1285,5 @@ class GstReconAction(Base):
     actor: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id"))
     at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now())
+        DateTime(timezone=True), nullable=False,
+        server_default=text("clock_timestamp()"))

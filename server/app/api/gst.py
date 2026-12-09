@@ -20,10 +20,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 
 from app.deps import (get_company_repo, get_financial_year_repo,
-                      get_ledger_repo, get_party_repo, get_stock_repo,
-                      get_voucher_repo)
+                      get_gst_recon_repo, get_ledger_repo, get_party_repo,
+                      get_stock_repo, get_voucher_repo)
 from app.ports.session_store import SessionData
 from app.services import authz
+from app.services import gst_recon as recon
 from app.services import gst_returns as svc
 
 from .fy_param import active_company, fy_from_query
@@ -49,11 +50,36 @@ class _Ports:
                  ledger_repo=Depends(get_ledger_repo),
                  party_repo=Depends(get_party_repo),
                  company_repo=Depends(get_company_repo),
-                 stock_repo=Depends(get_stock_repo)):
+                 stock_repo=Depends(get_stock_repo),
+                 recon_repo=Depends(get_gst_recon_repo)):
         self.ports = svc.GstPorts(
             voucher_repo=voucher_repo, ledger_repo=ledger_repo,
             party_repo=party_repo, company_repo=company_repo,
             stock_repo=stock_repo)
+        self.recon = recon.ReconPorts(
+            recon_repo=recon_repo, voucher_repo=voucher_repo,
+            ledger_repo=ledger_repo, party_repo=party_repo)
+
+
+ITC_BASES = ("books", "reconciliation")
+
+
+def _gstr3b(session: SessionData, deps_: _Ports, period: Optional[str],
+            itc_basis: Optional[str]) -> dict:
+    """C-C5 / D-C7: ITC as per books (default) or as per the latest ready
+    reconciliation run for the period (409 when there is none)."""
+    basis = (itc_basis or "books").strip().lower()
+    if basis not in ITC_BASES:
+        raise HTTPException(422, "itc_basis must be books or reconciliation")
+    loaded = _load(session, deps_, period)
+    if basis == "books":
+        return svc.gstr3b(loaded)
+    try:
+        run, eligible = recon.eligible_for_3b(
+            deps_.recon, loaded.company.id, loaded.period)
+    except recon.ReconRefused as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return svc.gstr3b(loaded, itc=eligible, itc_run_id=run.id)
 
 
 def jsonable(value):
@@ -134,16 +160,22 @@ def gst_gstr1_xlsx(session: Ctx, _perm=Depends(_read),
 
 @router.get("/gstr3b")
 def gst_gstr3b(session: Ctx, _perm=Depends(_read), deps_: _Ports = Depends(),
-               period: Optional[str] = Query(None)):
-    """C-C5: the 3B summary with the 6.1 set-off (ITC as per books)."""
-    return jsonable(svc.gstr3b(_load(session, deps_, period)))
+               period: Optional[str] = Query(None),
+               itc_basis: Optional[str] = Query(None)):
+    """C-C5: the 3B summary with the 6.1 set-off. ``itc_basis`` (D-C7):
+    ``books`` (default) or ``reconciliation`` (4A(5) = the latest ready run's
+    eligible ITC; ``itc_run_id`` names it; 409 without a run)."""
+    return jsonable(_gstr3b(session, deps_, period, itc_basis))
 
 
 @router.get("/gstr3b.xlsx")
 def gst_gstr3b_xlsx(session: Ctx, _perm=Depends(_read),
                     deps_: _Ports = Depends(),
-                    period: Optional[str] = Query(None)):
-    return _xlsx(*svc.gstr3b_xlsx(_load(session, deps_, period)))
+                    period: Optional[str] = Query(None),
+                    itc_basis: Optional[str] = Query(None)):
+    loaded = _load(session, deps_, period)
+    data = _gstr3b(session, deps_, period, itc_basis)
+    return _xlsx(*svc.gstr3b_xlsx(loaded, data=data))
 
 
 # The .xlsx route is declared before ``/registers/{kind}`` so ``output.xlsx``

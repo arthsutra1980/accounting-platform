@@ -574,10 +574,15 @@ def _section_total(rows: Iterable[Mapping]) -> Dict[str, Decimal]:
 
 
 # --- GSTR-3B (C-C5) ----------------------------------------------------------------
-def gstr3b(sel: Selection, *, company_state: str) -> dict:
+def gstr3b(sel: Selection, *, company_state: str,
+           itc: Optional[Mapping[str, Decimal]] = None) -> dict:
     """The 3B summary from books. 3.1(a) outward taxable (rate > 0) net of
     credit notes; 3.1(c) 0% outward net; 4A(5) ITC from purchases net of debit
-    notes (``itc_basis = books``); 5 0% inward by supply type; 6.1 set-off."""
+    notes (``itc_basis = books``); 5 0% inward by supply type; 6.1 set-off.
+
+    ``itc`` (plan 0018 D-C7): per-head ITC to use for 4A(5) instead of the
+    books — the reconciliation's ``eligible``; ``itc_basis`` then says
+    ``reconciliation``."""
     a, c = _zero(), ZERO
     a5 = {h: ZERO for h in HEADS}
     inward = {"inter": ZERO, "intra": ZERO}
@@ -595,6 +600,8 @@ def gstr3b(sel: Selection, *, company_state: str) -> dict:
                 if rate == 0:
                     side = "inter" if inward_inter(v, company_state) else "intra"
                     inward[side] = money(inward[side] + sign * amt["taxable"])
+    if itc is not None:
+        a5 = {h: money(itc.get(h, ZERO)) for h in HEADS}
     zero_heads = {h: ZERO for h in HEADS}
     b2 = dict(zero_heads)
     net = {h: money(a5[h] - b2[h]) for h in HEADS}
@@ -605,7 +612,7 @@ def gstr3b(sel: Selection, *, company_state: str) -> dict:
         "4": {"a5": a5, "b2": b2, "d": dict(zero_heads), "net": net},
         "5": inward,
         "6_1": {"heads": set_off(liability, net)},
-        "itc_basis": "books",
+        "itc_basis": "books" if itc is None else "reconciliation",
     }
 
 

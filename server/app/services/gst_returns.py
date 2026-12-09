@@ -200,10 +200,16 @@ def gstr1(loaded: Loaded) -> dict:
             "sections": out["sections"], "totals": out["totals"]}
 
 
-def gstr3b(loaded: Loaded) -> dict:
-    return {"period": loaded.period.key,
-            **gr.gstr3b(loaded.selection,
-                        company_state=loaded.company.state_code)}
+def gstr3b(loaded: Loaded, *, itc: Optional[dict] = None,
+           itc_run_id: Optional[uuid.UUID] = None) -> dict:
+    """C-C5; with ``itc`` (D-C7) 4A(5) is the reconciliation's eligible ITC
+    and the response names the run used (``itc_run_id``)."""
+    out = {"period": loaded.period.key,
+           **gr.gstr3b(loaded.selection,
+                       company_state=loaded.company.state_code, itc=itc)}
+    if itc is not None:
+        out["itc_run_id"] = itc_run_id
+    return out
 
 
 def register(loaded: Loaded, kind: str, *,
@@ -229,9 +235,10 @@ def gstr1_xlsx(loaded: Loaded):
                   f"{loaded.period.key}.xlsx")
 
 
-def gstr3b_xlsx(loaded: Loaded):
+def gstr3b_xlsx(loaded: Loaded, data: Optional[dict] = None):
     data = gst_excel.gstr3b_workbook(
-        gstr3b(loaded), period_label=loaded.period.label,
+        data if data is not None else gstr3b(loaded),
+        period_label=loaded.period.label,
         company_gstin=loaded.company.gstin)
     return data, (f"GSTR3B_{_gstin_part(loaded.company)}_"
                   f"{loaded.period.key}.xlsx")
