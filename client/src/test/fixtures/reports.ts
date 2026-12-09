@@ -50,6 +50,8 @@ const P0001 = row({
   type_code: "PURCHASE",
   type_name: "Purchase",
   party: "Bharat Components",
+  invoice_no: "AT/001",
+  party_gstin: "21ABCDE1234F1Z5",
   amount: "224200.00",
 });
 const S0001 = row({
@@ -57,6 +59,7 @@ const S0001 = row({
   number: "S0001",
   date: "2026-11-10",
   narration: "18 × LED Monitor 24in",
+  invoice_no: "S0001", // a sale with no external no. shows our own number
   amount: "254880.00",
 });
 const S0002 = row({

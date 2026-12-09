@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BookOpen } from "lucide-react";
 
 import { Amount } from "@/components/books/amount";
@@ -14,12 +14,19 @@ import {
   NoCompany,
   TableSkeleton,
 } from "@/components/books/page-parts";
+import { IncompleteGstBadge } from "@/components/books/voucher-invoice";
 import { VoucherStatusPill } from "@/components/books/pills";
+import { SearchBox } from "@/components/masters/parts";
 import { buttonClasses } from "@/components/ui/button";
 import type { VoucherStatus } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useCan } from "@/lib/auth/use-can";
-import { ledgerMap, partyName, voucherTotals } from "@/lib/books";
+import {
+  ledgerMap,
+  listInvoiceNo,
+  partyName,
+  voucherTotals,
+} from "@/lib/books";
 import { useLedgers, useVouchers, useVoucherTypes } from "@/lib/books-queries";
 import { cn, formatDisplayDate } from "@/lib/utils";
 
@@ -35,7 +42,14 @@ export default function VouchersPage() {
   const { activeCompany } = useAuth();
   const canWrite = useCan("vouchers:write");
   const [status, setStatus] = useState<VoucherStatus | undefined>();
-  const vouchers = useVouchers(status);
+  const [search, setSearch] = useState("");
+  const [invoiceNo, setInvoiceNo] = useState("");
+  // the server filters (normalised contains-match); ask once typing pauses
+  useEffect(() => {
+    const t = setTimeout(() => setInvoiceNo(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  const vouchers = useVouchers(status, invoiceNo);
   const ledgers = useLedgers();
   const types = useVoucherTypes();
 
@@ -56,7 +70,13 @@ export default function VouchersPage() {
     body = (
       <EmptyPanel
         icon={BookOpen}
-        title={status ? `No ${status} vouchers` : "No vouchers yet"}
+        title={
+          invoiceNo
+            ? `No vouchers match invoice no. “${invoiceNo}”`
+            : status
+              ? `No ${status} vouchers`
+              : "No vouchers yet"
+        }
         action={
           <div className="flex flex-wrap justify-center gap-2">
             {canWrite && (
@@ -86,6 +106,7 @@ export default function VouchersPage() {
               <th className="px-4 py-3 font-semibold">Number</th>
               <th className="px-4 py-3 font-semibold">Date</th>
               <th className="px-4 py-3 font-semibold">Type</th>
+              <th className="px-4 py-3 font-semibold">Invoice no.</th>
               <th className="px-4 py-3 font-semibold">Party / narration</th>
               <th className="px-4 py-3 font-semibold">Status</th>
               <th className="px-4 py-3 text-right font-semibold">Amount</th>
@@ -115,6 +136,9 @@ export default function VouchersPage() {
                   <td className="px-4 py-3 text-muted">
                     {typeName.get(v.voucher_type_id) ?? "—"}
                   </td>
+                  <td className="whitespace-nowrap px-4 py-3">
+                    {listInvoiceNo(v) ?? <span className="text-muted">—</span>}
+                  </td>
                   <td className="px-4 py-3">
                     {party && <div className="text-fg">{party}</div>}
                     <div className="max-w-[40ch] truncate text-[12px] text-muted">
@@ -123,6 +147,11 @@ export default function VouchersPage() {
                   </td>
                   <td className="px-4 py-3">
                     <VoucherStatusPill voucher={v} />
+                    {v.gst_detail_status === "incomplete" && (
+                      <div className="mt-1">
+                        <IncompleteGstBadge status={v.gst_detail_status} />
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-right font-medium">
                     <Amount value={voucherTotals(v).debit} />
@@ -159,6 +188,13 @@ export default function VouchersPage() {
           </button>
         ))}
       </div>
+      <SearchBox
+        value={search}
+        onChange={setSearch}
+        maxLength={64}
+        placeholder="Search by invoice no…"
+        label="Search by invoice no."
+      />
       <Card>{body}</Card>
     </div>
   );
