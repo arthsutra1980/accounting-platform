@@ -60,6 +60,7 @@ import type {
   UploadedDocument,
   Voucher,
   VoucherStatus,
+  VoucherInvoiceEdit,
   VoucherType,
 } from "./types";
 
@@ -159,10 +160,25 @@ export const bridgeDocument = (id: string) =>
 type OneVoucher = { voucher: Voucher };
 const unwrapVoucher = (r: OneVoucher) => r.voucher;
 
-export const listVouchers = (status?: VoucherStatus) =>
-  apiFetch<{ vouchers: Voucher[] }>(
-    status ? `/api/v1/vouchers?status=${id_(status)}` : "/api/v1/vouchers"
+export const listVouchers = (status?: VoucherStatus, invoiceNo?: string) => {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (invoiceNo?.trim()) params.set("invoice_no", invoiceNo.trim());
+  const qs = params.toString();
+  return apiFetch<{ vouchers: Voucher[] }>(
+    `/api/v1/vouchers${qs ? `?${qs}` : ""}`
   ).then((r) => r.vouchers);
+};
+/**
+ * Plan 0018 A-C2: edit a draft's invoice fields (`""` clears). 404/409 (not a
+ * draft)/422 (bad value) come back as refusals the caller explains.
+ */
+export const updateVoucherInvoice = (id: string, patch: VoucherInvoiceEdit) =>
+  apiFetch<OneVoucher>(
+    `/api/v1/vouchers/${id_(id)}`,
+    jsonInit("PUT", patch),
+    [404, 409, 422]
+  ).then(unwrapVoucher);
 export const getVoucher = (id: string) =>
   apiFetch<OneVoucher>(`/api/v1/vouchers/${id_(id)}`).then(unwrapVoucher);
 /** 409/422 (locked period, unbalanced…) are explained by `postWithReason`. */

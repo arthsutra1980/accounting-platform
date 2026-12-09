@@ -16,6 +16,7 @@ import type {
   Ledger,
   LedgerKind,
   PayTo,
+  PartyRow,
   PlaceOfSupply,
   Voucher,
 } from "@/lib/api/types";
@@ -75,6 +76,11 @@ export interface EntryForm {
   mode: EntryMode;
   /** sales/purchase in "items" mode */
   items: EntryItemRow[];
+  /** purchase: the supplier's invoice no. / date (plan 0018 A6) */
+  partyInvoiceNo: string;
+  partyInvoiceDate: string;
+  /** sales: optional invoice no. from another billing system */
+  externalInvoiceNo: string;
 }
 
 export function emptyEntryForm(type: EntryType, date: string): EntryForm {
@@ -92,7 +98,70 @@ export function emptyEntryForm(type: EntryType, date: string): EntryForm {
     expenseLedgerId: "",
     mode: "amount",
     items: [newEntryItemRow()],
+    partyInvoiceNo: "",
+    partyInvoiceDate: "",
+    externalInvoiceNo: "",
   };
+}
+
+/** Longest invoice no. the server stores (A-C1). */
+export const MAX_INVOICE_NO = 32;
+
+/**
+ * The invoice fields a sales/purchase intent carries — only the ones typed,
+ * only for the type that owns them (A-C1). Missing values are fine at draft
+ * save; `postRequirement` is what Save & post checks.
+ */
+function invoiceFields(form: EntryForm) {
+  if (form.type === "purchase") {
+    const no = form.partyInvoiceNo.trim();
+    return {
+      ...(no ? { party_invoice_no: no } : {}),
+      ...(form.partyInvoiceDate
+        ? { party_invoice_date: form.partyInvoiceDate }
+        : {}),
+    };
+  }
+  const ext = form.externalInvoiceNo.trim();
+  return ext ? { external_invoice_no: ext } : {};
+}
+
+/** A "Regular" supplier: has a GSTIN and is registered as Regular (A-reading 3). */
+export const isRegularSupplier = (p: PartyRow | undefined | null) =>
+  !!p && !!p.gstin && p.registration_type === "Regular";
+
+export const INVOICE_REQUIRED_MESSAGE =
+  "Enter the supplier's invoice no. and date before posting";
+
+/**
+ * Why Save & post must wait, or null. Only a purchase from a Regular supplier
+ * needs the supplier's invoice no. AND date (server 409 otherwise); drafts,
+ * sales and unregistered/composition suppliers never do. `supplier` is
+ * undefined while the party list is not known: the server still decides.
+ */
+export function postRequirement(
+  form: EntryForm,
+  supplier: PartyRow | undefined | null
+): string | null {
+  if (form.type !== "purchase" || !isRegularSupplier(supplier)) return null;
+  return form.partyInvoiceNo.trim() && form.partyInvoiceDate
+    ? null
+    : INVOICE_REQUIRED_MESSAGE;
+}
+
+/** Client-side check of the A-C1 rules the user can fix before saving. */
+export function invoiceFieldProblem(form: EntryForm): string | null {
+  const no = (form.type === "purchase" ? form.partyInvoiceNo : form.externalInvoiceNo).trim();
+  if (no.length > MAX_INVOICE_NO)
+    return `Invoice no. can be at most ${MAX_INVOICE_NO} characters`;
+  if (
+    form.type === "purchase" &&
+    form.partyInvoiceDate &&
+    form.date &&
+    form.partyInvoiceDate > form.date
+  )
+    return "Invoice date can't be after the entry date";
+  return null;
 }
 
 /**
@@ -151,6 +220,11 @@ export function toEntryIntent(
   fyId: string | null
 ): EntryIntent | null {
   if (!fyId || !form.date) return null;
+  if (
+    (form.type === "sales" || form.type === "purchase") &&
+    invoiceFieldProblem(form)
+  )
+    return null;
   const base: EntryIntent = { type: form.type, fy_id: fyId, date: form.date };
   const narration = form.narration.trim();
   if (narration) base.narration = narration;
@@ -163,6 +237,7 @@ export function toEntryIntent(
       party_ledger_id: form.partyLedgerId,
       place_of_supply: form.placeOfSupply,
       items,
+      ...invoiceFields(form),
     };
   }
 
@@ -175,6 +250,7 @@ export function toEntryIntent(
       taxable_value: taxable,
       gst_rate: form.gstRate,
       place_of_supply: form.placeOfSupply,
+      ...invoiceFields(form),
     };
   }
 

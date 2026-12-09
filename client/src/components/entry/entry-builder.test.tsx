@@ -31,6 +31,7 @@ vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   listFinancialYears: vi.fn(),
   listLedgers: vi.fn(),
+  listParties: vi.fn(),
   listAccountGroups: vi.fn(),
   previewEntry: vi.fn(),
   createEntry: vi.fn(),
@@ -118,6 +119,9 @@ beforeEach(() => {
   vi.mocked(toast.error).mockReset();
   vi.mocked(api.listFinancialYears).mockReset().mockResolvedValue([FY]);
   vi.mocked(api.listLedgers).mockReset().mockResolvedValue(ENTRY_LEDGERS);
+  vi.mocked(api.listParties)
+    .mockReset()
+    .mockResolvedValue({ fy_id: "fy-1", customers: [], suppliers: [] });
   vi.mocked(api.previewEntry).mockReset();
   vi.mocked(api.createEntry).mockReset();
   vi.mocked(api.postVoucher).mockReset();

@@ -17,6 +17,7 @@ import type {
   FinancialYearInput,
   Ledger,
   OpeningBalancesInput,
+  VoucherInvoiceEdit,
   VoucherStatus,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -58,10 +59,35 @@ export const useTrialBalance = (fyId: string | null) =>
     !!fyId,
   );
 
-export const useVouchers = (status?: VoucherStatus) =>
-  useCompanyQuery(["vouchers", status ?? "all"], () =>
-    api.listVouchers(status),
+/** `invoiceNo` is the server's normalised contains-match (plan 0018 A-C5). */
+export const useVouchers = (status?: VoucherStatus, invoiceNo?: string) =>
+  useCompanyQuery(["vouchers", status ?? "all", invoiceNo?.trim() ?? ""], () =>
+    api.listVouchers(status, invoiceNo),
   );
+
+/**
+ * Plan 0018 A6: the suppliers of a purchase entry (shares M2's cache key), so
+ * the builder knows whether the chosen one is a Regular (GSTIN) supplier.
+ */
+export const useSupplierParties = (fyId: string | null, enabled: boolean) =>
+  useCompanyQuery(
+    ["parties", fyId],
+    () => api.listParties(fyId),
+    enabled && !!fyId,
+  );
+
+/** Edit a draft's invoice fields; a refusal is an outcome shown inline. */
+export function useUpdateVoucherInvoice() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; patch: VoucherInvoiceEdit }) =>
+      withReason(api.updateVoucherInvoice(input.id, input.patch)),
+    onSuccess: (outcome) => {
+      if (outcome.kind === "done") toast.success("Invoice details saved");
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: bookKeys.all }),
+  });
+}
 
 export const useVoucher = (id: string) =>
   useCompanyQuery(["voucher", id], () => api.getVoucher(id));

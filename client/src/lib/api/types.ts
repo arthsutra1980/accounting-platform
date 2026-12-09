@@ -324,6 +324,45 @@ export interface Voucher {
   lines: VoucherLine[];
   /** S8 (plan 0012): `[]` when none (optional: absent from a pre-0012 server) */
   items?: VoucherItemLine[];
+  /** Plan 0018 A-C4 (all optional: absent from a pre-0018 server). */
+  /** purchase: the supplier's invoice no. */
+  party_invoice_no?: string | null;
+  /** purchase: the supplier's invoice date (ISO) */
+  party_invoice_date?: string | null;
+  /** sales: invoice no. printed by another billing system */
+  external_invoice_no?: string | null;
+  /** state code, or null */
+  place_of_supply?: string | null;
+  /** counter-party GSTIN snapshot; null for unregistered */
+  party_gstin?: string | null;
+  /** null for non-GST types */
+  gst_detail_status?: GstDetailStatus | null;
+  gst_lines?: GstLine[];
+  /** shown invoice no.: purchase → supplier's; sales → external, else our number */
+  invoice_no?: string | null;
+}
+
+export type GstDetailStatus = "complete" | "incomplete";
+
+/** Plan 0018 A-C4: one row per (rate, HSN). Money / qty as decimal strings. */
+export interface GstLine {
+  line_no: number;
+  hsn_sac: string | null;
+  gst_rate: string;
+  taxable_value: string;
+  igst: string;
+  cgst: string;
+  sgst: string;
+  cess: string;
+  qty: string | null;
+  uqc: string | null;
+}
+
+/** Plan 0018 A-C2 body: only the keys sent change; `""` clears. Drafts only. */
+export interface VoucherInvoiceEdit {
+  party_invoice_no?: string;
+  party_invoice_date?: string;
+  external_invoice_no?: string;
 }
 
 export interface VoucherType {
@@ -462,6 +501,12 @@ export interface EntryIntent {
    * `taxable_value` + `gst_rate` (both → 422). 1–100 lines.
    */
   items?: EntryItemInput[];
+  /** Plan 0018 A-C1 — purchase: the supplier's invoice no. (1–32 chars) */
+  party_invoice_no?: string;
+  /** purchase: the supplier's invoice date (ISO, ≤ `date`) */
+  party_invoice_date?: string;
+  /** sales: invoice no. printed by another billing system (optional) */
+  external_invoice_no?: string;
 }
 
 export type EntryLineRole =
@@ -527,6 +572,17 @@ export interface EntryPreview {
   items?: EntryPreviewItem[];
   /** S5: one row per distinct item on a sales entry; `[]` otherwise */
   stock_checks?: StockCheck[];
+  /** Plan 0018 A-C1: null for receipt/payment (absent from a pre-0018 server) */
+  gst?: EntryGst | null;
+  /** Plan 0018 A-C1: notes such as "Supplier invoice no. is required to post" */
+  gst_warnings?: string[];
+}
+
+export interface EntryGst {
+  place_of_supply: string | null;
+  place_of_supply_name: string | null;
+  party_gstin: string | null;
+  lines: GstLine[];
 }
 
 export interface TrialBalanceLine {
@@ -1146,6 +1202,9 @@ export interface DayBookVoucher {
   narration: string | null;
   /** Σ journal debit */
   amount: string;
+  /** plan 0018 A-C5: shown invoice no. (purchase: supplier's) */
+  invoice_no?: string | null;
+  party_gstin?: string | null;
   /** voucher ids */
   reversed_by: string | null;
   reverses: string | null;
