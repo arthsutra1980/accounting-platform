@@ -31,6 +31,8 @@ from app.ports.voucher_repo import DraftLineInput
 from _c3_helpers import make_fy, seed_masters, two_companies
 from test_cash_bank_backfill_migration import _cfg
 
+from _schema_shims import add_company_c1, drop_company_c1
+
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 _REV_BEFORE = "c7e3f1a9b2d4"
 _REV = "e8b4d2f6a1c3"
@@ -103,11 +105,13 @@ def test_migration_up_down_up_and_backfill_idempotent(throwaway_db_url):
     engine = create_engine(throwaway_db_url)
     try:
         command.upgrade(cfg, _REV_BEFORE)
+        add_company_c1(engine)            # the ORM is at head (plan 0018 C1)
         (_, co_a), (_, co_b) = _seed_ledgers(engine, with_name_clash=True)
 
         command.upgrade(cfg, _REV)
         command.downgrade(cfg, _REV_BEFORE)
         command.upgrade(cfg, _REV)
+        drop_company_c1(engine)
         command.upgrade(cfg, "head")
         command.check(cfg)                    # models == schema
 

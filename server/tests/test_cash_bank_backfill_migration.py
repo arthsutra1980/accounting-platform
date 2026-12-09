@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 from app.adapters.persistence import repositories as repo
 from app.adapters.persistence.db import normalize_database_url, set_rls_context
 
+from _schema_shims import add_company_c1
+
 _SERVER_DIR = Path(__file__).resolve().parents[1]
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 _REV_BEFORE = "b3f7a9d21c84"
@@ -74,6 +76,7 @@ def test_backfill_adds_cash_bank_idempotently(throwaway_db_url):
     cfg = _cfg(throwaway_db_url)
     engine = create_engine(throwaway_db_url)
     command.upgrade(cfg, _REV_BEFORE)
+    add_company_c1(engine)                # the ORM is at head (plan 0018 C1)
 
     # A pre-existing company with only the old "Current Assets" group, and one
     # without it (never seeded) — both created before the migration runs.

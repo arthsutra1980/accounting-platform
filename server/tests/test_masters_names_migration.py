@@ -30,6 +30,8 @@ from test_cash_bank_backfill_migration import _cfg
 
 from _c3_helpers import seed_masters, two_companies
 
+from _schema_shims import add_company_c1, drop_company_c1
+
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 _REV_BEFORE = "a2d7e4b9c013"
 _REV = "c7e3f1a9b2d4"
@@ -66,6 +68,7 @@ def test_preflight_aborts_on_duplicates_then_upgrades(throwaway_db_url):
     cfg = _cfg(throwaway_db_url)
     engine = create_engine(throwaway_db_url)
     command.upgrade(cfg, _REV_BEFORE)
+    add_company_c1(engine)                # the ORM is at head (plan 0018 C1)
 
     with Session(engine) as s, s.begin():
         org = repo.SqlOrgRepo(s).create(name="Old Firm")
@@ -112,6 +115,7 @@ def test_preflight_aborts_on_duplicates_then_upgrades(throwaway_db_url):
 
     command.downgrade(cfg, _REV_BEFORE)
     command.upgrade(cfg, _REV)
+    drop_company_c1(engine)
     command.upgrade(cfg, "head")      # models track head (later plans add tables)
     command.check(cfg)
     engine.dispose()

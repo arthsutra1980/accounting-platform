@@ -18,6 +18,8 @@ from app.domain import coa
 from test_cash_bank_backfill_migration import _cfg
 from test_stock_migration import throwaway_db_url  # noqa: F401  (fixture)
 
+from _schema_shims import add_company_c1
+
 _REV_BEFORE = "d7f3b6a1c8e2"
 _REV = "e9b3d5f7a2c4"
 
@@ -44,7 +46,10 @@ def test_up_down_up_single_head_models_match(throwaway_db_url):  # noqa: F811
             "WHERE conname LIKE '%stock_entries_kind'")).scalar()
     command.upgrade(cfg, "head")
     command.check(cfg)
-    assert ScriptDirectory.from_config(cfg).get_heads() == [_REV]
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1                # plan 0018 C1 now follows _REV
+    assert _REV in {r.revision for r in ScriptDirectory.from_config(
+        cfg).walk_revisions("base", heads[0])}
     with engine.connect() as c:
         assert {"against_voucher_id", "original_invoice_no",
                 "original_invoice_date", "note_reason"} <= _cols(c)
@@ -56,6 +61,7 @@ def test_seed_existing_companies_is_idempotent(throwaway_db_url):  # noqa: F811
     cfg = _cfg(throwaway_db_url)
     command.upgrade(cfg, _REV_BEFORE)
     engine = create_engine(throwaway_db_url)
+    add_company_c1(engine)                # the ORM is at head (plan 0018 C1)
     with Session(engine) as s, s.begin():
         org = repo.SqlOrgRepo(s).create(name="Notes Firm")
         co_a = repo.SqlCompanyRepo(s).create(

@@ -28,6 +28,8 @@ from app.services import reports, trial_balance, vouchers
 from _c3_helpers import make_draft, make_fy, post, posting_ports, seed_masters
 from test_cash_bank_backfill_migration import TEST_DATABASE_URL, _cfg
 
+from _schema_shims import add_company_c1
+
 _REV_BEFORE = "c5e2a8d9f4b1"
 _REV = "d7f3b6a1c8e2"
 AS_OF = "2026-12-31"
@@ -231,6 +233,7 @@ def test_backfill_fills_or_flags_without_touching_the_books(db_url):
                          ("original_invoice_date", "date"),
                          ("note_reason", "varchar(16)")):
             conn.execute(text(f"ALTER TABLE vouchers ADD COLUMN {col} {typ}"))
+    add_company_c1(engine)                # plan 0018 C1 column
     org, co, fy_id, ids = _fixture(engine)
     before = _snapshot(engine, org, co, fy_id)
     v0, gl0 = _gst(engine, org, co)
