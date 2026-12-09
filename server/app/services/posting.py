@@ -54,6 +54,7 @@ from app.ports.voucher_type_repo import VoucherTypeRepo
 from app.services import audit as _audit
 from app.services import cash_controls
 from app.services import vouchers as vouchers_mod
+from app.services import voucher_gst
 
 
 class PostingError(ValueError):
@@ -79,6 +80,12 @@ class PeriodLocked(PostingError):
     """Posting was refused because the entry date falls in a ``locked`` monthly
     period (ADR-0025 #6). An authorised role must unlock the period first. The
     whole post rolls back, writing nothing."""
+
+
+class GstDetailRefused(PostingError):
+    """The GST identity blocks the post (→ 409): a purchase from a Regular
+    supplier without the supplier's invoice no. / date, or a duplicate of a
+    posted supplier invoice (plan 0018 A-C3)."""
 
 
 class StockInHandRefused(PostingError):
@@ -279,7 +286,8 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
                  posted_at: Optional[datetime] = None,
                  audit_repo: Optional[AuditLogRepo] = None,
                  account_group_repo: Optional[AccountGroupRepo] = None,
-                 stock_repo: Optional[StockRepo] = None
+                 stock_repo: Optional[StockRepo] = None,
+                 party_repo=None, company_repo=None
                  ) -> dto.Voucher:
     """Post a draft voucher into the immutable journal, idempotently (C2).
 
@@ -317,6 +325,17 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
     stock_kind = _validate_stock(voucher, vtype, ledger_repo, stock_repo,
                                  account_group_repo)
 
+    # Plan 0018 A-C3 — GST identity refusals + what to store (still no write).
+    gst_plan = None
+    if party_repo is not None and company_repo is not None:
+        try:
+            gst_plan = voucher_gst.prepare_post(voucher, voucher_gst.GstPorts(
+                voucher_repo=voucher_repo, ledger_repo=ledger_repo,
+                party_repo=party_repo, company_repo=company_repo,
+                stock_repo=stock_repo))
+        except voucher_gst.GstDetailRefused as exc:
+            raise GstDetailRefused(str(exc)) from exc
+
     # C3.2 — resolve the monthly period and refuse a locked one, still BEFORE
     # any write (ADR-0025 #6). The period is stamped on every journal row below.
     period = _resolve_period(voucher, financial_year_repo, period_repo)
@@ -337,6 +356,12 @@ def post_voucher(*, voucher_repo: VoucherRepo, numbering_repo: NumberingRepo,
         already = voucher_repo.get(voucher_id)
         assert already is not None
         return already
+
+    # Plan 0018 — store the GST snapshot (and derived lines) with the post; the
+    # voucher is claimed, so only INSERTs of lines can follow.
+    if gst_plan is not None:
+        voucher_repo.set_gst_detail(voucher_id, gst_plan.gst,
+                                    replace_lines=gst_plan.replace_lines)
 
     # C2.2 — assign the gapless number inside this transaction.
     number = numbering_repo.next_number(

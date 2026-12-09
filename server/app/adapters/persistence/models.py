@@ -617,6 +617,9 @@ class Voucher(TimestampMixin, Base):
     lines: Mapped[list["VoucherLine"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan",
         order_by="VoucherLine.line_no")
+    # The voucher type (its ``nature`` drives which invoice no. a voucher shows).
+    voucher_type: Mapped["VoucherType"] = relationship(
+        viewonly=True, lazy="joined", innerjoin=True)
     # Per (rate, HSN) tax detail (plan 0018 A).
     gst_lines: Mapped[list["VoucherGstLine"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan",

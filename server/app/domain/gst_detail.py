@@ -40,6 +40,33 @@ def normalise_invoice_no(raw: Optional[str]) -> str:
     return _NORM_RE.sub("", (raw or "")).upper()
 
 
+def invoice_no(nature: Optional[str], party_invoice_no: Optional[str],
+               external_invoice_no: Optional[str], number: Optional[str]
+               ) -> Optional[str]:
+    """The invoice no. a voucher is known by (plan 0018 A-C4): purchase → the
+    supplier's; sales → the external one, else our voucher number; None for
+    every other type."""
+    if nature == KIND_PURCHASE:
+        return party_invoice_no
+    if nature == KIND_SALES:
+        return external_invoice_no or number
+    return None
+
+
+def line_dict(x) -> dict:
+    """The wire shape of a GST line (contract A-C4); ``x`` is a ``GstLine`` or
+    a ``dto.VoucherGstLine``."""
+    return {"line_no": x.line_no, "hsn_sac": x.hsn_sac,
+            "gst_rate": stock.fmt_gst(x.gst_rate),
+            "taxable_value": str(quantize_money(x.taxable_value)),
+            "igst": str(quantize_money(x.igst)),
+            "cgst": str(quantize_money(x.cgst)),
+            "sgst": str(quantize_money(x.sgst)),
+            "cess": str(quantize_money(x.cess)),
+            "qty": None if x.qty is None else stock.fmt_qty(x.qty),
+            "uqc": x.uqc}
+
+
 def uqc_for_unit(unit: Optional[str]) -> str:
     """The GST UQC of a stock unit; anything unmapped is ``OTH``."""
     u = (unit or "").strip().upper()
@@ -49,13 +76,55 @@ def uqc_for_unit(unit: Optional[str]) -> str:
     return u if u in stock.UNITS else "OTH"
 
 
-def nominal_rate(ledger_name: Optional[str]) -> Optional[Decimal]:
+def nominal_rate(ledger_name: Optional[str],
+                 kind: Optional[str] = None) -> Optional[Decimal]:
     """The GST rate a per-rate sales/purchase nominal ledger stands for
-    ("Sales GST 18%" → 18, "Purchase exempted" → 0); None for any other name."""
+    ("Sales GST 18%" → 18, "Purchase exempted" → 0); None for any other name
+    (or, with ``kind``, for the other direction's nominal). Those names are
+    reserved for the per-rate nominals, so the name alone is reliable."""
     mt = _NOMINAL_RATE_RE.match((ledger_name or "").strip().casefold())
-    if mt is None:
+    if mt is None or (kind is not None and mt.group(1) != kind):
         return None
     return Decimal(mt.group(2)) if mt.group(2) else ZERO
+
+
+_HEADS = {"cgst": ("OUTPUT_CGST", "INPUT_CGST"),
+          "sgst": ("OUTPUT_SGST", "INPUT_SGST"),
+          "igst": ("OUTPUT_IGST", "INPUT_IGST")}
+
+
+def tally_ledger_lines(kind: str, rows: Iterable[Tuple[str, Optional[str],
+                                                       Decimal, Decimal]]
+                       ) -> Tuple[Dict[Decimal, Decimal], Decimal, Decimal,
+                                  Decimal]:
+    """From a voucher's ledger lines ``(ledger name, ledger code, debit,
+    credit)``: the taxable value per rate (the per-rate sales/purchase
+    nominals) and the total of each tax head (output heads for sales, input for
+    purchase), as ``(taxable_by_rate, cgst, sgst, igst)``."""
+    taxable: Dict[Decimal, Decimal] = {}
+    heads = {"cgst": ZERO, "sgst": ZERO, "igst": ZERO}
+    for name, code, debit, credit in rows:
+        rate = nominal_rate(name, kind)
+        if rate is not None:
+            net = (credit - debit) if kind == KIND_SALES else (debit - credit)
+            taxable[rate] = taxable.get(rate, ZERO) + net
+            continue
+        for head, (out_code, in_code) in _HEADS.items():
+            if kind == KIND_SALES and code == out_code:
+                heads[head] += credit - debit
+            elif kind == KIND_PURCHASE and code == in_code:
+                heads[head] += debit - credit
+    return taxable, heads["cgst"], heads["sgst"], heads["igst"]
+
+
+def line_from_dict(d: Mapping[str, object]) -> GstLine:
+    """The inverse of ``line_dict`` (a preview line → a ``GstLine``)."""
+    return GstLine(
+        line_no=int(d["line_no"]), hsn_sac=d["hsn_sac"],
+        gst_rate=Decimal(d["gst_rate"]), taxable_value=Decimal(d["taxable_value"]),
+        igst=Decimal(d["igst"]), cgst=Decimal(d["cgst"]),
+        sgst=Decimal(d["sgst"]), cess=Decimal(d["cess"]),
+        qty=None if d["qty"] is None else Decimal(d["qty"]), uqc=d["uqc"])
 
 
 def place_of_supply(kind: str, company_state: Optional[str],
@@ -97,7 +166,7 @@ class ItemTax:
     """One item line with its per-line tax (the composer's C6 numbers)."""
     hsn_sac: Optional[str]
     unit: Optional[str]
-    qty: Decimal
+    qty: Optional[Decimal]
     gst_rate: Decimal
     taxable: Decimal
     cgst: Decimal = ZERO
@@ -128,7 +197,7 @@ def build_gst_lines(*, items: Optional[Sequence[ItemTax]] = None,
         out = []
         for (rate, hsn), rows in groups.items():
             uqcs = {uqc_for_unit(r.unit) for r in rows}
-            one_uqc = len(uqcs) == 1
+            one_uqc = len(uqcs) == 1 and all(r.qty is not None for r in rows)
             out.append(GstLine(
                 line_no=0, hsn_sac=hsn, gst_rate=rate,
                 taxable_value=quantize_money(sum((r.taxable for r in rows),
@@ -155,7 +224,7 @@ class DerivedItem:
     """A stored item line (its ``value`` is the taxable value)."""
     hsn_sac: Optional[str]
     unit: Optional[str]
-    qty: Decimal
+    qty: Optional[Decimal]
     gst_rate: Optional[Decimal]
     value: Decimal
 
@@ -220,7 +289,7 @@ def derive_gst_lines(*, taxable_by_rate: Mapping[Decimal, Decimal],
             return bad("item values exceed the sales/purchase lines")
         if rest > ZERO:
             c, s, i = _tax_of(rest, rate, intra)
-            cand.append(ItemTax(hsn_sac=None, unit=None, qty=ZERO,
+            cand.append(ItemTax(hsn_sac=None, unit=None, qty=None,
                                 gst_rate=rate, taxable=rest, cgst=c, sgst=s,
                                 igst=i))
     lines = build_gst_lines(items=cand)

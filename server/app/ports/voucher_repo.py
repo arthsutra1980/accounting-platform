@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Collection, List, Optional, Protocol
+from typing import Any, Collection, List, Optional, Protocol, Sequence
 
 from .dto import Voucher
 
@@ -46,6 +46,21 @@ class DraftLineInput:
     cost_centre_id: Optional[uuid.UUID] = None
 
 
+@dataclass(frozen=True)
+class GstDetailInput:
+    """The GST identity + detail lines of a sales/purchase voucher (plan 0018).
+    ``lines`` are objects with the ``dto.VoucherGstLine`` attributes (the pure
+    ``domain.gst_detail.GstLine`` qualifies); ``None`` leaves the lines alone."""
+
+    party_invoice_no: Optional[str] = None
+    party_invoice_date: Optional[date] = None
+    external_invoice_no: Optional[str] = None
+    place_of_supply: Optional[str] = None
+    party_gstin: Optional[str] = None
+    gst_detail_status: Optional[str] = None
+    lines: Optional[Sequence[Any]] = None
+
+
 class VoucherRepo(Protocol):
     def get(self, voucher_id: uuid.UUID) -> Optional[Voucher]:
         """The voucher with its lines (ordered by ``line_no``), or None."""
@@ -71,7 +86,27 @@ class VoucherRepo(Protocol):
         ...
 
     def list_for_company(self, company_id: uuid.UUID,
-                         status: Optional[str] = None) -> List[Voucher]: ...
+                         status: Optional[str] = None,
+                         invoice_no: Optional[str] = None) -> List[Voucher]:
+        """The company's vouchers; ``invoice_no`` keeps those whose shown
+        invoice no. (purchase: the supplier's; sales: external, else ours)
+        contains it after ``normalise_invoice_no`` (plan 0018 A-C5)."""
+        ...
+
+    def set_gst_detail(self, voucher_id: uuid.UUID, gst: GstDetailInput, *,
+                       replace_lines: bool = False) -> Voucher:
+        """Write the GST identity columns (all of them, as given) and, with
+        ``replace_lines``, swap the voucher's GST lines. Draft-tier writes (the
+        DB refuses to change a posted voucher's lines)."""
+        ...
+
+    def find_posted_purchase_by_invoice(
+            self, *, company_id: uuid.UUID, fy_id: uuid.UUID, party_gstin: str,
+            invoice_no_normalised: str,
+            exclude_id: Optional[uuid.UUID] = None) -> Optional[Voucher]:
+        """A posted, not cancelled, not reversed purchase of the same supplier
+        GSTIN whose invoice no. normalises to ``invoice_no_normalised``."""
+        ...
 
     def has_posted(self, company_id: uuid.UUID) -> bool:
         """Whether any voucher of the company is (or was) posted."""
@@ -84,7 +119,8 @@ class VoucherRepo(Protocol):
                      source_document_id: Optional[uuid.UUID] = None,
                      source_item_key: Optional[int] = None,
                      created_by: Optional[uuid.UUID] = None,
-                     items: Optional[list] = None) -> Voucher:
+                     items: Optional[list] = None,
+                     gst: Optional[GstDetailInput] = None) -> Voucher:
         """Insert a ``draft`` voucher (number NULL, no ledger impact) + its lines
         (+ its stock item lines, ``ItemLineInput``, plan 0012).
         Raises ``DuplicateVoucherSource`` on the idempotency-key clash."""

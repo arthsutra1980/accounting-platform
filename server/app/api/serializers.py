@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
-from app.domain import document_status
+from app.domain import document_status, gst_detail
 from app.domain import stock as sd
 from app.domain import stock_match as sm
 from app.domain import party_fields as pf
@@ -69,7 +69,19 @@ def voucher_dict(v: dto.Voucher) -> dict:
             "posted_by": _opt(v.posted_by),
             "posted_at": v.posted_at.isoformat() if v.posted_at else None,
             "lines": [voucher_line_dict(ln) for ln in v.lines],
-            "items": [voucher_item_dict(x) for x in v.items]}
+            "items": [voucher_item_dict(x) for x in v.items],
+            # GST identity (plan 0018 A-C4)
+            "party_invoice_no": v.party_invoice_no,
+            "party_invoice_date": (v.party_invoice_date.isoformat()
+                                   if v.party_invoice_date else None),
+            "external_invoice_no": v.external_invoice_no,
+            "place_of_supply": v.place_of_supply,
+            "party_gstin": v.party_gstin,
+            "gst_detail_status": v.gst_detail_status,
+            "gst_lines": [gst_detail.line_dict(x) for x in v.gst_lines],
+            "invoice_no": gst_detail.invoice_no(
+                v.nature, v.party_invoice_no, v.external_invoice_no,
+                v.number)}
 
 
 def voucher_item_dict(x: dto.VoucherItemLine) -> dict:
@@ -471,7 +483,9 @@ def day_book_dict(book) -> dict:
             "parties": v.parties, "narration": v.narration,
             "amount": str(v.amount), "reversed_by": _opt_str(v.reversed_by),
             "reverses": _opt_str(v.reverses),
-            "cancelled_by": _opt_str(v.cancelled_by)} for v in book.vouchers]}
+            "cancelled_by": _opt_str(v.cancelled_by),
+            "invoice_no": v.invoice_no,
+            "party_gstin": v.party_gstin} for v in book.vouchers]}
 
 
 def _not_counted(rows) -> list:

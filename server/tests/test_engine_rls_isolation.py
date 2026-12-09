@@ -64,8 +64,11 @@ ENGINE_TABLES = (
     "stock_items", "voucher_item_lines", "stock_entries",
     "stock_item_mappings",
     # plan 0015 — stock groups
-    "stock_groups")
-_IMMUTABLE = ("ledger_entries", "stock_entries")
+    "stock_groups",
+    # plan 0018 — per (rate, HSN) GST detail of sales/purchase vouchers
+    "voucher_gst_lines")
+# voucher_gst_lines: frozen once its voucher is posted (the fixture posts one)
+_IMMUTABLE = ("ledger_entries", "stock_entries", "voucher_gst_lines")
 # every table under tenant RLS: the engine's, plus the documents they come from
 TENANT_TABLES = ENGINE_TABLES + ("documents",)
 

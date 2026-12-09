@@ -88,6 +88,9 @@ class DayBookRow:
     reversed_by: Optional[uuid.UUID]
     reverses: Optional[uuid.UUID]
     cancelled_by: Optional[uuid.UUID]
+    # plan 0018 A-C5: the shown invoice no. (see ``gst_detail.invoice_no``)
+    invoice_no: Optional[str] = None
+    party_gstin: Optional[str] = None
 
 
 @dataclass(frozen=True)

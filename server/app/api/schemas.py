@@ -192,10 +192,16 @@ class VoucherDraftIn(BaseModel):
 
 
 class VoucherDraftEditIn(BaseModel):
-    """Edit a draft's header and/or replace its lines (drafts only)."""
+    """Edit a draft's header and/or replace its lines (drafts only). The three
+    invoice fields (plan 0018 A-C2) are validated in
+    ``manual_entry.parse_identity``; only those sent are changed, ``""``
+    clears."""
     date: Optional[str] = None
     narration: Optional[str] = None
     lines: Optional[List[VoucherLineIn]] = None
+    party_invoice_no: Any = None
+    party_invoice_date: Any = None
+    external_invoice_no: Any = None
 
 
 class CancelVoucherIn(BaseModel):
@@ -279,3 +285,7 @@ class EntryIntentIn(BaseModel):
     pay_to: Any = None
     expense_ledger_id: Any = None
     items: Any = None                 # plan 0012 S5 ("With items")
+    # plan 0018 A-C1 (validated in manual_entry.parse_intent)
+    party_invoice_no: Any = None
+    party_invoice_date: Any = None
+    external_invoice_no: Any = None

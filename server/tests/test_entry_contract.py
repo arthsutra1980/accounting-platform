@@ -34,12 +34,15 @@ C3_KINDS = {"bank", "expense", "customer", "supplier"}
 C4_REQUEST_KEYS = {"type", "fy_id", "date", "narration", "party_ledger_id",
                    "taxable_value", "gst_rate", "place_of_supply", "amount",
                    "cash_bank_ledger_id", "pay_to", "expense_ledger_id",
-                   "items"}                      # plan 0012 S5
+                   "items",                      # plan 0012 S5
+                   "party_invoice_no", "party_invoice_date",
+                   "external_invoice_no"}        # plan 0018 A-C1
 # Contract v2 (plan 0010 K9): + balance_checks.
 C4_PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date",
                    "lines", "total_debit", "total_credit", "balanced", "tax",
                    "note", "balance_checks",
-                   "items", "stock_checks"}      # plan 0012 S5
+                   "items", "stock_checks",      # plan 0012 S5
+                   "gst", "gst_warnings"}        # plan 0018 A-C1
 C4_LINE_KEYS = {"ledger_id", "ledger_name", "role", "debit", "credit",
                 "will_create"}
 C4_TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total"}
@@ -50,7 +53,11 @@ C5_VOUCHER_KEYS = {"id", "fy_id", "voucher_type_id", "number", "date", "status",
                    "source_item_key", "cancelled_by_voucher_id",
                    "reverses_voucher_id", "reversal_voucher_id", "posted_by",
                    "posted_at", "lines",
-                   "items"}                      # plan 0012 S8
+                   "items",                      # plan 0012 S8
+                   "party_invoice_no", "party_invoice_date",
+                   "external_invoice_no", "place_of_supply", "party_gstin",
+                   "gst_detail_status", "gst_lines",
+                   "invoice_no"}                 # plan 0018 A-C4
 
 
 def test_request_schemas_and_enums_are_pinned():

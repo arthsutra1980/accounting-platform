@@ -137,3 +137,65 @@ def test_detail_status():
     assert g.detail_status(**{**f, "place": None}) == "incomplete"
     assert g.detail_status(**{**f, "has_lines": False}) == "incomplete"
     assert g.detail_status(**{**f, "kind": "sales", "invoice_no": None}) == "complete"
+
+
+# --- composer: gst block over the pure compose() ------------------------------
+import uuid
+from datetime import date
+
+from app.domain.manual_entry import (EntryError, EntryFacts, ItemFact,
+                                     LedgerFact, compose, parse_intent)
+
+_FY = str(uuid.uuid4())
+_SUP = LedgerFact(uuid.uuid4(), "Steel Co", "supplier", "29",
+                  gstin="29BBBBB0000B1ZP", registration_type="Regular")
+_SYS = {c: LedgerFact(uuid.uuid4(), n, "tax") for c, n in (
+    ("INPUT_CGST", "Input CGST"), ("INPUT_SGST", "Input SGST"),
+    ("INPUT_IGST", "Input IGST"), ("ROUND_OFF", "Round Off"))}
+
+
+def test_compose_item_purchase_gst_lines_sum_to_heads():
+    a, b = ItemFact(uuid.uuid4(), "Rod", "KGS", D("18"), "7208"), \
+        ItemFact(uuid.uuid4(), "Bolt", "NOS", D("5"), None)
+    facts = EntryFacts(
+        fy_start=date(2026, 4, 1), fy_end=date(2027, 3, 31), fy_label="26-27",
+        company_state_code="27", voucher_type_id=uuid.uuid4(),
+        voucher_type_name="Purchase", slots={"party": _SUP}, system=_SYS,
+        item_facts={a.id: a, b.id: b},
+        nominals={D("18"): None, D("5"): None},
+        nominal_names={D("18"): "Purchase GST 18%", D("5"): "Purchase GST 5%"})
+    intent = parse_intent({
+        "type": "purchase", "fy_id": _FY, "date": "2026-05-02",
+        "party_ledger_id": str(_SUP.id), "place_of_supply": "intra",
+        "party_invoice_no": "A/1", "party_invoice_date": "2026-05-01",
+        "items": [{"stock_item_id": str(a.id), "qty": "10", "rate": "749.995"},
+                  {"stock_item_id": str(b.id), "qty": "3", "rate": "55.55"}]})
+    p = compose(intent, facts)
+    g = p["gst"]
+    assert g["place_of_supply"] == "27" and g["party_gstin"] == "29BBBBB0000B1ZP"
+    assert [(x["gst_rate"], x["hsn_sac"], x["qty"], x["uqc"])
+            for x in g["lines"]] == [("5", None, "3.000", "NOS"),
+                                     ("18", "7208", "10.000", "KGS")]
+    for head in ("cgst", "sgst", "igst"):
+        assert sum(D(x[head]) for x in g["lines"]) == D(p["tax"][head])
+    assert p["gst_warnings"] == []                    # supplier invoice given
+    assert sum(D(x["taxable_value"]) for x in g["lines"]) == sum(
+        D(x["debit"]) for x in p["lines"] if x["role"] == "nominal")
+
+
+def test_parse_identity_rules():
+    base = {"type": "purchase", "fy_id": _FY, "date": "2026-05-02",
+            "party_ledger_id": str(_SUP.id), "taxable_value": "10",
+            "gst_rate": "5"}
+    i = parse_intent({**base, "party_invoice_no": "  X-1 ",
+                      "party_invoice_date": "2026-05-02"})
+    assert i.party_invoice_no == "X-1" and i.party_invoice_date == date(2026, 5, 2)
+    assert parse_intent({**base, "party_invoice_no": "  "}).party_invoice_no is None
+    for bad in ({"party_invoice_no": "x" * 33},
+                {"party_invoice_date": "2026-05-03"},
+                {"party_invoice_no": ["a"]}):
+        with pytest.raises(EntryError):
+            parse_intent({**base, **bad})
+    s = parse_intent({**base, "type": "sales", "party_invoice_no": "ignored",
+                      "external_invoice_no": "E-1"})
+    assert s.external_invoice_no == "E-1" and s.party_invoice_no is None

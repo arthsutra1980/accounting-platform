@@ -29,7 +29,8 @@ from datetime import date as date_t
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import coa
+from . import coa, config
+from . import gst_detail as gd
 from . import stock as sd
 from .money import ZERO, quantize_money, round_to_rupee
 
@@ -91,6 +92,7 @@ class ItemFact:
     name: str
     unit: str
     gst_rate: Decimal
+    hsn_sac: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,10 @@ class EntryIntent:
     pay_to: Optional[str] = None
     expense_ledger_id: Optional[uuid.UUID] = None
     items: Optional[tuple] = None             # of ItemIntent (plan 0012 S5)
+    # plan 0018 A-C1: GST invoice identity (purchase / sales only)
+    party_invoice_no: Optional[str] = None
+    party_invoice_date: Optional[date_t] = None
+    external_invoice_no: Optional[str] = None
 
     @property
     def has_items(self) -> bool:
@@ -152,6 +158,8 @@ class LedgerFact:
     kind: str
     state_code: str = ""          # the linked party's state code, if any
     is_control: bool = False      # SUNDRY_DEBTORS / SUNDRY_CREDITORS: never a party
+    gstin: str = ""               # the linked party's GSTIN, if any (plan 0018)
+    registration_type: str = ""   # the linked party's registration type
 
 
 @dataclass(frozen=True)
@@ -278,6 +286,53 @@ def _parse_items(raw: Any) -> tuple:
     return tuple(out)
 
 
+def _invoice_no(raw: Mapping[str, Any], name: str) -> Optional[str]:
+    v = _text(raw, name)
+    if v is None:
+        return None
+    if len(v) > gd.INVOICE_NO_MAX:
+        raise EntryError(f"{name} must be at most {gd.INVOICE_NO_MAX} "
+                         f"characters")
+    if not v.isprintable():
+        raise EntryError(f"{name} has a character that can't be used")
+    return v
+
+
+def parse_party_invoice_date(value: Any, entry_date: date_t,
+                             name: str = "party_invoice_date"
+                             ) -> Optional[date_t]:
+    """ISO date, not after the entry date; blank → None."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise EntryError(f"{name} must be a string")
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        d = date_t.fromisoformat(value)
+    except ValueError as exc:
+        raise EntryError(f"{name} must be an ISO date (YYYY-MM-DD)") from exc
+    if d > entry_date:
+        raise EntryError(f"{name} cannot be after the entry date")
+    return d
+
+
+def parse_identity(raw: Mapping[str, Any], etype: str,
+                   entry_date: date_t) -> dict:
+    """The GST identity fields of an intent / draft edit (A-C1): purchase →
+    ``party_invoice_no`` + ``party_invoice_date``; sales →
+    ``external_invoice_no``; ignored for every other type."""
+    if etype == "purchase":
+        return {"party_invoice_no": _invoice_no(raw, "party_invoice_no"),
+                "party_invoice_date": parse_party_invoice_date(
+                    raw.get("party_invoice_date"), entry_date)}
+    if etype == "sales":
+        return {"external_invoice_no": _invoice_no(raw,
+                                                   "external_invoice_no")}
+    return {}
+
+
 def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
     """Validate a raw EntryIntent body by type (contract C4). Raises
     ``EntryError``. Fields irrelevant to the type are ignored."""
@@ -293,7 +348,9 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
     except ValueError as exc:
         raise EntryError("date must be an ISO date (YYYY-MM-DD)") from exc
     narration = _text(raw, "narration")
-    common = dict(type=etype, fy_id=fy_id, date=entry_date, narration=narration)
+    common = dict(type=etype, fy_id=fy_id, date=entry_date,
+                  narration=narration,
+                  **parse_identity(raw, etype, entry_date))
 
     if etype in ("sales", "purchase") and raw.get("items") is not None:
         if raw.get("taxable_value") is not None or \
@@ -502,7 +559,43 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
                       "gst_rate": sd.fmt_gst(c.gst_rate), "cgst": _m(c.cgst),
                       "sgst": _m(c.sgst), "igst": _m(c.igst)})
     tax_out = {"split": split, **{k: _m(v) for k, v in tax.items()}}
-    return lines, tax_out, items
+    taxes = [gd.ItemTax(hsn_sac=facts.item_facts[x.stock_item_id].hsn_sac,
+                        unit=facts.item_facts[x.stock_item_id].unit,
+                        qty=c.qty, gst_rate=c.gst_rate, taxable=c.taxable,
+                        cgst=c.cgst, sgst=c.sgst, igst=c.igst)
+             for x, c in zip(intent.items, calcs)]
+    return lines, tax_out, items, taxes
+
+
+def party_registered(party: Optional[LedgerFact]) -> bool:
+    """A Regular party with a GSTIN — the supplier whose invoice no. and date
+    a posted purchase must carry (A-C3)."""
+    return bool(party and party.gstin and party.registration_type == "Regular")
+
+
+def gst_warnings(intent: EntryIntent, party: LedgerFact,
+                 pos: Optional[str]) -> List[str]:
+    """What stops this entry being posted as a complete GST document (A-C1);
+    drafts may be saved regardless."""
+    out: List[str] = []
+    if intent.type == "purchase" and party_registered(party):
+        if not intent.party_invoice_no:
+            out.append("Supplier invoice no. is required to post")
+        if intent.party_invoice_date is None:
+            out.append("Supplier invoice date is required to post")
+    if not pos:
+        out.append("Place of supply is unknown — set the customer's state")
+    return out
+
+
+def gst_status(intent: EntryIntent, party: LedgerFact, preview: dict) -> str:
+    """``gst_detail_status`` of a freshly composed invoice entry."""
+    return gd.detail_status(
+        kind=intent.type, has_lines=bool(preview["gst"]["lines"]),
+        place=preview["gst"]["place_of_supply"],
+        party_registered=party_registered(party),
+        invoice_no=intent.party_invoice_no,
+        invoice_date=intent.party_invoice_date)
 
 
 def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
@@ -517,11 +610,15 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
 
     tax_out: Optional[dict] = None
     items_out: List[dict] = []
+    gst_lines: List[gd.GstLine] = []
+    party: Optional[LedgerFact] = None
     if intent.has_items:
         party = _require_kind(facts, "party", "party_ledger_id",
                               (_PARTY_KIND[intent.type],))
         split = tax_split(intent, facts.company_state_code, party.state_code)
-        lines, tax_out, items_out = _item_invoice(intent, facts, party, split)
+        lines, tax_out, items_out, item_taxes = _item_invoice(
+            intent, facts, party, split)
+        gst_lines = gd.build_gst_lines(items=item_taxes)
         note = _NOTES[intent.type]
     elif intent.is_invoice:
         party = _require_kind(facts, "party", "party_ledger_id",
@@ -534,6 +631,9 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
             raise EntryError(
                 "taxable_value is too small: the invoice total rounds to 0.00")
         lines = _invoice_lines(intent, facts, party, tax)
+        gst_lines = gd.build_gst_lines(
+            taxable=intent.taxable_value, gst_rate=intent.gst_rate,
+            cgst=tax["cgst"], sgst=tax["sgst"], igst=tax["igst"])
         tax_out = {"split": split, "cgst": _m(tax["cgst"]),
                    "sgst": _m(tax["sgst"]), "igst": _m(tax["igst"]),
                    "round_off": _m(tax["round_off"]),
@@ -562,6 +662,18 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
                      _line(cash_bank, cash_bank.name, "cash_bank", credit=amt)]
             note = _NOTES["payment_expense"]
 
+    gst_out: Optional[dict] = None
+    warnings: List[str] = []
+    if intent.is_invoice:
+        pos = gd.place_of_supply(intent.type, facts.company_state_code,
+                                 party.state_code, intent.place_of_supply)
+        gst_out = {"place_of_supply": pos,
+                   "place_of_supply_name": (config.STATE_CODES.get(pos)
+                                            if pos else None),
+                   "party_gstin": party.gstin or None,
+                   "lines": [gd.line_dict(x) for x in gst_lines]}
+        warnings = gst_warnings(intent, party, pos)
+
     total_debit = quantize_money(sum((Decimal(x["debit"]) for x in lines), ZERO))
     total_credit = quantize_money(sum((Decimal(x["credit"]) for x in lines), ZERO))
     return {"type": intent.type,
@@ -573,7 +685,9 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
             "balanced": total_debit == total_credit,
             "tax": tax_out,
             "note": note,
-            "items": items_out}
+            "items": items_out,
+            "gst": gst_out,
+            "gst_warnings": warnings}
 
 
 def default_narration(intent: EntryIntent, preview: dict) -> str:

@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from app.domain import document_status
+from app.domain import document_status, gst_detail
 from app.domain.clients import fill_state_code
 from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
@@ -40,7 +40,8 @@ from app.ports.stock_mapping_repo import UpsertResult
 from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
                                   ItemTotals, MovementRow, StockEntryInput,
                                   StockItemInUse)
-from app.ports.voucher_repo import DraftLineInput, DuplicateVoucherSource
+from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
+                                    GstDetailInput)
 
 from . import models as m
 
@@ -115,7 +116,21 @@ def _voucher(v: m.Voucher) -> dto.Voucher:
         reversal_voucher_id=v.reversal_voucher_id, created_by=v.created_by,
         posted_by=v.posted_by, posted_at=v.posted_at, created_at=v.created_at,
         lines=[_voucher_line(ln) for ln in v.lines],
-        items=[_voucher_item_line(x) for x in v.items])
+        items=[_voucher_item_line(x) for x in v.items],
+        party_invoice_no=v.party_invoice_no,
+        party_invoice_date=v.party_invoice_date,
+        external_invoice_no=v.external_invoice_no,
+        place_of_supply=v.place_of_supply, party_gstin=v.party_gstin,
+        gst_detail_status=v.gst_detail_status,
+        gst_lines=[_voucher_gst_line(x) for x in v.gst_lines],
+        nature=v.voucher_type.nature if v.voucher_type is not None else None)
+
+
+def _voucher_gst_line(x: m.VoucherGstLine) -> dto.VoucherGstLine:
+    return dto.VoucherGstLine(
+        line_no=x.line_no, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
+        taxable_value=x.taxable_value, igst=x.igst, cgst=x.cgst, sgst=x.sgst,
+        cess=x.cess, qty=x.qty, uqc=x.uqc)
 
 
 def _voucher_item_line(x: m.VoucherItemLine) -> dto.VoucherItemLine:
@@ -1233,6 +1248,24 @@ class SqlVoucherTypeRepo:
 # caught in a SAVEPOINT and mapped to DuplicateVoucherSource (mirrors the other
 # create methods). Line order defines `line_no` (1-based).
 # ---------------------------------------------------------------------------
+def _norm_sql(col):
+    """SQL twin of ``gst_detail.normalise_invoice_no``."""
+    return func.upper(func.regexp_replace(col, r"[/\-\s.]", "", "g"))
+
+
+def _invoice_no_matches(raw: str):
+    """Rows whose shown invoice no. contains ``raw`` (normalised, literal)."""
+    needle = gst_detail.normalise_invoice_no(raw)
+    escaped = (needle.replace("\\", "\\\\").replace("%", "\\%")
+               .replace("_", "\\_"))
+    pat = f"%{escaped}%"
+    shown = case(
+        (m.Voucher.voucher_type.has(m.VoucherType.nature == "purchase"),
+         m.Voucher.party_invoice_no),
+        else_=func.coalesce(m.Voucher.external_invoice_no, m.Voucher.number))
+    return _norm_sql(shown).like(pat, escape="\\")
+
+
 class SqlVoucherRepo:
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -1284,12 +1317,66 @@ class SqlVoucherRepo:
         return [_voucher(v) for v in self._s.scalars(stmt)]
 
     def list_for_company(self, company_id: uuid.UUID,
-                         status: Optional[str] = None) -> List[dto.Voucher]:
+                         status: Optional[str] = None,
+                         invoice_no: Optional[str] = None
+                         ) -> List[dto.Voucher]:
         stmt = select(m.Voucher).where(m.Voucher.company_id == company_id)
         if status is not None:
             stmt = stmt.where(m.Voucher.status == status)
+        if invoice_no is not None and invoice_no.strip():
+            stmt = stmt.where(_invoice_no_matches(invoice_no))
         stmt = stmt.order_by(m.Voucher.created_at)
         return [_voucher(v) for v in self._s.scalars(stmt)]
+
+    def set_gst_detail(self, voucher_id: uuid.UUID, gst: GstDetailInput, *,
+                       replace_lines: bool = False) -> dto.Voucher:
+        v = self._s.get(m.Voucher, voucher_id)
+        if v is None:
+            raise LookupError(f"voucher {voucher_id} not found")
+        v.party_invoice_no = gst.party_invoice_no
+        v.party_invoice_date = gst.party_invoice_date
+        v.external_invoice_no = gst.external_invoice_no
+        v.place_of_supply = gst.place_of_supply
+        v.party_gstin = gst.party_gstin
+        v.gst_detail_status = gst.gst_detail_status
+        if replace_lines:
+            for ln in list(v.gst_lines):
+                self._s.delete(ln)
+            self._s.flush()
+            v.gst_lines = self._orm_gst_lines(
+                org_id=v.org_id, company_id=v.company_id,
+                lines=gst.lines or [])
+        self._s.flush()
+        self._s.refresh(v)
+        return _voucher(v)
+
+    @staticmethod
+    def _orm_gst_lines(*, org_id: uuid.UUID, company_id: uuid.UUID,
+                       lines) -> List[m.VoucherGstLine]:
+        return [m.VoucherGstLine(
+            org_id=org_id, company_id=company_id, line_no=i,
+            hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
+            taxable_value=x.taxable_value, igst=x.igst, cgst=x.cgst,
+            sgst=x.sgst, cess=x.cess, qty=x.qty, uqc=x.uqc)
+            for i, x in enumerate(lines, start=1)]
+
+    def find_posted_purchase_by_invoice(
+            self, *, company_id: uuid.UUID, fy_id: uuid.UUID, party_gstin: str,
+            invoice_no_normalised: str,
+            exclude_id: Optional[uuid.UUID] = None
+            ) -> Optional[dto.Voucher]:
+        v, vt = m.Voucher, m.VoucherType
+        stmt = (select(v).join(vt, vt.id == v.voucher_type_id)
+                .where(v.company_id == company_id, v.fy_id == fy_id,
+                       vt.nature == "purchase", v.status == "posted",
+                       v.reversal_voucher_id.is_(None),
+                       v.party_gstin == party_gstin,
+                       _norm_sql(v.party_invoice_no) == invoice_no_normalised)
+                .order_by(v.posted_at, v.id).limit(1))
+        if exclude_id is not None:
+            stmt = stmt.where(v.id != exclude_id)
+        found = self._s.scalar(stmt)
+        return _voucher(found) if found else None
 
     def has_posted(self, company_id: uuid.UUID) -> bool:
         """True once any voucher of the company has been posted (a cancelled
@@ -1307,7 +1394,8 @@ class SqlVoucherRepo:
                      source_document_id: Optional[uuid.UUID] = None,
                      source_item_key: Optional[int] = None,
                      created_by: Optional[uuid.UUID] = None,
-                     items: Optional[List[ItemLineInput]] = None
+                     items: Optional[List[ItemLineInput]] = None,
+                     gst: Optional[GstDetailInput] = None
                      ) -> dto.Voucher:
         v = m.Voucher(
             org_id=org_id, company_id=company_id, fy_id=fy_id,
@@ -1324,6 +1412,15 @@ class SqlVoucherRepo:
                 is_contra=x.is_contra,
                 offsets_item_line_id=x.offsets_item_line_id)
                 for i, x in enumerate(items or [], start=1)])
+        if gst is not None:
+            v.party_invoice_no = gst.party_invoice_no
+            v.party_invoice_date = gst.party_invoice_date
+            v.external_invoice_no = gst.external_invoice_no
+            v.place_of_supply = gst.place_of_supply
+            v.party_gstin = gst.party_gstin
+            v.gst_detail_status = gst.gst_detail_status
+            v.gst_lines = self._orm_gst_lines(
+                org_id=org_id, company_id=company_id, lines=gst.lines or [])
         try:
             with self._s.begin_nested():
                 self._s.add(v)
@@ -1665,7 +1762,9 @@ class SqlLedgerEntryRepo:
             v.narration, func.sum(le.debit),
             func.count(party_ledger.distinct()), func.max(m.Party.name),
             v.id.in_(_cancel_contra_ids()), v.reversal_voucher_id,
-            v.reverses_voucher_id, v.cancelled_by_voucher_id)
+            v.reverses_voucher_id, v.cancelled_by_voucher_id,
+            vt.nature, v.party_invoice_no, v.external_invoice_no,
+            v.party_gstin)
         stmt = self._day_book_filter(stmt, fy_id, date_from, date_to, q,
                                      include_cancelled)
         stmt = (stmt.join(m.Ledger, m.Ledger.id == le.ledger_id)
@@ -1679,7 +1778,9 @@ class SqlLedgerEntryRepo:
             type_name=r[4], status=r[5], narration=r[6], amount=Decimal(r[7]),
             parties=r[8], party_name=r[9] if r[8] == 1 else None,
             is_cancel_contra=bool(r[10]), reversed_by=r[11], reverses=r[12],
-            cancelled_by=r[13]) for r in self._s.execute(stmt)]
+            cancelled_by=r[13],
+            invoice_no=gst_detail.invoice_no(r[14], r[15], r[16], r[1]),
+            party_gstin=r[17]) for r in self._s.execute(stmt)]
 
     def day_book_totals(self, fy_id: uuid.UUID, *, date_from: date,
                         date_to: date, q: Optional[str],
