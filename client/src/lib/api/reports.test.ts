@@ -119,3 +119,41 @@ describe("Reports fixtures", () => {
     }
   });
 });
+
+describe("GST API (plan 0018 C contract v1)", () => {
+  it("builds the period, report, register and export routes", async () => {
+    const gst = await import("@/lib/api");
+    const fetch = mockFetch(200, {});
+    await gst.getGstPeriods("fy-1");
+    expect(path(fetch, 0)).toBe("/api/v1/gst/periods?fy_id=fy-1");
+    await gst.getGstPeriods();
+    expect(path(fetch, 1)).toBe("/api/v1/gst/periods");
+    await gst.getGstr1("2026-27-Q1");
+    expect(path(fetch, 2)).toBe("/api/v1/gst/gstr1?period=2026-27-Q1");
+    await gst.getGstr3b("2026-05");
+    expect(path(fetch, 3)).toBe("/api/v1/gst/gstr3b?period=2026-05");
+    await gst.getGstRegister("input", {
+      period: "2026-05",
+      partyLedgerId: "l1",
+      gstRate: "5",
+    });
+    expect(path(fetch, 4)).toBe(
+      "/api/v1/gst/registers/input?period=2026-05&party_ledger_id=l1&gst_rate=5"
+    );
+    await gst.getGstExceptions("2026-05");
+    expect(path(fetch, 5)).toBe("/api/v1/gst/exceptions?period=2026-05");
+    expect(gst.gstr1XlsxUrl("2026-05")).toMatch(/\/api\/v1\/gst\/gstr1\.xlsx\?period=2026-05$/);
+    expect(gst.registerXlsxUrl("output", { period: "2026-05" })).toMatch(
+      /\/api\/v1\/gst\/registers\/output\.xlsx\?period=2026-05$/
+    );
+  });
+
+  it("treats 422 (bad period key) as a refusal, not a logged error", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockFetch(422, { detail: "Unknown GST period 'x'." });
+    const { getGstr1 } = await import("@/lib/api");
+    await expect(getGstr1("x")).rejects.toMatchObject({ status: 422 });
+    expect(err).not.toHaveBeenCalled();
+    err.mockRestore();
+  });
+});

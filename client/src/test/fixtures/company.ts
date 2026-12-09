@@ -28,6 +28,7 @@ export const K1_COMPANY: CompanyView = {
     address: "12 MG Road, Bengaluru",
     pincode: "560001",
     stock_enabled: true,
+    gst_filing_frequency: "monthly",
     fy_start: "2026-04-01",
     has_posted_vouchers: true,
   },
