@@ -16,6 +16,7 @@ import {
   unmount,
 } from "@/test/dom";
 
+import { NewStockGroupDialog } from "./stock-group-dialogs";
 import { StockGroupsView } from "./stock-groups";
 import { StockItemsView } from "./stock-items";
 
@@ -160,6 +161,47 @@ describe("Stock groups page (plan 0015 B8)", () => {
     expect(host.textContent).toContain("Stock is turned off for this company");
     expect(button("New group")).toBeUndefined();
     expect(api.listStockGroups).not.toHaveBeenCalled();
+  });
+});
+
+describe("NewStockGroupDialog onCreated (plan 0017 FE1)", () => {
+  it("hands the created group to onCreated, then closes", async () => {
+    const created = { ...SG1_GROUPS[2], id: "sg-new", name: "Wire" };
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(created);
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    await mount(
+      <NewStockGroupDialog
+        groups={SG1_GROUPS}
+        onCreated={onCreated}
+        onClose={onClose}
+      />
+    );
+    await type("name", "Wire");
+    await submit(dialogForm());
+    expect(onCreated).toHaveBeenCalledWith(created);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't call onCreated when the create is refused", async () => {
+    const said = "A stock group named \"Wire\" already exists";
+    vi.mocked(api.createStockGroup).mockRejectedValueOnce(
+      new ApiError(said, 409, said)
+    );
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    await mount(
+      <NewStockGroupDialog
+        groups={SG1_GROUPS}
+        onCreated={onCreated}
+        onClose={onClose}
+      />
+    );
+    await type("name", "Wire");
+    await submit(dialogForm());
+    expect(alertText()).toBe(said);
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 
