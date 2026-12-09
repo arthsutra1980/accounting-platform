@@ -36,6 +36,10 @@ NAME_MAX = 120
 KIND_OPENING = "opening"
 KIND_PURCHASE = "purchase"
 KIND_SALES = "sales"
+# plan 0018 B: a credit note's items come back in (+), a debit note's go out (−)
+KIND_SALES_RETURN = "sales_return"
+KIND_PURCHASE_RETURN = "purchase_return"
+OUTWARD_KINDS = (KIND_SALES, KIND_PURCHASE_RETURN)
 
 STATUS_OK = "ok"
 STATUS_LOW = "low"
@@ -306,14 +310,16 @@ def kind_for_voucher_nature(nature: str) -> Optional[str]:
     """The stock row kind a voucher-type nature produces (None = items not
     allowed on that type)."""
     return {"sales": KIND_SALES, "purchase": KIND_PURCHASE,
-            "opening_balance": KIND_OPENING}.get(nature)
+            "opening_balance": KIND_OPENING,
+            "credit_note": KIND_SALES_RETURN,
+            "debit_note": KIND_PURCHASE_RETURN}.get(nature)
 
 
 def signed(kind: str, qty: Decimal, value: Decimal,
            is_contra: bool) -> tuple[Decimal, Decimal]:
-    """The stored sign of a stock row: opening/purchase +, sales −; a contra
-    negates its original."""
-    sign = -1 if (kind == KIND_SALES) != is_contra else 1
+    """The stored sign of a stock row: opening/purchase/sales_return +,
+    sales/purchase_return −; a contra negates its original."""
+    sign = -1 if (kind in OUTWARD_KINDS) != is_contra else 1
     return qty * sign, value * sign
 
 

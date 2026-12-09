@@ -31,10 +31,13 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from . import coa, config
 from . import gst_detail as gd
+from . import notes as nt
 from . import stock as sd
 from .money import ZERO, quantize_money, round_to_rupee
 
-ENTRY_TYPES = ("sales", "purchase", "receipt", "payment")
+ENTRY_TYPES = ("sales", "purchase", "receipt", "payment", "credit_note",
+               "debit_note")
+NOTE_TYPES = nt.NOTE_KINDS
 GST_RATES = tuple(Decimal(x) for x in ("0", "0.25", "3", "5", "12", "18", "28",
                                        "40"))
 PLACES_OF_SUPPLY = ("auto", "intra", "inter")
@@ -47,19 +50,28 @@ _MAX_MONEY = Decimal("9999999999999999.99")
 
 # Slot → which ledger kinds may fill it, per type (contract C4).
 _PARTY_KIND = {"sales": "customer", "purchase": "supplier",
-               "receipt": "customer", "payment": "supplier"}
+               "receipt": "customer", "payment": "supplier",
+               "credit_note": "customer", "debit_note": "supplier"}
 _CASH_BANK_KINDS = ("cash", "bank")
 
 _TYPE_NAME = {"sales": "Sales", "purchase": "Purchase", "receipt": "Receipt",
-              "payment": "Payment"}
+              "payment": "Payment", "credit_note": "Credit note",
+              "debit_note": "Debit note"}
 VOUCHER_TYPE_CODE = {"sales": "SALES", "purchase": "PURCHASE",
-                     "receipt": "RECEIPT", "payment": "PAYMENT"}
+                     "receipt": "RECEIPT", "payment": "PAYMENT",
+                     "credit_note": "CREDIT_NOTE", "debit_note": "DEBIT_NOTE"}
 
 _NOTES = {
     "sales": ("Customer owes the full value incl. GST. Sales credited with "
               "taxable only; GST is a liability."),
     "purchase": ("Supplier is owed the full value incl. GST. Purchases debited "
                  "with taxable only; input GST is claimable credit."),
+    "credit_note": ("Customer owes less by the full value incl. GST. Sales "
+                    "are debited with the taxable value; output GST "
+                    "liability is reduced."),
+    "debit_note": ("Supplier is owed less by the full value incl. GST. "
+                   "Purchases are credited with the taxable value; input GST "
+                   "credit is reduced."),
     "receipt": ("Money comes into cash/bank; the customer owes you less."),
     "payment_party": ("Money leaves cash/bank; you owe the supplier less."),
     "payment_expense": ("Money leaves cash/bank; the expense is recorded."),
@@ -114,6 +126,11 @@ class EntryIntent:
     party_invoice_no: Optional[str] = None
     party_invoice_date: Optional[date_t] = None
     external_invoice_no: Optional[str] = None
+    # plan 0018 B-C3: credit / debit notes
+    against_voucher_id: Optional[uuid.UUID] = None
+    original_invoice_no: Optional[str] = None
+    original_invoice_date: Optional[date_t] = None
+    note_reason: Optional[str] = None
 
     @property
     def has_items(self) -> bool:
@@ -122,6 +139,28 @@ class EntryIntent:
     @property
     def is_invoice(self) -> bool:
         return self.type in ("sales", "purchase")
+
+    @property
+    def is_note(self) -> bool:
+        return self.type in NOTE_TYPES
+
+    @property
+    def is_gst_doc(self) -> bool:
+        """A sales/purchase invoice or a credit/debit note: composed from a
+        taxable value (or items) and a GST rate."""
+        return self.is_invoice or self.is_note
+
+    @property
+    def direction(self) -> Optional[str]:
+        """``sales`` for a sales invoice / credit note, ``purchase`` for a
+        purchase invoice / debit note (which nominal and tax heads it uses)."""
+        return gd.direction(self.type)
+
+    @property
+    def party_on_debit(self) -> bool:
+        """Sales and debit notes debit the party; purchases and credit notes
+        credit it."""
+        return self.type in ("sales", "debit_note")
 
     def ledger_slots(self) -> Dict[str, uuid.UUID]:
         """slot name → ledger id the caller must resolve (party / cash_bank /
@@ -143,9 +182,9 @@ class EntryIntent:
 
     def nominal_spec(self) -> Optional[coa.NominalSpec]:
         """The per-rate nominal ledger spec (sales/purchase), else None."""
-        if self.type == "sales":
+        if self.direction == "sales":
             return coa.sales_nominal(_rate_for_name(self.gst_rate))
-        if self.type == "purchase":
+        if self.direction == "purchase":
             return coa.purchase_nominal(_rate_for_name(self.gst_rate))
         return None
 
@@ -181,12 +220,17 @@ class EntryFacts:
     nominals: Mapping[Decimal, Optional[LedgerFact]] = field(
         default_factory=dict)
     nominal_names: Mapping[Decimal, str] = field(default_factory=dict)
+    # plan 0018 B: the invoice a note is against (with what live notes used)
+    original: Optional[nt.OriginalFacts] = None
+    stock_enabled: bool = True
 
 
 def nominal_spec_for(etype: str, rate: Decimal) -> coa.NominalSpec:
-    """The per-rate nominal ledger spec of a sales/purchase entry."""
+    """The per-rate nominal ledger spec of a sales/purchase entry (a credit
+    note uses the sales nominal, a debit note the purchase one)."""
     r = _rate_for_name(rate)
-    return coa.sales_nominal(r) if etype == "sales" else coa.purchase_nominal(r)
+    return (coa.sales_nominal(r) if gd.direction(etype) == "sales"
+            else coa.purchase_nominal(r))
 
 
 # ---------------------------------------------------------------------------
@@ -321,9 +365,10 @@ def parse_party_invoice_date(value: Any, entry_date: date_t,
 def parse_identity(raw: Mapping[str, Any], etype: str,
                    entry_date: date_t) -> dict:
     """The GST identity fields of an intent / draft edit (A-C1): purchase →
-    ``party_invoice_no`` + ``party_invoice_date``; sales →
-    ``external_invoice_no``; ignored for every other type."""
-    if etype == "purchase":
+    ``party_invoice_no`` + ``party_invoice_date`` (a debit note: the supplier's
+    credit-note no./date, both optional); sales → ``external_invoice_no``;
+    ignored for every other type."""
+    if etype in ("purchase", "debit_note"):
         return {"party_invoice_no": _invoice_no(raw, "party_invoice_no"),
                 "party_invoice_date": parse_party_invoice_date(
                     raw.get("party_invoice_date"), entry_date)}
@@ -331,6 +376,42 @@ def parse_identity(raw: Mapping[str, Any], etype: str,
         return {"external_invoice_no": _invoice_no(raw,
                                                    "external_invoice_no")}
     return {}
+
+
+def _parse_note_fields(raw: Mapping[str, Any], etype: str,
+                       entry_date: date_t) -> dict:
+    """``against_voucher_id`` / ``original_invoice_no`` / ``original_invoice_date``
+    / ``note_reason`` of a credit / debit note (B-C3): the reason is required;
+    the original's invoice no. and date are required when no ``against_voucher_id``
+    is given and ignored (taken from the original) when it is."""
+    reason = _text(raw, "note_reason")
+    if reason is None:
+        raise _missing("note_reason", etype)
+    if reason not in nt.NOTE_REASONS:
+        raise EntryError(
+            f"note_reason must be one of {', '.join(nt.NOTE_REASONS)}")
+    against = _uuid(raw, "against_voucher_id", etype, required=False)
+    out = {"note_reason": reason, "against_voucher_id": against}
+    if against is not None:
+        return out
+    no = _invoice_no(raw, "original_invoice_no")
+    if no is None:
+        raise EntryError("original_invoice_no is required when the note is "
+                         "not against an invoice in the books")
+    d_raw = _text(raw, "original_invoice_date")
+    if d_raw is None:
+        raise EntryError("original_invoice_date is required when the note is "
+                         "not against an invoice in the books")
+    try:
+        d = date_t.fromisoformat(d_raw)
+    except ValueError as exc:
+        raise EntryError(
+            "original_invoice_date must be an ISO date (YYYY-MM-DD)") from exc
+    if d > entry_date:
+        raise EntryError("date cannot be before the original invoice date "
+                         f"({d.isoformat()})")
+    out.update(original_invoice_no=no, original_invoice_date=d)
+    return out
 
 
 def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
@@ -351,8 +432,11 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
     common = dict(type=etype, fy_id=fy_id, date=entry_date,
                   narration=narration,
                   **parse_identity(raw, etype, entry_date))
+    if etype in NOTE_TYPES:
+        common.update(_parse_note_fields(raw, etype, entry_date))
 
-    if etype in ("sales", "purchase") and raw.get("items") is not None:
+    if etype in ("sales", "purchase", *NOTE_TYPES) and \
+            raw.get("items") is not None:
         if raw.get("taxable_value") is not None or \
                 raw.get("gst_rate") is not None:
             raise EntryError(EITHER_ITEMS)
@@ -360,10 +444,14 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
         pos = _text(raw, "place_of_supply") or "auto"
         if pos not in PLACES_OF_SUPPLY:
             raise EntryError("place_of_supply must be one of auto, intra, inter")
+        if etype in NOTE_TYPES and common["note_reason"] != "return":
+            raise EntryError("items are only for a note with note_reason "
+                             "\"return\"; send taxable_value and gst_rate "
+                             "for a price change")
         return EntryIntent(**common, party_ledger_id=party, place_of_supply=pos,
                            items=_parse_items(raw.get("items")))
 
-    if etype in ("sales", "purchase"):
+    if etype in ("sales", "purchase", *NOTE_TYPES):
         party = _uuid(raw, "party_ledger_id", etype)
         taxable = _money(raw, "taxable_value", etype)
         rate = _decimal(raw, "gst_rate", etype)
@@ -465,9 +553,11 @@ def compute_tax(taxable: Decimal, rate: Decimal, split: str) -> dict:
 
 def _invoice_lines(intent: EntryIntent, facts: EntryFacts,
                    party: LedgerFact, tax: dict) -> List[dict]:
-    sales = intent.type == "sales"
+    # ``sales`` = the party is debited (sales invoice, debit note); the tax
+    # heads are Output for the sales side (sales, credit note), else Input.
+    sales = intent.party_on_debit
     taxable = intent.taxable_value
-    prefix = "OUTPUT_" if sales else "INPUT_"
+    prefix = "OUTPUT_" if intent.direction == "sales" else "INPUT_"
     tax_lines: List[dict] = []
     for key in ("cgst", "sgst", "igst"):
         amt = tax[key]
@@ -496,9 +586,14 @@ def _invoice_lines(intent: EntryIntent, facts: EntryFacts,
 
 
 def item_rate(intent_line: ItemIntent, facts: EntryFacts) -> Decimal:
-    """The GST rate of an item line: as sent, else the item's own."""
+    """The GST rate of an item line: as sent, else — on a note against an
+    invoice — the rate that invoice used for the item, else the item's own."""
     if intent_line.gst_rate is not None:
         return intent_line.gst_rate
+    if facts.original is not None:
+        on = facts.original.items.get(intent_line.stock_item_id)
+        if on is not None and on.gst_rate is not None:
+            return on.gst_rate
     return facts.item_facts[intent_line.stock_item_id].gst_rate
 
 
@@ -506,8 +601,8 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
                   split: str):
     """Plan 0012 S5: per line taxable = q(qty × rate), tax per line (C6), sums
     per head, one nominal per distinct GST rate (ascending), round-off on the
-    total. Returns (lines, tax, items)."""
-    sales = intent.type == "sales"
+    total. Returns (lines, tax, items). ``sales`` = the party is debited."""
+    sales = intent.party_on_debit
     intra = split == SPLIT_CGST_SGST
     calcs = [sd.item_line(x.qty, x.rate, item_rate(x, facts), intra)
              for x in intent.items]
@@ -527,7 +622,7 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
     tax = {"cgst": tot["cgst"], "sgst": tot["sgst"], "igst": tot["igst"],
            "round_off": tot["round_off"],
            "invoice_total": tot["invoice_total"]}
-    prefix = "OUTPUT_" if sales else "INPUT_"
+    prefix = "OUTPUT_" if intent.direction == "sales" else "INPUT_"
     tax_lines = []
     for key in ("cgst", "sgst", "igst"):
         if tax[key] == ZERO:
@@ -574,10 +669,15 @@ def party_registered(party: Optional[LedgerFact]) -> bool:
 
 
 def gst_warnings(intent: EntryIntent, party: LedgerFact,
-                 pos: Optional[str]) -> List[str]:
+                 pos: Optional[str],
+                 original_date: Optional[date_t] = None) -> List[str]:
     """What stops this entry being posted as a complete GST document (A-C1);
-    drafts may be saved regardless."""
+    drafts may be saved regardless. For a note: the GST time-limit warning."""
     out: List[str] = []
+    if intent.is_note:
+        warn = nt.time_limit_warning(original_date, intent.date)
+        if warn:
+            out.append(warn)
     if intent.type == "purchase" and party_registered(party):
         if not intent.party_invoice_no:
             out.append("Supplier invoice no. is required to post")
@@ -598,6 +698,38 @@ def gst_status(intent: EntryIntent, party: LedgerFact, preview: dict) -> str:
         invoice_date=intent.party_invoice_date)
 
 
+def _check_note(intent: EntryIntent, facts: EntryFacts) -> None:
+    """The 422 rules of a credit / debit note that need the resolved facts:
+    items need stock on; the date may not precede the original invoice."""
+    if intent.has_items and not facts.stock_enabled:
+        raise EntryError("items: stock is not enabled for this company")
+    orig = facts.original
+    on = (orig.invoice_date if orig is not None
+          else intent.original_invoice_date)
+    if on is not None and intent.date < on:
+        raise EntryError(
+            f"date cannot be before the original invoice date "
+            f"({on.isoformat()})")
+
+
+def _clamp_to_left(tax: dict, intent: EntryIntent,
+                   orig: nt.OriginalFacts) -> dict:
+    """A note that credits all the taxable value left at its rate may not
+    claim more tax than is left (see ``notes.clamp_final_tax``); the invoice
+    total and round-off follow."""
+    rem = orig.left_by_rate().get(intent.gst_rate)
+    if rem is None:
+        return tax
+    cgst, sgst, igst = nt.clamp_final_tax(
+        rem, intent.taxable_value, tax["cgst"], tax["sgst"], tax["igst"])
+    if (cgst, sgst, igst) == (tax["cgst"], tax["sgst"], tax["igst"]):
+        return tax
+    exact = quantize_money(intent.taxable_value + cgst + sgst + igst)
+    total = round_to_rupee(exact)
+    return {**tax, "cgst": cgst, "sgst": sgst, "igst": igst, "exact": exact,
+            "round_off": quantize_money(total - exact), "invoice_total": total}
+
+
 def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
     """The C4 ``preview`` dict for ``intent`` given resolved ``facts``. Raises
     ``EntryError`` (→ 422) for a wrong ledger kind, a date outside the FY, or an
@@ -608,6 +740,9 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
             f"{facts.fy_label} ({facts.fy_start.isoformat()} to "
             f"{facts.fy_end.isoformat()})")
 
+    orig = facts.original
+    if intent.is_note:
+        _check_note(intent, facts)
     tax_out: Optional[dict] = None
     items_out: List[dict] = []
     gst_lines: List[gd.GstLine] = []
@@ -615,16 +750,20 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
     if intent.has_items:
         party = _require_kind(facts, "party", "party_ledger_id",
                               (_PARTY_KIND[intent.type],))
-        split = tax_split(intent, facts.company_state_code, party.state_code)
+        split = (orig.split if orig is not None else
+                 tax_split(intent, facts.company_state_code, party.state_code))
         lines, tax_out, items_out, item_taxes = _item_invoice(
             intent, facts, party, split)
         gst_lines = gd.build_gst_lines(items=item_taxes)
         note = _NOTES[intent.type]
-    elif intent.is_invoice:
+    elif intent.is_gst_doc:
         party = _require_kind(facts, "party", "party_ledger_id",
                               (_PARTY_KIND[intent.type],))
-        split = tax_split(intent, facts.company_state_code, party.state_code)
+        split = (orig.split if orig is not None else
+                 tax_split(intent, facts.company_state_code, party.state_code))
         tax = compute_tax(intent.taxable_value, intent.gst_rate, split)
+        if orig is not None and intent.gst_rate in orig.rates:
+            tax = _clamp_to_left(tax, intent, orig)
         if tax["invoice_total"] == ZERO:
             # e.g. 0.01 at 0%: the whole-rupee total is 0, leaving a 0/0 party
             # line that can never be posted.
@@ -664,15 +803,20 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
 
     gst_out: Optional[dict] = None
     warnings: List[str] = []
-    if intent.is_invoice:
-        pos = gd.place_of_supply(intent.type, facts.company_state_code,
-                                 party.state_code, intent.place_of_supply)
+    if intent.is_gst_doc:
+        pos = ((orig.place_of_supply if orig is not None else None)
+               or gd.place_of_supply(
+                   intent.type, facts.company_state_code, party.state_code,
+                   intent.place_of_supply))
         gst_out = {"place_of_supply": pos,
                    "place_of_supply_name": (config.STATE_CODES.get(pos)
                                             if pos else None),
                    "party_gstin": party.gstin or None,
                    "lines": [gd.line_dict(x) for x in gst_lines]}
-        warnings = gst_warnings(intent, party, pos)
+        warnings = gst_warnings(
+            intent, party, pos,
+            orig.invoice_date if orig is not None
+            else intent.original_invoice_date)
 
     total_debit = quantize_money(sum((Decimal(x["debit"]) for x in lines), ZERO))
     total_credit = quantize_money(sum((Decimal(x["credit"]) for x in lines), ZERO))
