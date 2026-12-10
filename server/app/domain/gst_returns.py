@@ -352,7 +352,8 @@ def _exceptions_for(v: GstVoucher, treatment: str) -> List[Exception_]:
             v, RCM_SUPPLIER_FORWARD,
             f"{v.party_name or 'The supplier'} on {_label(v)} is usually "
             f"under reverse charge, but {_label(v)} is booked under forward "
-            f"charge — re-enter it under reverse charge if the supply is",
+            f"charge — if this supply is under reverse charge, cancel it and "
+            f"re-enter it with Reverse charge ticked",
             treatment))
     if v.nature in OUTWARD and any(not ln.hsn for ln in v.lines):
         out.append(Exception_(

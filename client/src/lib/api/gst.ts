@@ -61,7 +61,7 @@ export interface Gstr3b {
     heads: {
       head: string;
       liability: string;
-      paid_by: { igst: string; cgst: string; sgst: string };
+      paid_by: { igst: string; cgst: string; sgst: string; cess?: string };
       cash: string;
       carry_forward: string;
       /** E-C7: the head's reverse-charge tax, always paid in cash */
