@@ -17,6 +17,7 @@ export const EXCEPTION_KIND: Record<GstExceptionKind, string> = {
   registered_party_without_gstin: "Registered party without GSTIN",
   reversed_later: "Reversed in a later period",
   missing_hsn: "Missing HSN",
+  rcm_supplier_forward_charge: "Reverse-charge supplier booked without reverse charge",
 };
 
 export const voucherHref = (id: string) => `/books/vouchers/${id}`;

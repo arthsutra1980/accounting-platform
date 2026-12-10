@@ -14,7 +14,10 @@ import {
   NoCompany,
   TableSkeleton,
 } from "@/components/books/page-parts";
-import { IncompleteGstBadge } from "@/components/books/voucher-invoice";
+import {
+  IncompleteGstBadge,
+  ReverseChargeBadge,
+} from "@/components/books/voucher-invoice";
 import { VoucherStatusPill } from "@/components/books/pills";
 import { SearchBox } from "@/components/masters/parts";
 import { buttonClasses } from "@/components/ui/button";
@@ -150,6 +153,11 @@ export default function VouchersPage() {
                     {v.gst_detail_status === "incomplete" && (
                       <div className="mt-1">
                         <IncompleteGstBadge status={v.gst_detail_status} />
+                      </div>
+                    )}
+                    {v.reverse_charge && (
+                      <div className="mt-1">
+                        <ReverseChargeBadge on />
                       </div>
                     )}
                   </td>

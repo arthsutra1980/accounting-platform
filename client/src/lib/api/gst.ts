@@ -54,7 +54,8 @@ export type Money3b = Partial<TaxHeads>;
 export interface Gstr3b {
   period: string;
   "3_1": { a: Money3b; b: Money3b; c: Money3b; d: Money3b; e: Money3b };
-  "4": { a5: Money3b; b2: Money3b; d: Money3b; net: Money3b };
+  /** E-C7: `a3` ITC on reverse charge (books); `net = a3 + a5 − b2` */
+  "4": { a3?: Money3b; a5: Money3b; b2: Money3b; d: Money3b; net: Money3b };
   "5": { inter: string; intra: string };
   "6_1": {
     heads: {
@@ -63,6 +64,8 @@ export interface Gstr3b {
       paid_by: { igst: string; cgst: string; sgst: string };
       cash: string;
       carry_forward: string;
+      /** E-C7: the head's reverse-charge tax, always paid in cash */
+      rcm?: { liability: string; cash: string };
     }[];
   };
   itc_basis: "books" | "reconciliation";
@@ -87,7 +90,10 @@ export interface RegisterRow {
   cgst: string;
   sgst: string;
   cess: string;
+  /** E-C7: input — taxable + taxes for an RCM row */
   total: string;
+  /** E-C7 */
+  reverse_charge?: boolean;
 }
 export interface Register {
   period: string;
@@ -107,7 +113,9 @@ export type GstExceptionKind =
   | "purchase_without_invoice_no"
   | "registered_party_without_gstin"
   | "reversed_later"
-  | "missing_hsn";
+  | "missing_hsn"
+  /** E-C7: purchase/debit note from a usually-RCM supplier booked forward charge */
+  | "rcm_supplier_forward_charge";
 export interface GstException {
   voucher_id: string;
   number: string;

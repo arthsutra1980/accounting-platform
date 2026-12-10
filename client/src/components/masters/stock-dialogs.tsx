@@ -131,6 +131,17 @@ function ItemFields({
           options={GST_OPTIONS}
         />
       </Field>
+      <Field label="Cess % (optional)">
+        <input
+          name="cess_rate"
+          value={form.cess_rate}
+          inputMode="decimal"
+          maxLength={8}
+          placeholder="No cess"
+          onChange={(e) => set({ cess_rate: e.target.value })}
+          className={cn(FIELD, "tabular")}
+        />
+      </Field>
       <Field label="HSN / SAC (optional)">
         <input
           name="hsn_sac"
@@ -188,12 +199,17 @@ export function NewStockItemDialog({
   const [extraGroup, setExtraGroup] = useState<StockGroup | null>(null);
   const groups = withGroup(listed ?? [], extraGroup);
   // which of HSN / GST currently hold a value a group put there
-  const [filled, setFilled] = useState({ hsn_sac: false, gst_rate: false });
+  const [filled, setFilled] = useState({
+    hsn_sac: false,
+    gst_rate: false,
+    cess_rate: false,
+  });
 
   function edit(patch: Partial<StockItemForm>) {
     setFilled((f) => ({
       hsn_sac: f.hsn_sac && patch.hsn_sac === undefined,
       gst_rate: f.gst_rate && patch.gst_rate === undefined,
+      cess_rate: f.cess_rate && patch.cess_rate === undefined,
     }));
     set(patch);
   }
@@ -205,11 +221,15 @@ export function NewStockItemDialog({
   function chooseGroup(group_id: string, list: StockGroup[] = groups) {
     const from = groupDefaults(group_id, list);
     const patch: Partial<StockItemForm> = { group_id };
-    for (const key of ["hsn_sac", "gst_rate"] as const) {
+    for (const key of ["hsn_sac", "gst_rate", "cess_rate"] as const) {
       if (from[key]) patch[key] = from[key];
       else if (filled[key]) patch[key] = emptyStockItemForm()[key];
     }
-    setFilled({ hsn_sac: !!from.hsn_sac, gst_rate: !!from.gst_rate });
+    setFilled({
+      hsn_sac: !!from.hsn_sac,
+      gst_rate: !!from.gst_rate,
+      cess_rate: !!from.cess_rate,
+    });
     set(patch);
   }
 

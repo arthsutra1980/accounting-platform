@@ -50,7 +50,7 @@ const ACTION =
 type Open =
   | null
   | { kind: "new" }
-  | { kind: "edit"; party: PartyRow }
+  | { kind: "edit"; party: PartyRow; supplier: boolean }
   | { kind: "delete"; party: PartyRow };
 
 /** Parties (M2): customers and suppliers as the server places them. */
@@ -66,7 +66,7 @@ export function PartiesView() {
   const noYear =
     (years.data && years.data.length === 0) || isNoYear(parties.error);
 
-  const table = (rows: PartyRow[], label: string) => (
+  const table = (rows: PartyRow[], label: string, supplier = false) => (
     <div className="overflow-x-auto">
       <table className="w-full text-[13.5px]" aria-label={label}>
         <thead>
@@ -132,7 +132,7 @@ export function PartiesView() {
                       type="button"
                       className={ACTION}
                       aria-label={`Edit ${p.name}`}
-                      onClick={() => setOpen({ kind: "edit", party: p })}
+                      onClick={() => setOpen({ kind: "edit", party: p, supplier })}
                     >
                       <Pencil className="size-3.5" /> Edit
                     </button>
@@ -189,7 +189,7 @@ export function PartiesView() {
           <h2 className="font-display text-[17px] font-semibold">
             Suppliers · Sundry Creditors
           </h2>
-          <Card>{table(parties.data.suppliers, "Suppliers")}</Card>
+          <Card>{table(parties.data.suppliers, "Suppliers", true)}</Card>
         </section>
         <p className="text-[12.5px] text-muted">
           Click a party to open its ledger statement.
@@ -227,7 +227,11 @@ export function PartiesView() {
       {body}
       {open?.kind === "new" && <NewPartyDialog onClose={close} />}
       {open?.kind === "edit" && (
-        <EditPartyDialog party={open.party} onClose={close} />
+        <EditPartyDialog
+          party={open.party}
+          supplier={open.supplier}
+          onClose={close}
+        />
       )}
       {open?.kind === "delete" && (
         <DeletePartyDialog party={open.party} onClose={close} />

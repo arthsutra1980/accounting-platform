@@ -184,6 +184,21 @@ describe("results table", () => {
     expect(row(MATCHED.id).textContent).toContain("Normalised no.");
   });
 
+  it("E-C7: marks a book voucher under reverse charge", async () => {
+    vi.mocked(api.getReconRun).mockResolvedValue({
+      ...DETAIL,
+      results: {
+        ...DETAIL.results,
+        items: DETAIL.results.items.map((r) =>
+          r.id === MISMATCH.id && r.book ? { ...r, book: { ...r.book, reverse_charge: true } } : r
+        ),
+      },
+    });
+    await mount(<Harness />);
+    expect(row(MISMATCH.id).querySelector("[data-book-rcm]")!.textContent).toBe("RCM");
+    expect(row(MATCHED.id).querySelector("[data-book-rcm]")).toBeNull();
+  });
+
   it("links the book side to its voucher", async () => {
     await mount(<Harness />);
     const a = row(MISMATCH.id).querySelector("a")!;

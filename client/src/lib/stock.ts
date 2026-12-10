@@ -169,6 +169,23 @@ export const isReorder = (s: string) => !s.trim() || QTY.test(s.trim());
 /** HSN/SAC: blank, or 4/6/8 digits */
 export const isHsn = (s: string) => !s.trim() || /^(\d{4}|\d{6}|\d{8})$/.test(s.trim());
 
+/**
+ * Plan 0018 E-C4: an ad-valorem cess % as typed — blank (no cess) or 0–400
+ * with up to 4 decimals. The server re-validates.
+ */
+export const isCessRate = (s: string) => {
+  const t = s.trim();
+  if (!t) return true;
+  if (!/^\d{1,3}(\.\d{1,4})?$/.test(t)) return false;
+  const [int, frac = ""] = t.split(".");
+  return Number(int) < 400 || (Number(int) === 400 && !/[1-9]/.test(frac));
+};
+export const CESS_PROBLEM = "Cess is a % from 0 to 400 (up to 4 decimals).";
+
+/** A stored rate without trailing zeros ("12.0000" → "12"); "" for null. */
+export const plainCess = (rate: string | null | undefined) =>
+  rate ? formatQty(rate).replace(/,/g, "") : "";
+
 // ——— item form ————————————————————————————————————————————————————
 
 /** What the item form holds — raw text, as typed ("" = blank). */
@@ -180,6 +197,8 @@ export interface StockItemForm {
   reorder_level: string;
   /** "" = no group */
   group_id: string;
+  /** plan 0018 E-C4: "" = no cess */
+  cess_rate: string;
 }
 
 export const emptyStockItemForm = (): StockItemForm => ({
@@ -189,6 +208,7 @@ export const emptyStockItemForm = (): StockItemForm => ({
   gst_rate: "18",
   reorder_level: "",
   group_id: "",
+  cess_rate: "",
 });
 
 /** Trailing-zero-free reorder ("5.000" → "5") so an untouched field compares equal. */
@@ -199,6 +219,7 @@ export const stockItemForm = (i: StockItemRow): StockItemForm => ({
   gst_rate: i.gst_rate,
   reorder_level: i.reorder_level ? formatQty(i.reorder_level).replace(/,/g, "") : "",
   group_id: i.group_id ?? "",
+  cess_rate: plainCess(i.cess_rate),
 });
 
 /** The first thing wrong with the form, or null (server re-validates all). */
@@ -208,6 +229,7 @@ export function stockItemProblem(form: StockItemForm): string | null {
   if (name.length > NAME_MAX) return `Keep the name to ${NAME_MAX} characters.`;
   if (!form.gst_rate) return "Choose a GST rate.";
   if (!isHsn(form.hsn_sac)) return "HSN/SAC is 4, 6 or 8 digits.";
+  if (!isCessRate(form.cess_rate)) return CESS_PROBLEM;
   if (!isReorder(form.reorder_level))
     return "Reorder level is a quantity of 0 or more (up to 3 decimals).";
   return null;
@@ -222,10 +244,13 @@ export function stockItemInput(form: StockItemForm): StockItemInput {
   };
   if (form.hsn_sac.trim()) input.hsn_sac = form.hsn_sac.trim();
   if (form.reorder_level.trim()) input.reorder_level = form.reorder_level.trim();
+  if (form.cess_rate.trim()) input.cess_rate = form.cess_rate.trim();
   if (form.group_id) {
     input.group_id = form.group_id;
     // an absent HSN would be copied from the group; the form's blank wins
     if (!input.hsn_sac) input.hsn_sac = null;
+    // the same for cess: the form (pre-filled from the group) decides
+    if (!input.cess_rate) input.cess_rate = null;
   }
   return input;
 }
@@ -246,6 +271,8 @@ export function stockItemPatch(
   const reorder = form.reorder_level.trim();
   if (reorder !== before.reorder_level) patch.reorder_level = reorder || null;
   if (form.group_id !== before.group_id) patch.group_id = form.group_id || null;
+  const cess = form.cess_rate.trim();
+  if (cess !== before.cess_rate) patch.cess_rate = cess || null;
   return patch;
 }
 

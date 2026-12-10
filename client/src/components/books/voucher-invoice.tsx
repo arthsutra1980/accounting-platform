@@ -38,6 +38,20 @@ export function IncompleteGstBadge({
   );
 }
 
+/** Plan 0018 E-C5: a purchase / debit note under reverse charge. */
+export function ReverseChargeBadge({ on }: { on: boolean | undefined }) {
+  if (!on) return null;
+  return (
+    <span
+      data-rcm
+      title="Reverse charge: the GST on this purchase is paid by us, in cash, and claimed back as ITC."
+      className="inline-flex items-center whitespace-nowrap rounded-full bg-brand-subtle px-2.5 py-0.5 text-xs font-medium text-brand-subtle-fg"
+    >
+      Reverse charge
+    </span>
+  );
+}
+
 /**
  * Plan 0018 A6: a sales/purchase voucher's GST identity (invoice no./date,
  * place of supply, party GSTIN) and its per-rate/HSN lines. A draft's invoice
@@ -109,6 +123,8 @@ export function VoucherInvoice({
                 : dash
             )}
             {row("Party GSTIN", voucher.party_gstin ?? "Unregistered")}
+            {purchase &&
+              row("Reverse charge", voucher.reverse_charge ? "Yes" : "No")}
           </dl>
         )}
         {lines.length > 0 ? (

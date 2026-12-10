@@ -313,6 +313,8 @@ export interface Voucher {
   /** B-C6 — a posted Sales/Purchase: its live notes and what is still left */
   notes?: VoucherNote[];
   note_balance?: NoteBalance | null;
+  /** Plan 0018 E-C5: inward reverse charge (purchase / its debit note) */
+  reverse_charge?: boolean;
 }
 
 export type GstDetailStatus = "complete" | "incomplete";
@@ -429,6 +431,8 @@ export interface CreateLedgerInput {
   gstin?: string;
   /** customer/supplier: required when gstin is absent; 2 digits */
   state_code?: string;
+  /** Plan 0018 E-C4: supplier only */
+  reverse_charge_default?: boolean;
 }
 
 /** C4 */
@@ -496,6 +500,13 @@ export interface EntryIntent {
   original_invoice_date?: string;
   /** B-C3: required for a note */
   note_reason?: NoteReason;
+  /**
+   * Plan 0018 E-C3 — purchase: omitted → the supplier's
+   * `reverse_charge_default`. Debit note: never sent (follows the original).
+   */
+  reverse_charge?: boolean;
+  /** E-C3 — money-only sales/purchase/notes: ad-valorem cess %, 0–400 */
+  cess_rate?: string;
 }
 
 export type EntryLineRole =
@@ -523,6 +534,10 @@ export interface EntryPreviewTax {
   igst: string;
   round_off: string;
   invoice_total: string;
+  /** Plan 0018 E-C3: under RCM `invoice_total` is the taxable value only */
+  reverse_charge?: boolean;
+  /** E-C3: total cess on the entry */
+  cess?: string;
 }
 
 /** K9 (plan 0010): the server's cash/bank projection for one ledger. */
@@ -593,6 +608,8 @@ export interface VoucherNote {
 }
 
 export interface EntryGst {
+  /** Plan 0018 E-C3 */
+  reverse_charge?: boolean;
   place_of_supply: string | null;
   place_of_supply_name: string | null;
   party_gstin: string | null;
@@ -840,6 +857,8 @@ export interface PartyRow {
   closing_net: string;
   position: PartyPosition;
   can_delete: boolean;
+  /** Plan 0018 E-C4: suppliers — purchases are usually under reverse charge */
+  reverse_charge_default?: boolean;
 }
 
 /** M2 `parties`. */
@@ -868,6 +887,8 @@ export interface PartyInput {
   address?: string;
   pincode?: string;
   registration_type?: RegistrationType;
+  /** Plan 0018 E-C4: suppliers only (ignored for customers) */
+  reverse_charge_default?: boolean;
 }
 
 /** M6 body: any subset (`party_type` is refused). `gstin: ""` clears it. */
@@ -937,6 +958,8 @@ export interface StockItemRow {
   /** plan 0015: the item's stock group, if any */
   group_id: string | null;
   group_name: string | null;
+  /** Plan 0018 E-C4: ad-valorem cess %; null = no cess */
+  cess_rate?: string | null;
 }
 
 /** S1 `stock`. */
@@ -962,6 +985,8 @@ export interface StockItemInput {
   hsn_sac?: string | null;
   reorder_level?: string;
   group_id?: string;
+  /** Plan 0018 E-C4: 0–400; null = no cess */
+  cess_rate?: string | null;
 }
 
 /** S3 body: changed keys only (`hsn_sac`/`reorder_level` null clears). */
@@ -972,6 +997,7 @@ export type StockItemPatch = Partial<{
   hsn_sac: string | null;
   reorder_level: string | null;
   group_id: string | null;
+  cess_rate: string | null;
 }>;
 
 /** SG1 row (plan 0015); counts are direct. */
@@ -981,6 +1007,8 @@ export interface StockGroup {
   name: string;
   hsn_sac: string | null;
   gst_rate: string | null;
+  /** Plan 0018 E-C4 */
+  cess_rate?: string | null;
   item_count: number;
   child_count: number;
 }
@@ -991,6 +1019,8 @@ export interface StockGroupInput {
   parent_id?: string;
   hsn_sac?: string;
   gst_rate?: string;
+  /** Plan 0018 E-C4 */
+  cess_rate?: string;
 }
 
 /** SG3 body: changed keys only; null clears a default (or the parent). */
@@ -999,6 +1029,7 @@ export type StockGroupPatch = Partial<{
   parent_id: string | null;
   hsn_sac: string | null;
   gst_rate: string | null;
+  cess_rate: string | null;
 }>;
 
 /** S5 intent `items[]`. */
@@ -1008,6 +1039,8 @@ export interface EntryItemInput {
   rate: string;
   /** default = the item's */
   gst_rate?: string;
+  /** Plan 0018 E-C3: default = the item's (on a note: the original's) */
+  cess_rate?: string;
 }
 
 /** S5 preview `items[]`. */

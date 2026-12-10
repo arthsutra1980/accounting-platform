@@ -112,6 +112,18 @@ describe("Stock groups page (plan 0015 B8)", () => {
     expect(api.deleteStockGroup).toHaveBeenCalledWith("sg-misc");
   });
 
+  it("E-C4: a group's Cess % is validated, sent on create and patched (null clears)", async () => {
+    await mount(<StockGroupsView />);
+    await click(button("New group"));
+    await type("name", "Coal");
+    await type("cess_rate", "401");
+    await submit(dialogForm());
+    expect(alertText()).toBe("Cess is a % from 0 to 400 (up to 4 decimals).");
+    await type("cess_rate", "5");
+    await submit(dialogForm());
+    expect(api.createStockGroup).toHaveBeenLastCalledWith({ name: "Coal", cess_rate: "5" });
+  });
+
   it("creates a group, blanks left out, and shows a refusal as returned", async () => {
     const said = 'A stock group named "Steel" already exists';
     vi.mocked(api.createStockGroup).mockRejectedValueOnce(
@@ -227,6 +239,7 @@ describe("Stock item dialog: group (plan 0015 B8)", () => {
       group_id: "sg-flat",
       hsn_sac: "7214",
       gst_rate: "12",
+      cess_rate: null, // E-C4: blank cess with a group is sent as no cess
     });
   });
 
@@ -242,6 +255,7 @@ describe("Stock item dialog: group (plan 0015 B8)", () => {
       group_id: "sg-steel",
       hsn_sac: null,
       gst_rate: "5",
+      cess_rate: null,
     });
   });
 
@@ -253,6 +267,19 @@ describe("Stock item dialog: group (plan 0015 B8)", () => {
     await type("hsn_sac", "8504");
     await choose("group_id", "");
     expect(value("hsn_sac")).toBe("8504");
+  });
+
+  it("E-C4: prefills Cess % from the group like GST, and sends it", async () => {
+    vi.mocked(api.listStockGroups).mockResolvedValue(
+      SG1_GROUPS.map((g) => (g.id === "sg-steel" ? { ...g, cess_rate: "12.0000" } : g))
+    );
+    await openNew();
+    await choose("group_id", "sg-flat"); // Steel's cess, up the chain
+    expect(value("cess_rate")).toBe("12");
+    await submit(dialogForm());
+    expect(api.createStockItem).toHaveBeenCalledWith(
+      expect.objectContaining({ group_id: "sg-flat", cess_rate: "12" })
+    );
   });
 
   it("never prefills on edit: only group_id is sent", async () => {
@@ -321,6 +348,20 @@ describe("Stock item dialog: + New group (plan 0017)", () => {
     expect(dialogs()).toHaveLength(1);
     expect(value("group_id")).toBe("sg-new");
     expect([value("hsn_sac"), value("gst_rate")]).toEqual(["7208", "18"]);
+  });
+
+  it("(a′) E-C4: the new group's Cess % fills the item too", async () => {
+    vi.mocked(api.createStockGroup).mockResolvedValueOnce(
+      created({ gst_rate: "28", cess_rate: "15.0000" })
+    );
+    await openAdd();
+    await newGroup("X");
+    await type(inTop<HTMLInputElement>("cess_rate"), "15");
+    await createGroup();
+    expect(api.createStockGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "X", cess_rate: "15" })
+    );
+    expect([value("gst_rate"), value("cess_rate")]).toEqual(["28", "15"]);
   });
 
   it("(b) a group with blank HSN / GST inherits its parent's", async () => {

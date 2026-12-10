@@ -103,6 +103,15 @@ function Row({
                 {r.book.number ?? "Voucher"}
               </Link>{" "}
               · {r.book.invoice_no ?? "—"} · {date(r.book.date)}
+              {r.book.reverse_charge && (
+                <span
+                  data-book-rcm
+                  title="Booked under reverse charge"
+                  className="ml-1.5 rounded-full bg-brand-subtle px-1.5 py-0.5 text-[11px] font-medium text-brand-subtle-fg"
+                >
+                  RCM
+                </span>
+              )}
             </>
           ) : (
             "—"

@@ -21,6 +21,7 @@ import {
 import {
   defaultEntryDate,
   emptyEntryForm,
+  cessProblem,
   ENTRY_TYPES,
   invoiceFieldProblem,
   isNoteType,
@@ -29,6 +30,7 @@ import {
   NOTE_ENTRY_TYPES,
   noteFieldProblem,
   postRequirement,
+  reverseChargeShown,
   switchMode,
   toEntryIntent,
   type EntryForm,
@@ -46,6 +48,7 @@ import { Field, FIELD, Select } from "./fields";
 import { ItemLines } from "./item-lines";
 import { LedgerPicker } from "./ledger-picker";
 import { NoteFields } from "./note-fields";
+import { ReverseChargeField } from "./reverse-charge";
 import { SaveActions } from "./save-actions";
 
 const PLACES = [
@@ -137,6 +140,7 @@ export function EntryBuilder({
     setForm((f) => applyOriginal(f, originalData, ledgers.data!, allowItems));
   }
   const noteProblem = note ? noteFieldProblem(current) : null;
+  const cessIssue = cessProblem(current);
   const previewBalance =
     preview.data?.kind === "preview" ? preview.data.preview.note_balance : null;
   const balance = previewBalance ?? originalData?.note_balance;
@@ -250,6 +254,17 @@ export function EntryBuilder({
             minDate={fy?.start_date ?? undefined}
             maxDate={fy?.end_date ?? undefined}
             postNeeds={postNeeds}
+            reverseCharge={
+              current.type === "purchase"
+                ? reverseChargeShown(current, supplier)
+                : current.type === "debit_note"
+                  ? (originalData?.reverse_charge ??
+                    (preview.data?.kind === "preview"
+                      ? preview.data.preview.tax?.reverse_charge
+                      : undefined) ??
+                    false)
+                  : false
+            }
           />
           {invoiceProblem && (
             <p role="alert" className="text-[13px] text-danger-fg">
@@ -259,6 +274,11 @@ export function EntryBuilder({
           {noteProblem && (
             <p role="alert" className="text-[13px] text-danger-fg">
               {noteProblem}
+            </p>
+          )}
+          {cessIssue && (
+            <p role="alert" className="text-[13px] text-danger-fg">
+              {cessIssue}
             </p>
           )}
           {refusal && (
@@ -315,6 +335,7 @@ function TypeFields({
   minDate,
   maxDate,
   postNeeds,
+  reverseCharge,
 }: {
   form: EntryForm;
   ledgers: Ledger[];
@@ -331,6 +352,8 @@ function TypeFields({
   maxDate?: string;
   /** Save & post is blocked until the invoice no. + date are filled */
   postNeeds?: string | null;
+  /** purchase / debit note: what the "Reverse charge" box shows (E-C3) */
+  reverseCharge: boolean;
 }) {
   const t = form.type;
   const dateField = (
@@ -371,6 +394,20 @@ function TypeFields({
       />
     </Field>
   );
+  // plan 0018 E-C3: optional ad-valorem cess on a money-only entry
+  const cessField = (
+    <Field label="Cess % (optional)" className="sm:col-span-2">
+      <input
+        type="text"
+        inputMode="decimal"
+        name="cessRate"
+        value={form.cessRate}
+        placeholder="No cess"
+        onChange={(e) => set({ cessRate: e.target.value })}
+        className={cn(FIELD, "tabular")}
+      />
+    </Field>
+  );
   const party = (label: string) => (
     <LedgerPicker
       label={label}
@@ -378,7 +415,8 @@ function TypeFields({
       type={t}
       ledgers={ledgers}
       value={form.partyLedgerId}
-      onChange={(partyLedgerId) => set({ partyLedgerId })}
+      // a new supplier pre-ticks reverse charge from its own default again
+      onChange={(partyLedgerId) => set({ partyLedgerId, reverseCharge: null })}
     />
   );
   const cashBank = (label: string) => (
@@ -463,7 +501,19 @@ function TypeFields({
                 options={RATES}
               />
             </Field>
+            {cessField}
           </>
+        )}
+        {t === "debit_note" && (
+          <ReverseChargeField
+            checked={reverseCharge}
+            readOnly
+            hint={
+              form.againstVoucherId
+                ? "Follows the original invoice."
+                : "Decided by the server for a note without a linked invoice."
+            }
+          />
         )}
         {!form.againstVoucherId && (
           <Field label="Place of supply" className="sm:col-span-2">
@@ -529,6 +579,7 @@ function TypeFields({
                 options={RATES}
               />
             </Field>
+            {cessField}
           </>
         )}
         <Field label="Place of supply" className="sm:col-span-2">
@@ -543,6 +594,10 @@ function TypeFields({
         </Field>
         {t === "purchase" ? (
           <>
+            <ReverseChargeField
+              checked={reverseCharge}
+              onChange={(reverseCharge) => set({ reverseCharge })}
+            />
             <Field label="Supplier invoice no.">
               <input
                 type="text"

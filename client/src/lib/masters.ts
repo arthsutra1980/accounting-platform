@@ -261,6 +261,8 @@ export interface PartyForm {
   pincode: string;
   /** "" = let the server decide (M5 default) */
   registration_type: RegistrationType | "";
+  /** suppliers (plan 0018 E-C4): usually under reverse charge */
+  reverse_charge_default: boolean;
 }
 
 export const emptyPartyForm = (): PartyForm => ({
@@ -271,6 +273,7 @@ export const emptyPartyForm = (): PartyForm => ({
   address: "",
   pincode: "",
   registration_type: "",
+  reverse_charge_default: false,
 });
 
 export const partyForm = (p: PartyRow): PartyForm => ({
@@ -281,6 +284,7 @@ export const partyForm = (p: PartyRow): PartyForm => ({
   address: p.address ?? "",
   pincode: p.pincode ?? "",
   registration_type: (p.registration_type as RegistrationType) ?? "",
+  reverse_charge_default: !!p.reverse_charge_default,
 });
 
 /** GSTIN as the server normalises it: no spaces, upper-case. */
@@ -313,6 +317,8 @@ export function partyInput(
   if (c.address) input.address = c.address;
   if (c.pincode) input.pincode = c.pincode;
   if (c.registration_type) input.registration_type = c.registration_type;
+  if (type === "supplier" && c.reverse_charge_default)
+    input.reverse_charge_default = true;
   return input;
 }
 
@@ -333,6 +339,8 @@ export function partyPatch(original: PartyRow, form: PartyForm): PartyPatch {
   if (c.pincode !== before.pincode) patch.pincode = c.pincode;
   if (c.registration_type && c.registration_type !== before.registration_type)
     patch.registration_type = c.registration_type;
+  if (c.reverse_charge_default !== before.reverse_charge_default)
+    patch.reverse_charge_default = c.reverse_charge_default;
   return patch;
 }
 

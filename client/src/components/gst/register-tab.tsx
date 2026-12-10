@@ -21,6 +21,7 @@ const COLS: Col[] = [
   T("gstin", "GSTIN"),
   T("invoice_no", "Invoice no."),
   T("place_of_supply", "Place of supply"),
+  T("reverse_charge", "Reverse charge"),
   { key: "rate", label: "Rate %", kind: "num" },
   M("taxable", "Taxable"),
   M("igst", "IGST"),
@@ -75,7 +76,12 @@ export function RegisterTab({
             : "Purchases, with debit notes as negative rows."
         }
         cols={COLS}
-        rows={rows as unknown as Record<string, string>[]}
+        rows={rows.map((r) => ({
+          ...r,
+          // E-C7: Y/N as the Excel export; blank from a pre-E server
+          reverse_charge:
+            r.reverse_charge === undefined ? "" : r.reverse_charge ? "Yes" : "No",
+        }))}
         totals={rows.length ? { ...t, number: undefined } : null}
         empty="No GST entries match these filters in this period."
       />

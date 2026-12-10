@@ -78,6 +78,8 @@ export interface ReconBookDoc {
   gstin?: string | null;
   invoice_no?: string | null;
   lines?: GstReconLine[];
+  /** E-C7 */
+  reverse_charge?: boolean;
 }
 export interface ReconResult {
   id: string;

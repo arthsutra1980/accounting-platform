@@ -121,6 +121,24 @@ describe("Parties (FE4)", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("E-C4: a supplier can be marked usually under reverse charge; a customer has no such box", async () => {
+    vi.mocked(api.createParty).mockResolvedValue(M2_STEEL);
+    await mount(<PartiesView />);
+    await click(button("New party"));
+    expect(field("reverse_charge_default")).toBeNull();
+    await choose("party_type", "supplier");
+    expect(dialog()!.textContent).toContain(
+      "Usually under reverse charge (e.g. GTA, legal services)"
+    );
+    await type("name", "Fast Freight GTA");
+    await choose("state_code", "29");
+    await click(field<HTMLInputElement>("reverse_charge_default"));
+    await submit(dialogForm());
+    expect(api.createParty).toHaveBeenCalledWith(
+      expect.objectContaining({ party_type: "supplier", reverse_charge_default: true })
+    );
+  });
+
   it("shows the 409 (GSTIN taken) in the dialog", async () => {
     const msg = "GSTIN 27AAAAA0000A1Z5 is already used by 'Steel Supplies'";
     vi.mocked(api.createParty).mockRejectedValue(new ApiError(msg, 409, msg));
@@ -145,6 +163,18 @@ describe("Parties (FE4)", () => {
     await submit(dialogForm());
     expect(api.updateParty).toHaveBeenCalledWith("p-acme", { pincode: "5600" });
     expect(dialog()!.textContent).toContain(msg);
+  });
+
+  it("E-C4: editing a supplier sends only the changed reverse-charge default", async () => {
+    vi.mocked(api.updateParty).mockResolvedValue(M2_STEEL);
+    await mount(<PartiesView />);
+    await click(button("Edit", row("p-acme")));
+    expect(field("reverse_charge_default")).toBeNull(); // a customer
+    await submit(dialogForm());
+    await click(button("Edit", row("p-steel")));
+    await click(field<HTMLInputElement>("reverse_charge_default"));
+    await submit(dialogForm());
+    expect(api.updateParty).toHaveBeenCalledWith("p-steel", { reverse_charge_default: true });
   });
 
   it("closes without a call when nothing changed", async () => {

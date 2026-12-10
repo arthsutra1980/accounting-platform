@@ -24,7 +24,7 @@ import type {
 import type { Role } from "@/lib/api/auth-types";
 import { can } from "@/lib/auth/permissions";
 import { postWithReason } from "@/lib/bridge";
-import { isQty, isRate } from "@/lib/stock";
+import { CESS_PROBLEM, isCessRate, isQty, isRate } from "@/lib/stock";
 
 export const ENTRY_TYPES: { type: EntryType; label: string }[] = [
   { type: "sales", label: "Sales" },
@@ -57,6 +57,8 @@ export interface EntryItemRow {
   qty: string;
   rate: string;
   gstRate: string;
+  /** plan 0018 E-C3: "" = the item's (or the original invoice's) */
+  cessRate: string;
 }
 
 let itemSeq = 0;
@@ -68,6 +70,7 @@ export const newEntryItemRow = (
   qty: "",
   rate: "",
   gstRate: "",
+  cessRate: "",
   ...over,
 });
 
@@ -102,6 +105,13 @@ export interface EntryForm {
   originalInvoiceNo: string;
   originalInvoiceDate: string;
   noteReason: NoteReason | "";
+  /**
+   * Purchase (plan 0018 E-C3): the user's explicit choice, or null to follow
+   * the supplier's `reverse_charge_default` (then nothing is sent).
+   */
+  reverseCharge: boolean | null;
+  /** money-only sales/purchase/notes (E-C3): cess %, "" = none */
+  cessRate: string;
 }
 
 export function emptyEntryForm(type: EntryType, date: string): EntryForm {
@@ -126,6 +136,8 @@ export function emptyEntryForm(type: EntryType, date: string): EntryForm {
     originalInvoiceNo: "",
     originalInvoiceDate: "",
     noteReason: "",
+    reverseCharge: null,
+    cessRate: "",
   };
 }
 
@@ -141,6 +153,7 @@ function invoiceFields(form: EntryForm) {
   if (form.type === "purchase") {
     const no = form.partyInvoiceNo.trim();
     return {
+      ...(form.reverseCharge === null ? {} : { reverse_charge: form.reverseCharge }),
       ...(no ? { party_invoice_no: no } : {}),
       ...(form.partyInvoiceDate
         ? { party_invoice_date: form.partyInvoiceDate }
@@ -154,6 +167,15 @@ function invoiceFields(form: EntryForm) {
 /** A "Regular" supplier: has a GSTIN and is registered as Regular (A-reading 3). */
 export const isRegularSupplier = (p: PartyRow | undefined | null) =>
   !!p && !!p.gstin && p.registration_type === "Regular";
+
+/**
+ * Whether the purchase "Reverse charge" box shows ticked: the user's choice,
+ * else the supplier's default (E-C3), else forward charge.
+ */
+export const reverseChargeShown = (
+  form: Pick<EntryForm, "reverseCharge">,
+  supplier: PartyRow | undefined | null
+) => form.reverseCharge ?? !!supplier?.reverse_charge_default;
 
 export const INVOICE_REQUIRED_MESSAGE =
   "Enter the supplier's invoice no. and date before posting";
@@ -218,6 +240,21 @@ export function noteFieldProblem(form: EntryForm): string | null {
   return null;
 }
 
+/** E-C3: a typed cess % (money-only or any item line) that isn't 0–400. */
+export function cessProblem(form: EntryForm): string | null {
+  if (form.type !== "sales" && form.type !== "purchase" && !isNoteType(form.type))
+    return null;
+  const bad =
+    form.mode === "items"
+      ? form.items.some((r) => !isCessRate(r.cessRate))
+      : !isCessRate(form.cessRate);
+  return bad ? CESS_PROBLEM : null;
+}
+
+/** `cess_rate` for a money-only intent: only when typed. */
+const cessField = (form: EntryForm) =>
+  form.cessRate.trim() ? { cess_rate: form.cessRate.trim() } : {};
+
 /**
  * Switch Sales/Purchase between "Amount only" and "With items": the other
  * mode's fields are cleared, so nothing typed there is ever sent.
@@ -225,7 +262,7 @@ export function noteFieldProblem(form: EntryForm): string | null {
 export function switchMode(form: EntryForm, mode: EntryMode): EntryForm {
   if (form.mode === mode) return form;
   return mode === "items"
-    ? { ...form, mode, taxableValue: "", gstRate: "18", items: [newEntryItemRow()] }
+    ? { ...form, mode, taxableValue: "", gstRate: "18", cessRate: "", items: [newEntryItemRow()] }
     : { ...form, mode, items: [newEntryItemRow()] };
 }
 
@@ -239,13 +276,19 @@ const blankItemRow = (r: EntryItemRow) =>
 export function toItemsIntent(rows: EntryItemRow[]) {
   const filled = rows.filter((r) => !blankItemRow(r));
   if (filled.length === 0 || filled.length > MAX_ITEM_LINES) return null;
-  if (filled.some((r) => !r.stockItemId || !isQty(r.qty) || !isRate(r.rate)))
+  if (
+    filled.some(
+      (r) =>
+        !r.stockItemId || !isQty(r.qty) || !isRate(r.rate) || !isCessRate(r.cessRate)
+    )
+  )
     return null;
   return filled.map((r) => ({
     stock_item_id: r.stockItemId,
     qty: r.qty.trim(),
     rate: r.rate.trim(),
     ...(r.gstRate ? { gst_rate: r.gstRate } : {}),
+    ...(r.cessRate.trim() ? { cess_rate: r.cessRate.trim() } : {}),
   }));
 }
 
@@ -274,6 +317,7 @@ export function toEntryIntent(
   fyId: string | null
 ): EntryIntent | null {
   if (!fyId || !form.date) return null;
+  if (cessProblem(form)) return null;
   if (
     (form.type === "sales" || form.type === "purchase") &&
     invoiceFieldProblem(form)
@@ -313,7 +357,9 @@ export function toEntryIntent(
       ...linked,
       // with an original the tax split follows it (B-C2); typed: as for invoices
       ...(form.againstVoucherId ? {} : { place_of_supply: form.placeOfSupply }),
-      ...(items ? { items } : { taxable_value: taxable!, gst_rate: form.gstRate }),
+      ...(items
+        ? { items }
+        : { taxable_value: taxable!, gst_rate: form.gstRate, ...cessField(form) }),
       ...supplierNote,
     };
   }
@@ -338,6 +384,7 @@ export function toEntryIntent(
       party_ledger_id: form.partyLedgerId,
       taxable_value: taxable,
       gst_rate: form.gstRate,
+      ...cessField(form),
       place_of_supply: form.placeOfSupply,
       ...invoiceFields(form),
     };
