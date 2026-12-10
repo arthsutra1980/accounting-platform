@@ -25,7 +25,15 @@ export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
     () =>
       new QueryClient({
-        queryCache: new QueryCache({ onError: toastError }),
+        queryCache: new QueryCache({
+          // A query may list statuses that are an expected answer, not a
+          // failure (e.g. 409 "no reconciliation run"): those render inline.
+          onError: (error, query) => {
+            const quiet = query.meta?.quietStatuses as number[] | undefined;
+            if (error instanceof ApiError && quiet?.includes(error.status)) return;
+            toastError(error);
+          },
+        }),
         mutationCache: new MutationCache({ onError: toastError }),
         defaultOptions: {
           queries: {

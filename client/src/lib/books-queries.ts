@@ -39,6 +39,7 @@ export function useCompanyQuery<T>(
   parts: readonly unknown[],
   queryFn: () => Promise<T>,
   enabled = true,
+  quietStatuses?: number[],
 ) {
   const { activeCompany } = useAuth();
   const companyId = activeCompany?.id ?? null;
@@ -46,6 +47,7 @@ export function useCompanyQuery<T>(
     queryKey: [...bookKeys.company(companyId), ...parts],
     queryFn,
     enabled: !!companyId && enabled,
+    ...(quietStatuses ? { meta: { quietStatuses }, retry: false } : {}),
   });
 }
 
