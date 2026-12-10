@@ -153,7 +153,7 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
                                     f"not found")
             item_facts[it.id] = manual_entry.ItemFact(
                 id=it.id, name=it.name, unit=it.unit, gst_rate=it.gst_rate,
-                hsn_sac=it.hsn_sac)
+                hsn_sac=it.hsn_sac, cess_rate=it.cess_rate)
         facts0 = manual_entry.EntryFacts(
             fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
             company_state_code="", voucher_type_id=vt.id,
@@ -378,7 +378,8 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
         stock_item_id=uuid.UUID(x["stock_item_id"]),
         qty=to_decimal(x["qty"]), unit=x["unit"], rate=to_decimal(x["rate"]),
         value=to_decimal(x["taxable_value"]),
-        gst_rate=to_decimal(x["gst_rate"])) for x in preview["items"]]
+        gst_rate=to_decimal(x["gst_rate"]),
+        cess_rate=to_decimal(x["cess_rate"])) for x in preview["items"]]
     try:
         v = vouchers.create_draft(
             voucher_repo, org_id=org_id, company_id=company_id,

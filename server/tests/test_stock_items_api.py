@@ -21,7 +21,8 @@ S1_ITEM_KEYS = {"id", "name", "unit", "group_id", "group_name",  # 0015
                  "hsn_sac", "gst_rate", "reorder_level",
                 "open_qty", "open_value", "pur_qty", "pur_value", "sold_qty",
                 "close_qty", "avg_cost", "close_value", "status",
-                "can_edit_unit", "can_delete"}
+                "can_edit_unit", "can_delete",
+    "cess_rate"}  # plan 0018 E3
 
 
 def _books(client):

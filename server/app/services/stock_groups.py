@@ -33,7 +33,7 @@ GROUP_NOT_FOUND = "Stock group not found"
 PARENT_UNKNOWN = "parent_id must be a stock group of this company"
 MSG_CYCLE = "A group can't move under itself"
 MSG_NOT_EMPTY = "Move its items and sub-groups out first"
-_FIELDS = ("name", "parent_id", "hsn_sac", "gst_rate")
+_FIELDS = ("name", "parent_id", "hsn_sac", "gst_rate", "cess_rate")
 
 
 # --- lookups ----------------------------------------------------------------------
@@ -74,6 +74,7 @@ def group_rows(company_id: uuid.UUID, groups: StockGroupRepo) -> List[dict]:
         "parent_id": str(g.parent_id) if g.parent_id else None,
         "name": g.name, "hsn_sac": g.hsn_sac,
         "gst_rate": sd.fmt_gst(g.gst_rate),
+        "cess_rate": sd.fmt_gst(g.cess_rate),             # plan 0018 E-C4
         "item_count": items.get(g.id, 0), "child_count": children[g.id],
     } for g in rows]
 
@@ -118,7 +119,8 @@ def _clash(rows: List[dto.StockGroup], name: str) -> StockConflict:
 def _snapshot(g: dto.StockGroup) -> dict:
     return {"name": g.name,
             "parent_id": str(g.parent_id) if g.parent_id else None,
-            "hsn_sac": g.hsn_sac, "gst_rate": sd.fmt_gst(g.gst_rate)}
+            "hsn_sac": g.hsn_sac, "gst_rate": sd.fmt_gst(g.gst_rate),
+            "cess_rate": sd.fmt_gst(g.cess_rate)}
 
 
 def _audit(audit_repo: AuditLogRepo, g: dto.StockGroup, action: str,
@@ -145,7 +147,8 @@ def create_group(body: Any, *, org_id: uuid.UUID, company_id: uuid.UUID,
         g = groups.create(
             org_id=org_id, company_id=company_id,
             parent_id=_parent_id(rows, b.get("parent_id")), name=name,
-            hsn_sac=hsn, gst_rate=rate, created_by=actor_user_id)
+            hsn_sac=hsn, gst_rate=rate, created_by=actor_user_id,
+            cess_rate=sd.parse_cess_rate(b.get("cess_rate")))
     except DuplicateStockGroupName as exc:
         raise _clash(rows, name) from exc
     _audit(audit_repo, g, ACTION_CREATE, actor_user_id, after=_snapshot(g))
@@ -169,6 +172,8 @@ def update_group(group_id: Any, body: Any, *, company_id: uuid.UUID,
         parsed["hsn_sac"] = sd.parse_hsn(b["hsn_sac"])
     if "gst_rate" in b:
         parsed["gst_rate"] = _rate(b["gst_rate"])
+    if "cess_rate" in b:
+        parsed["cess_rate"] = sd.parse_cess_rate(b["cess_rate"])
     if "parent_id" in b:
         parsed["parent_id"] = _parent_id(rows, b["parent_id"])
     changes = {k: v for k, v in parsed.items() if getattr(group, k) != v}

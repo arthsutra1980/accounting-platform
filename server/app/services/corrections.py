@@ -102,8 +102,8 @@ def contra_items(source: dto.Voucher) -> List[ItemLineInput]:
     return [
         ItemLineInput(
             stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit, rate=x.rate,
-            value=x.value, gst_rate=x.gst_rate, is_contra=True,
-            offsets_item_line_id=x.id)
+            value=x.value, gst_rate=x.gst_rate, cess_rate=x.cess_rate,
+            is_contra=True, offsets_item_line_id=x.id)
         for x in source.items]
 
 

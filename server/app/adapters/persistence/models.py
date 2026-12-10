@@ -772,6 +772,9 @@ class StockGroup(Base):
               text("lower(name)"), unique=True),
         Index("ix_stock_groups_company_parent", "company_id", "parent_id"),
         CheckConstraint("gst_rate >= 0", name="gst_rate"),
+        CheckConstraint(
+            "cess_rate IS NULL OR (cess_rate >= 0 AND cess_rate <= 400)",
+            name="cess_rate"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -781,6 +784,8 @@ class StockGroup(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     hsn_sac: Mapped[Optional[str]] = mapped_column(String(8))
     gst_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
+    # ad-valorem cess % default for new items (plan 0018 E-C1); NULL = none
+    cess_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(
@@ -805,6 +810,9 @@ class StockItem(Base):
         Index("uq_stock_items_company_lower_name", "company_id",
               text("lower(name)"), unique=True),
         CheckConstraint("gst_rate >= 0", name="gst_rate"),
+        CheckConstraint(
+            "cess_rate IS NULL OR (cess_rate >= 0 AND cess_rate <= 400)",
+            name="cess_rate"),
         CheckConstraint("reorder_level IS NULL OR reorder_level >= 0",
                         name="reorder_level"),
     )
@@ -818,6 +826,8 @@ class StockItem(Base):
                                       server_default=text("'NOS'"))
     hsn_sac: Mapped[Optional[str]] = mapped_column(String(8))
     gst_rate: Mapped[Decimal] = mapped_column(Numeric(9, 4), nullable=False)
+    # ad-valorem cess % (plan 0018 E-C1); NULL = no cess
+    cess_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
     reorder_level: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
@@ -921,6 +931,8 @@ class VoucherItemLine(Base):
     rate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     value: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     gst_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
+    # the cess % the line was composed with (plan 0018 E3); NULL = none
+    cess_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 4))
     is_contra: Mapped[bool] = mapped_column(Boolean, nullable=False,
                                             server_default=text("false"))
     offsets_item_line_id: Mapped[Optional[uuid.UUID]] = mapped_column(

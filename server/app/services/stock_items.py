@@ -40,7 +40,8 @@ STOCK_OFF = "Stock is turned off for this company"
 UNIT_LOCKED = "Unit can't change after the item is used"
 ITEM_NOT_FOUND = "Stock item not found"
 GROUP_UNKNOWN = "group_id must be a stock group of this company"
-_FIELDS = ("name", "gst_rate", "unit", "hsn_sac", "reorder_level", "group_id")
+_FIELDS = ("name", "gst_rate", "unit", "hsn_sac", "reorder_level", "group_id",
+           "cess_rate")
 
 
 class StockConflict(ValueError):
@@ -89,6 +90,7 @@ def _snapshot(item: dto.StockItem) -> dict:
     return {"name": item.name, "unit": item.unit, "hsn_sac": item.hsn_sac,
             "group_id": str(item.group_id) if item.group_id else None,
             "gst_rate": sd.fmt_gst(item.gst_rate),
+            "cess_rate": sd.fmt_gst(item.cess_rate),
             "reorder_level": (sd.fmt_qty(item.reorder_level)
                               if item.reorder_level is not None else None)}
 
@@ -138,7 +140,7 @@ def create_item(*, stock_repo: StockRepo, company_repo: CompanyRepo,
         name=name, gst_rate=sd.parse_gst_rate(b.get("gst_rate")),
         unit=sd.parse_unit(b.get("unit")), hsn_sac=sd.parse_hsn(b.get("hsn_sac")),
         reorder_level=sd.parse_reorder(b.get("reorder_level")),
-        group_id=group_id)
+        group_id=group_id, cess_rate=sd.parse_cess_rate(b.get("cess_rate")))
     try:
         item = stock_repo.create_item(org_id=org_id, company_id=company_id,
                                       created_by=actor_user_id, **fields)
@@ -157,7 +159,8 @@ def update_item(*, stock_repo: StockRepo, company_id: uuid.UUID,
     b = _body(body)
     parsers = {"name": sd.normalize_name, "gst_rate": sd.parse_gst_rate,
                "unit": sd.parse_unit, "hsn_sac": sd.parse_hsn,
-               "reorder_level": sd.parse_reorder}
+               "reorder_level": sd.parse_reorder,
+               "cess_rate": sd.parse_cess_rate}
     if "name" in b and b["name"] is None or "gst_rate" in b and b["gst_rate"] is None:
         raise StockInputError("name and gst_rate cannot be removed")
     if "unit" in b and b["unit"] is None:

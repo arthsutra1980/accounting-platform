@@ -51,7 +51,7 @@ C4_PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date",
 C4_LINE_KEYS = {"ledger_id", "ledger_name", "role", "debit", "credit",
                 "will_create"}
 C4_TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total",
-               "reverse_charge"}                 # plan 0018 E-C3
+               "reverse_charge", "cess"}         # plan 0018 E-C3
 C4_ROLES = {"party", "nominal", "tax", "round_off", "cash_bank", "expense"}
 C4_RATES = {"0", "0.25", "3", "5", "12", "18", "28", "40"}
 C5_VOUCHER_KEYS = {"id", "fy_id", "voucher_type_id", "number", "date", "status",
@@ -160,7 +160,7 @@ def test_c6_fixture_sales_inter():
     assert p["tax"] == {"split": "igst", "cgst": "0.00", "sgst": "0.00",
                         "igst": "1800.00", "round_off": "0.00",
                         "invoice_total": "11800.00",
-                        "reverse_charge": False}
+                        "reverse_charge": False, "cess": "0.00"}
     assert _sides(p) == [("party", "11800.00", "0.00"),
                          ("nominal", "0.00", "10000.00"),
                          ("tax", "0.00", "1800.00")]
@@ -173,7 +173,7 @@ def test_c6_fixture_purchase_intra_round_off():
     assert p["tax"] == {"split": "cgst_sgst", "cgst": "90.00", "sgst": "90.00",
                         "igst": "0.00", "round_off": "0.01",
                         "invoice_total": "1180.00",
-                        "reverse_charge": False}
+                        "reverse_charge": False, "cess": "0.00"}
     assert _sides(p) == [("nominal", "999.99", "0.00"),
                          ("tax", "90.00", "0.00"), ("tax", "90.00", "0.00"),
                          ("round_off", "0.01", "0.00"),

@@ -21,11 +21,13 @@ S1_ITEM_KEYS = {"id", "name", "unit", "group_id", "group_name",  # 0015
                  "hsn_sac", "gst_rate", "reorder_level",
                 "open_qty", "open_value", "pur_qty", "pur_value", "sold_qty",
                 "close_qty", "avg_cost", "close_value", "status",
-                "can_edit_unit", "can_delete"}
+                "can_edit_unit", "can_delete",
+    "cess_rate"}  # plan 0018 E3
 S1_TOTAL_KEYS = {"open_value", "pur_value", "close_value"}
 S1_STATUSES = {"ok", "low", "negative"}
 S5_ITEM_KEYS = {"line_no", "stock_item_id", "name", "unit", "qty", "rate",
-                "taxable_value", "gst_rate", "cgst", "sgst", "igst"}
+                "taxable_value", "gst_rate", "cgst", "sgst", "igst",
+    "cess_rate", "cess"}  # plan 0018 E3
 S5_CHECK_KEYS = {"stock_item_id", "name", "qty_before", "qty_after", "status",
                  "message"}
 S6_KEYS = {"fy_id", "fy_label", "editable", "reason_not_editable", "lines",
@@ -37,7 +39,8 @@ S7_ITEM_KEYS = {"id", "name", "unit"}
 S7_ROW_KEYS = {"date", "voucher_id", "voucher_number", "voucher_type", "party",
                "qty_in", "qty_out", "value", "is_contra", "balance_qty"}
 S8_VOUCHER_ITEM_KEYS = {"line_no", "stock_item_id", "name", "qty", "unit",
-                        "rate", "value", "gst_rate", "is_contra"}
+                        "rate", "value", "gst_rate", "is_contra",
+    "cess_rate"}  # plan 0018 E3
 S8_CLOSE_STOCK_KEYS = {"carried_value", "retained_earnings_adjustment",
                        "not_carried"}
 UNITS = ["NOS", "PCS", "BOX", "SET", "PAC", "KGS", "GMS", "TON", "LTR", "MLT",

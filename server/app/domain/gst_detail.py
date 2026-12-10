@@ -144,6 +144,25 @@ def tally_ledger_lines(kind: str, rows: Iterable[Tuple[str, Optional[str],
     return taxable, heads["cgst"], heads["sgst"], heads["igst"]
 
 
+# Cess heads (plan 0018 E-C2): sales → Output Cess; purchase → Input Cess and
+# its reverse-charge input head.
+_CESS_CODES = (("OUTPUT_CESS",), ("INPUT_CESS", "INPUT_CESS_RCM"))
+
+
+def tally_cess(kind: str, rows: Iterable[Tuple[str, Optional[str], Decimal,
+                                               Decimal]]) -> Decimal:
+    """The cess total of a voucher's ledger lines (same rows and sign rule as
+    ``tally_ledger_lines``)."""
+    out_side = direction(kind) == KIND_SALES
+    credit_positive = kind in (KIND_SALES, KIND_DEBIT_NOTE)
+    codes = _CESS_CODES[0] if out_side else _CESS_CODES[1]
+    total = ZERO
+    for _name, code, debit, credit in rows:
+        if code in codes:
+            total += (credit - debit) if credit_positive else (debit - credit)
+    return total
+
+
 def line_from_dict(d: Mapping[str, object]) -> GstLine:
     """The inverse of ``line_dict`` (a preview line → a ``GstLine``)."""
     return GstLine(
@@ -200,6 +219,7 @@ class ItemTax:
     cgst: Decimal = ZERO
     sgst: Decimal = ZERO
     igst: Decimal = ZERO
+    cess: Decimal = ZERO                   # plan 0018 E3
 
 
 def _order(lines: List[GstLine]) -> List[GstLine]:
@@ -212,7 +232,8 @@ def build_gst_lines(*, items: Optional[Sequence[ItemTax]] = None,
                     taxable: Optional[Decimal] = None,
                     gst_rate: Optional[Decimal] = None,
                     cgst: Decimal = ZERO, sgst: Decimal = ZERO,
-                    igst: Decimal = ZERO) -> List[GstLine]:
+                    igst: Decimal = ZERO, cess: Decimal = ZERO
+                    ) -> List[GstLine]:
     """Per-(rate, HSN) lines of a composed entry. With ``items``: item lines are
     grouped on (rate, HSN) and their per-line taxes summed (so the lines add up
     to the voucher's heads exactly); qty/UQC are kept when every item of a group
@@ -233,6 +254,7 @@ def build_gst_lines(*, items: Optional[Sequence[ItemTax]] = None,
                 igst=quantize_money(sum((r.igst for r in rows), ZERO)),
                 cgst=quantize_money(sum((r.cgst for r in rows), ZERO)),
                 sgst=quantize_money(sum((r.sgst for r in rows), ZERO)),
+                cess=quantize_money(sum((r.cess for r in rows), ZERO)),
                 qty=(sum((r.qty for r in rows), ZERO) if one_uqc else None),
                 uqc=(next(iter(uqcs)) if one_uqc else None)))
         return _order(out)
@@ -241,7 +263,7 @@ def build_gst_lines(*, items: Optional[Sequence[ItemTax]] = None,
     return [GstLine(line_no=1, hsn_sac=None, gst_rate=gst_rate,
                     taxable_value=quantize_money(taxable),
                     igst=quantize_money(igst), cgst=quantize_money(cgst),
-                    sgst=quantize_money(sgst))]
+                    sgst=quantize_money(sgst), cess=quantize_money(cess))]
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +297,8 @@ def _tax_of(taxable: Decimal, rate: Decimal, intra: bool
 
 def derive_gst_lines(*, taxable_by_rate: Mapping[Decimal, Decimal],
                      cgst: Decimal, sgst: Decimal, igst: Decimal,
-                     items: Iterable[DerivedItem] = ()) -> Derivation:
+                     items: Iterable[DerivedItem] = (),
+                     cess: Decimal = ZERO) -> Derivation:
     """Rebuild the GST lines of a voucher from what its ledger lines say:
     taxable per rate (the sales/purchase nominals), the total per tax head and,
     optionally, its item lines. Each item line is taxed as the composer does and
@@ -338,6 +361,13 @@ def derive_gst_lines(*, taxable_by_rate: Mapping[Decimal, Decimal],
         if any(x.cgst < ZERO or x.sgst < ZERO or x.igst < ZERO
                for x in lines):
             return bad("tax on the voucher does not match its value lines")
+    # cess (plan 0018 E3): the ledgers give only its total, so it can be
+    # placed only when the voucher has one GST line; it is never spread.
+    cess = quantize_money(cess)
+    if cess != ZERO:
+        if cess < ZERO or len(lines) != 1:
+            return bad("cess cannot be split across the voucher's GST lines")
+        lines[0] = replace(lines[0], cess=cess)
     return Derivation(lines, True)
 
 

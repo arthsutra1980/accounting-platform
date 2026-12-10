@@ -8,7 +8,8 @@ it away again before the test migrates past ``f2c8a4d6e1b9`` (whose upgrade adds
 the real column, CHECK included).
 
 Plan 0018 E adds more columns the ORM reads on rows a migration test seeds
-(``parties.reverse_charge_default``, ``vouchers.reverse_charge``); the same two
+(``parties.reverse_charge_default``, ``vouchers.reverse_charge``, the
+``cess_rate`` columns); the same two
 helpers add and drop them too."""
 from __future__ import annotations
 
@@ -28,6 +29,9 @@ def _run(engine_or_url, sql: str) -> None:
 _LATER_COLUMNS = (
     ("parties", "reverse_charge_default", "boolean NOT NULL DEFAULT false"),
     ("vouchers", "reverse_charge", "boolean NOT NULL DEFAULT false"),
+    ("stock_items", "cess_rate", "numeric(9,4)"),
+    ("stock_groups", "cess_rate", "numeric(9,4)"),
+    ("voucher_item_lines", "cess_rate", "numeric(9,4)"),
 )
 
 

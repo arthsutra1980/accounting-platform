@@ -93,6 +93,9 @@ def group_defaults(groups, group) -> dict:
             out["hsn_sac"] = group.hsn_sac
         if "gst_rate" not in out and group.gst_rate is not None:
             out["gst_rate"] = fmt_gst(group.gst_rate)
+        cess = getattr(group, "cess_rate", None)       # plan 0018 E-C1
+        if "cess_rate" not in out and cess is not None:
+            out["cess_rate"] = fmt_gst(cess)
         group = by_id.get(group.parent_id)
     return out
 
@@ -159,6 +162,23 @@ def parse_gst_rate(raw: Any, field: str = "gst_rate") -> Decimal:
         raise StockInputError(
             f"{field} must be one of 0, 0.25, 3, 5, 12, 18, 28, 40")
     return d
+
+
+CESS_MAX = Decimal("400")
+CESS_QUANTUM = Decimal("0.0001")
+
+
+def parse_cess_rate(raw: Any, field: str = "cess_rate") -> Optional[Decimal]:
+    """An ad-valorem cess % (plan 0018 E-C1/E-C3): a decimal string from 0 to
+    400 with at most 4 decimal places; ``None`` / blank → None (no cess)."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    d = _decimal(raw, field)
+    if d < 0 or d > CESS_MAX:
+        raise StockInputError(f"{field} must be from 0 to 400")
+    if d != d.quantize(CESS_QUANTUM, rounding=ROUND_HALF_UP):
+        raise StockInputError(f"{field} must have at most 4 decimal places")
+    return d.quantize(CESS_QUANTUM)
 
 
 def _scaled(d: Decimal, field: str, quantum: Decimal, places: int,

@@ -114,7 +114,8 @@ def _items_of(v: dto.Voucher) -> Dict[uuid.UUID, nt.OriginalItem]:
             name=(cur.name if cur else x.item_name) or "item",
             unit=(cur.unit if cur else x.unit),
             qty=(cur.qty if cur else ZERO) + x.qty,
-            gst_rate=(cur.gst_rate if cur else x.gst_rate))
+            gst_rate=(cur.gst_rate if cur else x.gst_rate),
+            cess_rate=(cur.cess_rate if cur else x.cess_rate))
     return out
 
 

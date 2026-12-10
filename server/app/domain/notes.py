@@ -41,8 +41,9 @@ ORIGINAL_NATURE = {KIND_CREDIT_NOTE: "sales", KIND_DEBIT_NOTE: "purchase"}
 _VERB = {KIND_CREDIT_NOTE: "credit", KIND_DEBIT_NOTE: "debit"}
 NOTE_NAME = {KIND_CREDIT_NOTE: "credit note", KIND_DEBIT_NOTE: "debit note"}
 
-HEADS = ("igst", "cgst", "sgst")
-_HEAD_LABEL = {"igst": "IGST", "cgst": "CGST", "sgst": "SGST"}
+HEADS = ("igst", "cgst", "sgst", "cess")       # cess: plan 0018 E-C3
+_HEAD_LABEL = {"igst": "IGST", "cgst": "CGST", "sgst": "SGST",
+               "cess": "Cess"}
 
 
 class NoteRefused(ValueError):
@@ -71,23 +72,26 @@ def inr(amount: Decimal) -> str:
 
 @dataclass(frozen=True)
 class Amounts:
-    """Taxable value and the three tax heads of one GST rate."""
+    """Taxable value and the tax heads (incl. cess) of one GST rate."""
     taxable: Decimal = ZERO
     igst: Decimal = ZERO
     cgst: Decimal = ZERO
     sgst: Decimal = ZERO
+    cess: Decimal = ZERO
 
     def __add__(self, o: "Amounts") -> "Amounts":
         return Amounts(self.taxable + o.taxable, self.igst + o.igst,
-                       self.cgst + o.cgst, self.sgst + o.sgst)
+                       self.cgst + o.cgst, self.sgst + o.sgst,
+                       self.cess + o.cess)
 
     def __sub__(self, o: "Amounts") -> "Amounts":
         return Amounts(self.taxable - o.taxable, self.igst - o.igst,
-                       self.cgst - o.cgst, self.sgst - o.sgst)
+                       self.cgst - o.cgst, self.sgst - o.sgst,
+                       self.cess - o.cess)
 
     @property
     def tax(self) -> Decimal:
-        return self.igst + self.cgst + self.sgst
+        return self.igst + self.cgst + self.sgst + self.cess
 
 
 def by_rate(lines: Iterable) -> Dict[Decimal, Amounts]:
@@ -97,7 +101,8 @@ def by_rate(lines: Iterable) -> Dict[Decimal, Amounts]:
     for x in lines:
         out[x.gst_rate] = out.get(x.gst_rate, Amounts()) + Amounts(
             quantize_money(x.taxable_value), quantize_money(x.igst),
-            quantize_money(x.cgst), quantize_money(x.sgst))
+            quantize_money(x.cgst), quantize_money(x.sgst),
+            quantize_money(getattr(x, "cess", None) or ZERO))
     return out
 
 
@@ -116,6 +121,7 @@ class OriginalItem:
     unit: str
     qty: Decimal
     gst_rate: Optional[Decimal] = None     # the rate the original used
+    cess_rate: Optional[Decimal] = None    # its cess % (plan 0018 E-C3)
 
 
 @dataclass(frozen=True)
@@ -217,7 +223,8 @@ def balance(original: OriginalFacts) -> dict:
                    "taxable": str(max(rem.taxable, ZERO)),
                    "igst": str(max(rem.igst, ZERO)),
                    "cgst": str(max(rem.cgst, ZERO)),
-                   "sgst": str(max(rem.sgst, ZERO))})
+                   "sgst": str(max(rem.sgst, ZERO)),
+                   "cess": str(max(rem.cess, ZERO))})
     items = []
     for item_id, qty in original.left_qty().items():
         if qty > ZERO:
@@ -249,12 +256,15 @@ def time_limit_warning(invoice_date: Optional[date_t],
 
 
 def clamp_final_tax(rem: Amounts, taxable: Decimal, cgst: Decimal,
-                    sgst: Decimal, igst: Decimal
-                    ) -> Tuple[Decimal, Decimal, Decimal]:
+                    sgst: Decimal, igst: Decimal, cess: Optional[Decimal] = None
+                    ) -> Tuple[Decimal, ...]:
     """A money-only note that credits the *whole* taxable value still left at a
     rate may not claim more tax than is left (rounding one paisa each way
     across several partial notes): its tax heads are pulled down to what is
-    left. Any other note is returned as computed."""
+    left. Any other note is returned as computed. With ``cess`` (plan 0018
+    E3) a fourth value — the cess, clamped the same way — is returned."""
     if taxable != rem.taxable:
-        return cgst, sgst, igst
-    return min(cgst, rem.cgst), min(sgst, rem.sgst), min(igst, rem.igst)
+        out = (cgst, sgst, igst)
+        return out if cess is None else out + (cess,)
+    out = (min(cgst, rem.cgst), min(sgst, rem.sgst), min(igst, rem.igst))
+    return out if cess is None else out + (min(cess, rem.cess),)

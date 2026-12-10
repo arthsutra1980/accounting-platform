@@ -31,7 +31,8 @@ class StockGroupRepo(Protocol):
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                parent_id: Optional[uuid.UUID], name: str,
                hsn_sac: Optional[str], gst_rate: Optional[Decimal],
-               created_by: Optional[uuid.UUID]) -> StockGroup:
+               created_by: Optional[uuid.UUID],
+               cess_rate: Optional[Decimal] = None) -> StockGroup:
         """Raises ``DuplicateStockGroupName``."""
         ...
 

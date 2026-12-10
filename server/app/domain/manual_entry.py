@@ -96,7 +96,7 @@ class EntryError(ValueError):
 
 MAX_ITEM_LINES = 100
 EITHER_ITEMS = "Send either items or taxable value, not both"
-_ITEM_KEYS = {"stock_item_id", "qty", "rate", "gst_rate"}
+_ITEM_KEYS = {"stock_item_id", "qty", "rate", "gst_rate", "cess_rate"}
 
 
 @dataclass(frozen=True)
@@ -107,6 +107,7 @@ class ItemIntent:
     qty: Decimal
     rate: Decimal
     gst_rate: Optional[Decimal] = None
+    cess_rate: Optional[Decimal] = None     # None ⇒ the item's own (E-C3)
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ class ItemFact:
     unit: str
     gst_rate: Decimal
     hsn_sac: Optional[str] = None
+    cess_rate: Optional[Decimal] = None     # plan 0018 E-C1 (None = no cess)
 
 
 @dataclass(frozen=True)
@@ -146,6 +148,8 @@ class EntryIntent:
     # plan 0018 E-C3: inward reverse charge as sent (None = omitted: a purchase
     # takes the supplier's default, a debit note its invoice's)
     reverse_charge: Optional[bool] = None
+    # plan 0018 E-C3: money-only ad-valorem cess % (0 = none)
+    cess_rate: Decimal = ZERO
 
     @property
     def has_items(self) -> bool:
@@ -340,12 +344,13 @@ def _parse_items(raw: Any) -> tuple:
             rate = sd.parse_rate(ln.get("rate"), f"{f}.rate")
             gst = (None if ln.get("gst_rate") is None
                    else sd.parse_gst_rate(ln.get("gst_rate"), f"{f}.gst_rate"))
+            cess = sd.parse_cess_rate(ln.get("cess_rate"), f"{f}.cess_rate")
         except sd.StockInputError as exc:
             raise EntryError(str(exc)) from exc
         if qty * rate > _MAX_MONEY:
             raise EntryError(f"{f}: qty × rate is too large")
         out.append(ItemIntent(stock_item_id=item_id, qty=qty, rate=rate,
-                              gst_rate=gst))
+                              gst_rate=gst, cess_rate=cess))
     return tuple(out)
 
 
@@ -434,6 +439,8 @@ def _parse_note_fields(raw: Mapping[str, Any], etype: str,
 
 
 RCM_ON_SALES = "reverse charge on sales is not supported"
+CESS_PER_ITEM = ("cess_rate goes on each item line (items[].cess_rate) when "
+                 "sending items")
 RCM_DEBIT_NOTE = "a debit note follows its invoice's reverse charge"
 RCM_SUPPLIER_WARNING = "this supplier is usually under reverse charge"
 
@@ -481,6 +488,8 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
         if raw.get("taxable_value") is not None or \
                 raw.get("gst_rate") is not None:
             raise EntryError(EITHER_ITEMS)
+        if raw.get("cess_rate") is not None:
+            raise EntryError(CESS_PER_ITEM)
         party = _uuid(raw, "party_ledger_id", etype)
         pos = _text(raw, "place_of_supply") or "auto"
         if pos not in PLACES_OF_SUPPLY:
@@ -502,9 +511,13 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
         pos = _text(raw, "place_of_supply") or "auto"
         if pos not in PLACES_OF_SUPPLY:
             raise EntryError("place_of_supply must be one of auto, intra, inter")
+        try:
+            cess = sd.parse_cess_rate(raw.get("cess_rate")) or ZERO
+        except sd.StockInputError as exc:
+            raise EntryError(str(exc)) from exc
         return EntryIntent(**common, party_ledger_id=party,
                            taxable_value=taxable, gst_rate=rate,
-                           place_of_supply=pos)
+                           place_of_supply=pos, cess_rate=cess)
 
     amount = _money(raw, "amount", etype)
     cash_bank = _uuid(raw, "cash_bank_ledger_id", etype)
@@ -587,22 +600,31 @@ def _totals(taxable: Decimal, taxes: Decimal, rcm: bool = False
     return exact, total, quantize_money(total - exact)
 
 
+def cess_of(taxable: Decimal, cess_rate: Optional[Decimal]) -> Decimal:
+    """E-C3: ad-valorem cess = HALF_UP(taxable × cess_rate / 100) to paise."""
+    if not cess_rate:
+        return ZERO
+    return quantize_money(taxable * cess_rate / Decimal(100))
+
+
 def compute_tax(taxable: Decimal, rate: Decimal, split: str,
-                rcm: bool = False) -> dict:
-    """C6: the per-line HALF_UP tax, whole-rupee total and signed round-off
-    (``rcm``: the total is of the taxable value only)."""
+                rcm: bool = False, cess_rate: Decimal = ZERO) -> dict:
+    """C6: the per-line HALF_UP tax (+ cess), whole-rupee total and signed
+    round-off (``rcm``: the total is of the taxable value only)."""
     cgst = sgst = igst = ZERO
     if split == SPLIT_CGST_SGST:
         cgst = quantize_money(taxable * rate / Decimal(200))
         sgst = cgst
     else:
         igst = quantize_money(taxable * rate / Decimal(100))
-    exact, total, ro = _totals(taxable, cgst + sgst + igst, rcm)
+    cess = cess_of(taxable, cess_rate)
+    exact, total, ro = _totals(taxable, cgst + sgst + igst + cess, rcm)
     return {"split": split, "cgst": cgst, "sgst": sgst, "igst": igst,
-            "exact": exact, "round_off": ro, "invoice_total": total}
+            "cess": cess, "exact": exact, "round_off": ro,
+            "invoice_total": total}
 
 
-_HEAD_KEYS = ("cgst", "sgst", "igst")
+_HEAD_KEYS = ("cgst", "sgst", "igst", "cess")
 
 
 def _sys_line(facts: EntryFacts, code: str, role: str, **side) -> dict:
@@ -628,7 +650,7 @@ def _tax_lines(intent: EntryIntent, facts: EntryFacts, tax: Mapping,
         prefix = "OUTPUT_" if intent.direction == "sales" else "INPUT_"
         out = []
         for key in _HEAD_KEYS:
-            amt = tax[key]
+            amt = tax.get(key, ZERO)
             if amt == ZERO:
                 continue
             side = {"credit": amt} if on_debit else {"debit": amt}
@@ -636,7 +658,7 @@ def _tax_lines(intent: EntryIntent, facts: EntryFacts, tax: Mapping,
         return out
     ins, outs = [], []
     for key in _HEAD_KEYS:
-        amt = tax[key]
+        amt = tax.get(key, ZERO)
         if amt == ZERO:
             continue
         head = key.upper()
@@ -690,6 +712,19 @@ def item_rate(intent_line: ItemIntent, facts: EntryFacts) -> Decimal:
     return facts.item_facts[intent_line.stock_item_id].gst_rate
 
 
+def item_cess_rate(intent_line: ItemIntent, facts: EntryFacts) -> Decimal:
+    """The cess % of an item line (E-C3): as sent, else — on a note against an
+    invoice — the rate that invoice used for the item, else the item's own
+    (NULL → 0)."""
+    if intent_line.cess_rate is not None:
+        return intent_line.cess_rate
+    if facts.original is not None:
+        on = facts.original.items.get(intent_line.stock_item_id)
+        if on is not None:
+            return on.cess_rate or ZERO
+    return facts.item_facts[intent_line.stock_item_id].cess_rate or ZERO
+
+
 def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
                   split: str, rcm: bool = False):
     """Plan 0012 S5: per line taxable = q(qty × rate), tax per line (C6), sums
@@ -700,8 +735,12 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
     calcs = [sd.item_line(x.qty, x.rate, item_rate(x, facts), intra)
              for x in intent.items]
     tot = sd.item_totals(calcs)
+    cess_rates = [item_cess_rate(x, facts) for x in intent.items]
+    cesses = [cess_of(c.taxable, r) for c, r in zip(calcs, cess_rates)]
+    cess_total = quantize_money(sum(cesses, ZERO))
     _exact, inv_total, ro = _totals(
-        tot["taxable"], tot["cgst"] + tot["sgst"] + tot["igst"], rcm)
+        tot["taxable"], tot["cgst"] + tot["sgst"] + tot["igst"] + cess_total,
+        rcm)
     if inv_total > _MAX_MONEY:
         raise EntryError("items: the invoice total is too large")
     if inv_total == ZERO:
@@ -715,7 +754,7 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
         side = {"credit": taxable} if sales else {"debit": taxable}
         nominal_lines.append(_line(fact, name, "nominal", **side))
     tax = {"cgst": tot["cgst"], "sgst": tot["sgst"], "igst": tot["igst"],
-           "round_off": ro, "invoice_total": inv_total}
+           "cess": cess_total, "round_off": ro, "invoice_total": inv_total}
     tax_lines = _tax_lines(intent, facts, tax, rcm)
     ro_lines = _round_off_lines(facts, ro, sales)
     total = tax["invoice_total"]
@@ -726,20 +765,22 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
         lines = (nominal_lines + tax_lines + ro_lines
                  + [_line(party, party.name, "party", credit=total)])
     items = []
-    for i, (x, c) in enumerate(zip(intent.items, calcs), start=1):
+    for i, (x, c, cr, ce) in enumerate(
+            zip(intent.items, calcs, cess_rates, cesses), start=1):
         it = facts.item_facts[x.stock_item_id]
         items.append({"line_no": i, "stock_item_id": str(it.id),
                       "name": it.name, "unit": it.unit,
                       "qty": sd.fmt_qty(c.qty), "rate": sd.fmt_rate(c.rate),
                       "taxable_value": _m(c.taxable),
                       "gst_rate": sd.fmt_gst(c.gst_rate), "cgst": _m(c.cgst),
-                      "sgst": _m(c.sgst), "igst": _m(c.igst)})
+                      "sgst": _m(c.sgst), "igst": _m(c.igst),
+                      "cess_rate": sd.fmt_gst(cr), "cess": _m(ce)})
     tax_out = {"split": split, **{k: _m(v) for k, v in tax.items()}}
     taxes = [gd.ItemTax(hsn_sac=facts.item_facts[x.stock_item_id].hsn_sac,
                         unit=facts.item_facts[x.stock_item_id].unit,
                         qty=c.qty, gst_rate=c.gst_rate, taxable=c.taxable,
-                        cgst=c.cgst, sgst=c.sgst, igst=c.igst)
-             for x, c in zip(intent.items, calcs)]
+                        cgst=c.cgst, sgst=c.sgst, igst=c.igst, cess=ce)
+             for x, c, ce in zip(intent.items, calcs, cesses)]
     return lines, tax_out, items, taxes
 
 
@@ -820,13 +861,16 @@ def _clamp_to_left(tax: dict, intent: EntryIntent,
     rem = orig.left_by_rate().get(intent.gst_rate)
     if rem is None:
         return tax
-    cgst, sgst, igst = nt.clamp_final_tax(
-        rem, intent.taxable_value, tax["cgst"], tax["sgst"], tax["igst"])
-    if (cgst, sgst, igst) == (tax["cgst"], tax["sgst"], tax["igst"]):
+    cgst, sgst, igst, cess = nt.clamp_final_tax(
+        rem, intent.taxable_value, tax["cgst"], tax["sgst"], tax["igst"],
+        tax["cess"])
+    if (cgst, sgst, igst, cess) == (tax["cgst"], tax["sgst"], tax["igst"],
+                                    tax["cess"]):
         return tax
-    exact, total, ro = _totals(intent.taxable_value, cgst + sgst + igst, rcm)
-    return {**tax, "cgst": cgst, "sgst": sgst, "igst": igst, "exact": exact,
-            "round_off": ro, "invoice_total": total}
+    exact, total, ro = _totals(intent.taxable_value,
+                               cgst + sgst + igst + cess, rcm)
+    return {**tax, "cgst": cgst, "sgst": sgst, "igst": igst, "cess": cess,
+            "exact": exact, "round_off": ro, "invoice_total": total}
 
 
 def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
@@ -863,7 +907,8 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
         rcm = reverse_charge_of(intent, facts, party)
         split = (orig.split if orig is not None else
                  tax_split(intent, facts.company_state_code, party.state_code))
-        tax = compute_tax(intent.taxable_value, intent.gst_rate, split, rcm)
+        tax = compute_tax(intent.taxable_value, intent.gst_rate, split, rcm,
+                          intent.cess_rate)
         if orig is not None and intent.gst_rate in orig.rates:
             tax = _clamp_to_left(tax, intent, orig, rcm)
         if tax["invoice_total"] == ZERO:
@@ -874,9 +919,11 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
         lines = _invoice_lines(intent, facts, party, tax, rcm)
         gst_lines = gd.build_gst_lines(
             taxable=intent.taxable_value, gst_rate=intent.gst_rate,
-            cgst=tax["cgst"], sgst=tax["sgst"], igst=tax["igst"])
+            cgst=tax["cgst"], sgst=tax["sgst"], igst=tax["igst"],
+            cess=tax["cess"])
         tax_out = {"split": split, "cgst": _m(tax["cgst"]),
                    "sgst": _m(tax["sgst"]), "igst": _m(tax["igst"]),
+                   "cess": _m(tax["cess"]),
                    "round_off": _m(tax["round_off"]),
                    "invoice_total": _m(tax["invoice_total"])}
         note = _NOTES_RCM[intent.type] if rcm else _NOTES[intent.type]

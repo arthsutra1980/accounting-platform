@@ -147,7 +147,8 @@ def _voucher_item_line(x: m.VoucherItemLine) -> dto.VoucherItemLine:
         stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit, rate=x.rate,
         value=x.value, gst_rate=x.gst_rate, is_contra=x.is_contra,
         offsets_item_line_id=x.offsets_item_line_id,
-        item_name=x.stock_item.name if x.stock_item is not None else None)
+        item_name=x.stock_item.name if x.stock_item is not None else None,
+        cess_rate=x.cess_rate)
 
 
 def _stock_item(x: m.StockItem) -> dto.StockItem:
@@ -156,14 +157,14 @@ def _stock_item(x: m.StockItem) -> dto.StockItem:
         unit=x.unit, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
         reorder_level=x.reorder_level, created_by=x.created_by,
         created_at=x.created_at, group_id=x.group_id,
-        group_name=x.group_name)
+        group_name=x.group_name, cess_rate=x.cess_rate)
 
 
 def _stock_group(x: m.StockGroup) -> dto.StockGroup:
     return dto.StockGroup(
         id=x.id, org_id=x.org_id, company_id=x.company_id,
         parent_id=x.parent_id, name=x.name, hsn_sac=x.hsn_sac,
-        gst_rate=x.gst_rate)
+        gst_rate=x.gst_rate, cess_rate=x.cess_rate)
 
 
 def _stock_mapping(x: m.StockItemMapping) -> dto.StockMapping:
@@ -1467,7 +1468,7 @@ class SqlVoucherRepo:
                 org_id=org_id, company_id=company_id, line_no=i,
                 stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit,
                 rate=x.rate, value=x.value, gst_rate=x.gst_rate,
-                is_contra=x.is_contra,
+                cess_rate=x.cess_rate, is_contra=x.is_contra,
                 offsets_item_line_id=x.offsets_item_line_id)
                 for i, x in enumerate(items or [], start=1)])
         if gst is not None:
@@ -2012,10 +2013,12 @@ class SqlStockGroupRepo:
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                parent_id: Optional[uuid.UUID], name: str,
                hsn_sac: Optional[str], gst_rate: Optional[Decimal],
-               created_by: Optional[uuid.UUID]) -> dto.StockGroup:
+               created_by: Optional[uuid.UUID],
+               cess_rate: Optional[Decimal] = None) -> dto.StockGroup:
         x = m.StockGroup(org_id=org_id, company_id=company_id,
                          parent_id=parent_id, name=name, hsn_sac=hsn_sac,
-                         gst_rate=gst_rate, created_by=created_by)
+                         gst_rate=gst_rate, created_by=created_by,
+                         cess_rate=cess_rate)
         self._save(x, {})
         self._s.refresh(x)
         return _stock_group(x)
@@ -2087,11 +2090,12 @@ class SqlStockRepo:
                     name: str, unit: str, hsn_sac: Optional[str],
                     gst_rate: Decimal, reorder_level: Optional[Decimal],
                     created_by: Optional[uuid.UUID],
-                    group_id: Optional[uuid.UUID] = None) -> dto.StockItem:
+                    group_id: Optional[uuid.UUID] = None,
+                    cess_rate: Optional[Decimal] = None) -> dto.StockItem:
         x = m.StockItem(org_id=org_id, company_id=company_id, name=name,
                         unit=unit, hsn_sac=hsn_sac, gst_rate=gst_rate,
                         reorder_level=reorder_level, created_by=created_by,
-                        group_id=group_id)
+                        group_id=group_id, cess_rate=cess_rate)
         self._flush_named(x, name)
         self._s.refresh(x)
         return _stock_item(x)
