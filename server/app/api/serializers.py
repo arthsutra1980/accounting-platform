@@ -89,7 +89,8 @@ def voucher_dict(v: dto.Voucher) -> dict:
             "original_invoice_no": v.original_invoice_no,
             "original_invoice_date": (v.original_invoice_date.isoformat()
                                       if v.original_invoice_date else None),
-            "note_reason": v.note_reason}
+            "note_reason": v.note_reason,
+            "reverse_charge": bool(v.reverse_charge)}
 
 
 def voucher_item_dict(x: dto.VoucherItemLine) -> dict:

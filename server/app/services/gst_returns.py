@@ -187,7 +187,11 @@ def load(ports: GstPorts, company_id: uuid.UUID,
             original_invoice_date=v.original_invoice_date,
             original=original, invoice_value=_value(v, ledgers),
             lines=_lines(v),
-            item_names={k: tuple(sorted(s)) for k, s in names.items()}))
+            item_names={k: tuple(sorted(s)) for k, s in names.items()},
+            reverse_charge=bool(v.reverse_charge),
+            party_reverse_charge_default=bool(
+                party.reverse_charge_default) if party is not None
+            else False))
     return Loaded(company=company, period=period,
                   selection=gr.select(rows, period))
 

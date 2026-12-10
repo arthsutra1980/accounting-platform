@@ -78,6 +78,18 @@ _NOTES = {
 }
 
 
+# Under inward reverse charge (plan 0018 E-C3) the supplier is owed the taxable
+# value only; we owe the tax to the government and claim it as input credit.
+_NOTES_RCM = {
+    "purchase": ("Reverse charge: the supplier is owed the taxable value only. "
+                 "GST is payable by you (Output GST (RCM)) and claimable as "
+                 "input credit (Input GST (RCM)) once paid."),
+    "debit_note": ("Reverse charge: the supplier is owed less by the taxable "
+                   "value. The RCM tax payable and its input credit are both "
+                   "reduced."),
+}
+
+
 class EntryError(ValueError):
     """An intent that cannot be composed (→ 422; the message names the field)."""
 
@@ -131,6 +143,9 @@ class EntryIntent:
     original_invoice_no: Optional[str] = None
     original_invoice_date: Optional[date_t] = None
     note_reason: Optional[str] = None
+    # plan 0018 E-C3: inward reverse charge as sent (None = omitted: a purchase
+    # takes the supplier's default, a debit note its invoice's)
+    reverse_charge: Optional[bool] = None
 
     @property
     def has_items(self) -> bool:
@@ -199,6 +214,7 @@ class LedgerFact:
     is_control: bool = False      # SUNDRY_DEBTORS / SUNDRY_CREDITORS: never a party
     gstin: str = ""               # the linked party's GSTIN, if any (plan 0018)
     registration_type: str = ""   # the linked party's registration type
+    reverse_charge_default: bool = False  # the supplier's RCM default (E-C1)
 
 
 @dataclass(frozen=True)
@@ -223,6 +239,9 @@ class EntryFacts:
     # plan 0018 B: the invoice a note is against (with what live notes used)
     original: Optional[nt.OriginalFacts] = None
     stock_enabled: bool = True
+    # plan 0018 E-C2: on-demand system ledgers (RCM / cess heads) the company
+    # does not have yet, code → the name they will be created with
+    system_names: Mapping[str, str] = field(default_factory=dict)
 
 
 def nominal_spec_for(etype: str, rate: Decimal) -> coa.NominalSpec:
@@ -414,6 +433,27 @@ def _parse_note_fields(raw: Mapping[str, Any], etype: str,
     return out
 
 
+RCM_ON_SALES = "reverse charge on sales is not supported"
+RCM_DEBIT_NOTE = "a debit note follows its invoice's reverse charge"
+RCM_SUPPLIER_WARNING = "this supplier is usually under reverse charge"
+
+
+def _parse_reverse_charge(raw: Mapping[str, Any], etype: str
+                          ) -> Optional[bool]:
+    """E-C3: ``reverse_charge`` is a bool; ``true`` on sales / a credit note is
+    refused (outward RCM is a logged gap); ignored for non-GST types."""
+    v = raw.get("reverse_charge")
+    if v is None or etype not in ("sales", "purchase", *NOTE_TYPES):
+        return None
+    if not isinstance(v, bool):
+        raise EntryError("reverse_charge must be true or false")
+    if gd.direction(etype) == "sales":
+        if v:
+            raise EntryError(RCM_ON_SALES)
+        return None
+    return v
+
+
 def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
     """Validate a raw EntryIntent body by type (contract C4). Raises
     ``EntryError``. Fields irrelevant to the type are ignored."""
@@ -434,6 +474,7 @@ def parse_intent(raw: Mapping[str, Any]) -> EntryIntent:
                   **parse_identity(raw, etype, entry_date))
     if etype in NOTE_TYPES:
         common.update(_parse_note_fields(raw, etype, entry_date))
+    common["reverse_charge"] = _parse_reverse_charge(raw, etype)
 
     if etype in ("sales", "purchase", *NOTE_TYPES) and \
             raw.get("items") is not None:
@@ -536,44 +577,96 @@ def tax_split(intent: EntryIntent, company_state: str, party_state: str) -> str:
     return SPLIT_CGST_SGST if company_state == party_state else SPLIT_IGST
 
 
-def compute_tax(taxable: Decimal, rate: Decimal, split: str) -> dict:
-    """C6: the per-line HALF_UP tax, whole-rupee total and signed round-off."""
+def _totals(taxable: Decimal, taxes: Decimal, rcm: bool = False
+            ) -> tuple:
+    """(exact, invoice_total, round_off): C6 whole-rupee total of what the
+    party is owed — taxable + taxes, or taxable only under reverse charge
+    (E-C3: the recipient pays the tax to the government, not the supplier)."""
+    exact = quantize_money(taxable + (ZERO if rcm else taxes))
+    total = round_to_rupee(exact)
+    return exact, total, quantize_money(total - exact)
+
+
+def compute_tax(taxable: Decimal, rate: Decimal, split: str,
+                rcm: bool = False) -> dict:
+    """C6: the per-line HALF_UP tax, whole-rupee total and signed round-off
+    (``rcm``: the total is of the taxable value only)."""
     cgst = sgst = igst = ZERO
     if split == SPLIT_CGST_SGST:
         cgst = quantize_money(taxable * rate / Decimal(200))
         sgst = cgst
     else:
         igst = quantize_money(taxable * rate / Decimal(100))
-    exact = quantize_money(taxable + cgst + sgst + igst)
-    total = round_to_rupee(exact)
+    exact, total, ro = _totals(taxable, cgst + sgst + igst, rcm)
     return {"split": split, "cgst": cgst, "sgst": sgst, "igst": igst,
-            "exact": exact, "round_off": quantize_money(total - exact),
-            "invoice_total": total}
+            "exact": exact, "round_off": ro, "invoice_total": total}
+
+
+_HEAD_KEYS = ("cgst", "sgst", "igst")
+
+
+def _sys_line(facts: EntryFacts, code: str, role: str, **side) -> dict:
+    """A line on a system ledger by code; an on-demand one (E-C2) the company
+    does not have yet is listed with ``will_create: true``."""
+    fact = facts.system.get(code)
+    if fact is not None:
+        return _line(fact, fact.name, role, **side)
+    spec = coa.ON_DEMAND_LEDGERS.get(code)
+    if spec is None:
+        raise LookupError(f"system ledger {code} is not seeded for this company")
+    return _line(None, facts.system_names.get(code) or spec.name, role, **side)
+
+
+def _tax_lines(intent: EntryIntent, facts: EntryFacts, tax: Mapping,
+               rcm: bool) -> List[dict]:
+    """The tax head lines. Forward charge: Output heads credited (sales) /
+    Input heads debited (purchase), mirrored for a note. Reverse charge
+    (purchase / its debit note, E-C3): each head Dr ``INPUT_*_RCM`` and Cr
+    ``OUTPUT_*_RCM`` (a debit note the other way round)."""
+    on_debit = intent.party_on_debit
+    if not rcm:
+        prefix = "OUTPUT_" if intent.direction == "sales" else "INPUT_"
+        out = []
+        for key in _HEAD_KEYS:
+            amt = tax[key]
+            if amt == ZERO:
+                continue
+            side = {"credit": amt} if on_debit else {"debit": amt}
+            out.append(_sys_line(facts, prefix + key.upper(), "tax", **side))
+        return out
+    ins, outs = [], []
+    for key in _HEAD_KEYS:
+        amt = tax[key]
+        if amt == ZERO:
+            continue
+        head = key.upper()
+        in_side = {"credit": amt} if on_debit else {"debit": amt}
+        out_side = {"debit": amt} if on_debit else {"credit": amt}
+        ins.append(_sys_line(facts, f"INPUT_{head}_RCM", "tax", **in_side))
+        outs.append(_sys_line(facts, f"OUTPUT_{head}_RCM", "tax", **out_side))
+    return ins + outs
+
+
+def _round_off_lines(facts: EntryFacts, ro: Decimal,
+                     on_debit: bool) -> List[dict]:
+    if ro == ZERO:
+        return []
+    fact = _system(facts, coa.CODE_ROUND_OFF)
+    # Sales: +ve → Cr, -ve → Dr. Purchase: the mirror image.
+    credit_side = (ro > ZERO) if on_debit else (ro < ZERO)
+    side = {"credit": abs(ro)} if credit_side else {"debit": abs(ro)}
+    return [_line(fact, fact.name, "round_off", **side)]
 
 
 def _invoice_lines(intent: EntryIntent, facts: EntryFacts,
-                   party: LedgerFact, tax: dict) -> List[dict]:
+                   party: LedgerFact, tax: dict, rcm: bool = False
+                   ) -> List[dict]:
     # ``sales`` = the party is debited (sales invoice, debit note); the tax
     # heads are Output for the sales side (sales, credit note), else Input.
     sales = intent.party_on_debit
     taxable = intent.taxable_value
-    prefix = "OUTPUT_" if intent.direction == "sales" else "INPUT_"
-    tax_lines: List[dict] = []
-    for key in ("cgst", "sgst", "igst"):
-        amt = tax[key]
-        if amt == ZERO:
-            continue
-        fact = _system(facts, prefix + key.upper())
-        side = {"credit": amt} if sales else {"debit": amt}
-        tax_lines.append(_line(fact, fact.name, "tax", **side))
-    ro = tax["round_off"]
-    ro_lines: List[dict] = []
-    if ro != ZERO:
-        fact = _system(facts, coa.CODE_ROUND_OFF)
-        # Sales: +ve → Cr, -ve → Dr. Purchase: the mirror image.
-        credit_side = (ro > ZERO) if sales else (ro < ZERO)
-        side = {"credit": abs(ro)} if credit_side else {"debit": abs(ro)}
-        ro_lines.append(_line(fact, fact.name, "round_off", **side))
+    tax_lines = _tax_lines(intent, facts, tax, rcm)
+    ro_lines = _round_off_lines(facts, tax["round_off"], sales)
     nominal_name = facts.nominal.name if facts.nominal else facts.nominal_name
     total = tax["invoice_total"]
     if sales:
@@ -598,7 +691,7 @@ def item_rate(intent_line: ItemIntent, facts: EntryFacts) -> Decimal:
 
 
 def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
-                  split: str):
+                  split: str, rcm: bool = False):
     """Plan 0012 S5: per line taxable = q(qty × rate), tax per line (C6), sums
     per head, one nominal per distinct GST rate (ascending), round-off on the
     total. Returns (lines, tax, items). ``sales`` = the party is debited."""
@@ -607,9 +700,11 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
     calcs = [sd.item_line(x.qty, x.rate, item_rate(x, facts), intra)
              for x in intent.items]
     tot = sd.item_totals(calcs)
-    if tot["invoice_total"] > _MAX_MONEY:
+    _exact, inv_total, ro = _totals(
+        tot["taxable"], tot["cgst"] + tot["sgst"] + tot["igst"], rcm)
+    if inv_total > _MAX_MONEY:
         raise EntryError("items: the invoice total is too large")
-    if tot["invoice_total"] == ZERO:
+    if inv_total == ZERO:
         raise EntryError("items are too small: the invoice total rounds to 0.00")
     nominal_lines = []
     for rate, taxable in tot["by_rate"]:
@@ -620,23 +715,9 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
         side = {"credit": taxable} if sales else {"debit": taxable}
         nominal_lines.append(_line(fact, name, "nominal", **side))
     tax = {"cgst": tot["cgst"], "sgst": tot["sgst"], "igst": tot["igst"],
-           "round_off": tot["round_off"],
-           "invoice_total": tot["invoice_total"]}
-    prefix = "OUTPUT_" if intent.direction == "sales" else "INPUT_"
-    tax_lines = []
-    for key in ("cgst", "sgst", "igst"):
-        if tax[key] == ZERO:
-            continue
-        fact = _system(facts, prefix + key.upper())
-        side = {"credit": tax[key]} if sales else {"debit": tax[key]}
-        tax_lines.append(_line(fact, fact.name, "tax", **side))
-    ro = tax["round_off"]
-    ro_lines = []
-    if ro != ZERO:
-        fact = _system(facts, coa.CODE_ROUND_OFF)
-        credit_side = (ro > ZERO) if sales else (ro < ZERO)
-        side = {"credit": abs(ro)} if credit_side else {"debit": abs(ro)}
-        ro_lines.append(_line(fact, fact.name, "round_off", **side))
+           "round_off": ro, "invoice_total": inv_total}
+    tax_lines = _tax_lines(intent, facts, tax, rcm)
+    ro_lines = _round_off_lines(facts, ro, sales)
     total = tax["invoice_total"]
     if sales:
         lines = ([_line(party, party.name, "party", debit=total)]
@@ -660,6 +741,25 @@ def _item_invoice(intent: EntryIntent, facts: EntryFacts, party: LedgerFact,
                         cgst=c.cgst, sgst=c.sgst, igst=c.igst)
              for x, c in zip(intent.items, calcs)]
     return lines, tax_out, items, taxes
+
+
+def reverse_charge_of(intent: EntryIntent, facts: EntryFacts,
+                      party: LedgerFact) -> bool:
+    """E-C3: whether the entry is under inward reverse charge. Purchase: as
+    sent, else the supplier's default. Debit note against an invoice in the
+    books: always that invoice's (a different value sent → 422); one without
+    an original in the books is treated as a purchase. Sales side: never."""
+    if intent.direction != "purchase":
+        return False
+    orig = facts.original
+    if intent.type == "debit_note" and orig is not None:
+        if (intent.reverse_charge is not None
+                and intent.reverse_charge != orig.reverse_charge):
+            raise EntryError(RCM_DEBIT_NOTE)
+        return orig.reverse_charge
+    if intent.reverse_charge is not None:
+        return intent.reverse_charge
+    return bool(party.reverse_charge_default)
 
 
 def party_registered(party: Optional[LedgerFact]) -> bool:
@@ -713,7 +813,7 @@ def _check_note(intent: EntryIntent, facts: EntryFacts) -> None:
 
 
 def _clamp_to_left(tax: dict, intent: EntryIntent,
-                   orig: nt.OriginalFacts) -> dict:
+                   orig: nt.OriginalFacts, rcm: bool = False) -> dict:
     """A note that credits all the taxable value left at its rate may not
     claim more tax than is left (see ``notes.clamp_final_tax``); the invoice
     total and round-off follow."""
@@ -724,10 +824,9 @@ def _clamp_to_left(tax: dict, intent: EntryIntent,
         rem, intent.taxable_value, tax["cgst"], tax["sgst"], tax["igst"])
     if (cgst, sgst, igst) == (tax["cgst"], tax["sgst"], tax["igst"]):
         return tax
-    exact = quantize_money(intent.taxable_value + cgst + sgst + igst)
-    total = round_to_rupee(exact)
+    exact, total, ro = _totals(intent.taxable_value, cgst + sgst + igst, rcm)
     return {**tax, "cgst": cgst, "sgst": sgst, "igst": igst, "exact": exact,
-            "round_off": quantize_money(total - exact), "invoice_total": total}
+            "round_off": ro, "invoice_total": total}
 
 
 def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
@@ -747,29 +846,32 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
     items_out: List[dict] = []
     gst_lines: List[gd.GstLine] = []
     party: Optional[LedgerFact] = None
+    rcm = False
     if intent.has_items:
         party = _require_kind(facts, "party", "party_ledger_id",
                               (_PARTY_KIND[intent.type],))
+        rcm = reverse_charge_of(intent, facts, party)
         split = (orig.split if orig is not None else
                  tax_split(intent, facts.company_state_code, party.state_code))
         lines, tax_out, items_out, item_taxes = _item_invoice(
-            intent, facts, party, split)
+            intent, facts, party, split, rcm)
         gst_lines = gd.build_gst_lines(items=item_taxes)
-        note = _NOTES[intent.type]
+        note = _NOTES_RCM[intent.type] if rcm else _NOTES[intent.type]
     elif intent.is_gst_doc:
         party = _require_kind(facts, "party", "party_ledger_id",
                               (_PARTY_KIND[intent.type],))
+        rcm = reverse_charge_of(intent, facts, party)
         split = (orig.split if orig is not None else
                  tax_split(intent, facts.company_state_code, party.state_code))
-        tax = compute_tax(intent.taxable_value, intent.gst_rate, split)
+        tax = compute_tax(intent.taxable_value, intent.gst_rate, split, rcm)
         if orig is not None and intent.gst_rate in orig.rates:
-            tax = _clamp_to_left(tax, intent, orig)
+            tax = _clamp_to_left(tax, intent, orig, rcm)
         if tax["invoice_total"] == ZERO:
             # e.g. 0.01 at 0%: the whole-rupee total is 0, leaving a 0/0 party
             # line that can never be posted.
             raise EntryError(
                 "taxable_value is too small: the invoice total rounds to 0.00")
-        lines = _invoice_lines(intent, facts, party, tax)
+        lines = _invoice_lines(intent, facts, party, tax, rcm)
         gst_lines = gd.build_gst_lines(
             taxable=intent.taxable_value, gst_rate=intent.gst_rate,
             cgst=tax["cgst"], sgst=tax["sgst"], igst=tax["igst"])
@@ -777,7 +879,7 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
                    "sgst": _m(tax["sgst"]), "igst": _m(tax["igst"]),
                    "round_off": _m(tax["round_off"]),
                    "invoice_total": _m(tax["invoice_total"])}
-        note = _NOTES[intent.type]
+        note = _NOTES_RCM[intent.type] if rcm else _NOTES[intent.type]
     else:
         cash_bank = _require_kind(facts, "cash_bank", "cash_bank_ledger_id",
                                   _CASH_BANK_KINDS)
@@ -812,11 +914,16 @@ def compose(intent: EntryIntent, facts: EntryFacts) -> dict:
                    "place_of_supply_name": (config.STATE_CODES.get(pos)
                                             if pos else None),
                    "party_gstin": party.gstin or None,
+                   "reverse_charge": rcm,
                    "lines": [gd.line_dict(x) for x in gst_lines]}
+        tax_out["reverse_charge"] = rcm
         warnings = gst_warnings(
             intent, party, pos,
             orig.invoice_date if orig is not None
             else intent.original_invoice_date)
+        if (intent.type == "purchase" and party.reverse_charge_default
+                and intent.reverse_charge is False):
+            warnings.append(RCM_SUPPLIER_WARNING)
 
     total_debit = quantize_money(sum((Decimal(x["debit"]) for x in lines), ZERO))
     total_credit = quantize_money(sum((Decimal(x["credit"]) for x in lines), ZERO))

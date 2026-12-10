@@ -127,3 +127,40 @@ def resolve_sales_nominal(*, org_id: uuid.UUID, company_id: uuid.UUID,
     """The "Sales GST {rate}%" / "Sales exempted" ledger, find-or-create."""
     return _resolve_nominal(org_id, company_id, groups, ledgers,
                             coa.sales_nominal(rate))
+
+
+def resolve_system_ledger(*, org_id: uuid.UUID, company_id: uuid.UUID,
+                          code: str, groups: AccountGroupRepo,
+                          ledgers: LedgerRepo) -> dto.Ledger:
+    """Find-or-create an on-demand system ledger (plan 0018 E-C2: the RCM and
+    cess heads) by its stable code. A non-system ledger already holding the
+    name is never adopted: the system one takes ``alt_name`` ("<name> (GST)").
+    Raises ``LookupError`` when both names are taken or the group is missing."""
+    existing = ledgers.find_by_code(company_id, code)
+    if existing is not None:
+        return existing
+    spec = coa.ON_DEMAND_LEDGERS[code]
+    name = system_ledger_name(company_id, code, ledgers)
+    if name is None:
+        raise LookupError(
+            f"ledgers named {spec.name!r} and {spec.alt_name!r} already "
+            f"exist; rename one so the system ledger can be created")
+    group = groups.find_by_name(company_id, spec.group)
+    if group is None:
+        raise LookupError(
+            f"account group {spec.group!r} is not seeded for this company")
+    return ledgers.create(
+        org_id=org_id, company_id=company_id, account_group_id=group.id,
+        name=name, code=code, is_system=True)
+
+
+def system_ledger_name(company_id: uuid.UUID, code: str,
+                       ledgers: LedgerRepo):
+    """The name an on-demand system ledger will be created with (its own
+    name, else "<name> (GST)" when a ledger already holds it; None when both
+    are taken)."""
+    spec = coa.ON_DEMAND_LEDGERS[code]
+    for name in (spec.name, spec.alt_name):
+        if ledgers.find_by_name(company_id, name) is None:
+            return name
+    return None

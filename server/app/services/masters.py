@@ -102,6 +102,7 @@ def party_row(party: dto.Party, ledger: dto.Ledger, *, side: str,
         "pan": _blank_none(party.pan), "address": _blank_none(party.address),
         "pincode": _blank_none(party.pincode),
         "registration_type": party.registration_type,
+        "reverse_charge_default": bool(party.reverse_charge_default),
         "closing_net": lb.fmt_net(net), "position": position(side, net),
         "can_delete": not usage.has_entries and not usage.has_lines,
     }
@@ -422,6 +423,7 @@ MSG_PARTY_IN_USE = "This party is in use, so it can't be deleted"
 def _snapshot(p: dto.Party, ledger: Optional[dto.Ledger]) -> dict:
     out = {k: getattr(p, k) for k in PARTY_FIELDS}
     out["party_type"] = p.party_type
+    out["reverse_charge_default"] = bool(p.reverse_charge_default)
     out["ledger_id"] = str(ledger.id) if ledger else None
     return out
 
@@ -455,6 +457,20 @@ def _gstin_holder_conflict(parties: PartyRepo, company_id: uuid.UUID,
             ledger_service.gstin_taken_message(gstin, holder.name))
 
 
+def _pop_rcm_default(body):
+    """Split ``reverse_charge_default`` (a bool, plan 0018 E-C4) off a party
+    body, whose other fields are strings: (rest, value or None)."""
+    if not isinstance(body, dict) or "reverse_charge_default" not in body:
+        return body, None
+    rest = dict(body)
+    value = rest.pop("reverse_charge_default")
+    if value is None:
+        return rest, None
+    if not isinstance(value, bool):
+        raise MastersInputError("reverse_charge_default must be true or false")
+    return rest, value
+
+
 # --- M5 --------------------------------------------------------------------------------
 def create_party(body, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  actor_user_id: Optional[uuid.UUID], ledgers: LedgerRepo,
@@ -463,6 +479,7 @@ def create_party(body, *, org_id: uuid.UUID, company_id: uuid.UUID,
                  fy: Optional[dto.FinancialYear]) -> dict:
     """M5: a customer/supplier party + its ledger (via the C3 service).
     Returns the M2 row. Audited once as ``party.create``."""
+    body, rcm_default = _pop_rcm_default(body)
     fields = parse_body(body, ("party_type",) + PARTY_FIELDS)
     party_type = fields.get("party_type", "").strip()
     if party_type not in PARTY_TYPES:
@@ -490,7 +507,10 @@ def create_party(body, *, org_id: uuid.UUID, company_id: uuid.UUID,
                 kind=party_type, name=name, gstin=gstin, state_code=state,
                 pan=fields.get("pan"), address=fields.get("address"),
                 pincode=fields.get("pincode"),
-                registration_type=fields.get("registration_type")),
+                registration_type=fields.get("registration_type"),
+                reverse_charge_default=(bool(rcm_default)
+                                        if party_type == SIDE_SUPPLIER
+                                        else False)),
             org_id=org_id, company_id=company_id, actor_user_id=actor_user_id,
             groups=groups, ledgers=ledgers, parties=parties,
             audit_repo=audit_repo, audit=False)
@@ -551,6 +571,7 @@ def update_party(party_id: uuid.UUID, body, *, company_id: uuid.UUID,
     party = company_party(parties, company_id, party_id)
     if isinstance(body, dict) and "party_type" in body:
         raise MastersInputError("party_type can't be changed")
+    body, rcm_default = _pop_rcm_default(body)
     fields = parse_body(body, PARTY_FIELDS)
     ledger = ledgers.find_by_party(party.id)
     if ledger is None:                # not listed by M2, so not editable here
@@ -568,6 +589,8 @@ def update_party(party_id: uuid.UUID, body, *, company_id: uuid.UUID,
             wanted["pincode"] = pf.clean_pincode(fields["pincode"]) or None
         if "address" in fields:
             wanted["address"] = fields["address"].strip() or None
+        if rcm_default is not None and party.party_type == SIDE_SUPPLIER:
+            wanted["reverse_charge_default"] = rcm_default
     except pf.FieldError as exc:
         raise MastersInputError(str(exc)) from exc
 

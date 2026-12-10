@@ -138,7 +138,8 @@ def create_ledger(body: LedgerCreateIn, session: WriteCtx,
             ledger_service.NewLedger(
                 kind=body.kind, name=body.name,
                 account_group_id=body.account_group_id, gstin=body.gstin,
-                state_code=body.state_code),
+                state_code=body.state_code,
+                reverse_charge_default=body.reverse_charge_default),
             org_id=session.active_org_id, company_id=company_id,
             actor_user_id=session.user_id, groups=group_repo,
             ledgers=ledger_repo, parties=party_repo, audit_repo=audit_repo)

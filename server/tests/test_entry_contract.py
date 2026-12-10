@@ -21,7 +21,8 @@ CONTRACT_VERSION = 2   # v2 = plan 0010 K11 (kinds) + K9 (balance_checks)
 
 # --- C1 / C2 / C3 / C4 / C5 key sets -----------------------------------------
 C1_LEDGER_KEYS = {"id", "account_group_id", "party_id", "name", "code",
-                  "is_system", "group_name", "nature", "kind"}
+                  "is_system", "group_name", "nature", "kind",
+                  "reverse_charge_default"}                  # plan 0018 E-C4
 C1_NATURES = {"asset", "liability", "equity", "income", "expense"}
 # Contract v2 (plan 0010 K11): + purchase, sales.
 C1_KINDS = {"cash", "bank", "customer", "supplier", "expense", "income", "tax",
@@ -29,7 +30,8 @@ C1_KINDS = {"cash", "bank", "customer", "supplier", "expense", "income", "tax",
 C2_GROUP_KEYS = {"id", "parent_id", "name", "nature", "is_system",
                  # plan 0015 G1 (additive)
                  "ledger_count", "child_count", "used", "locked_children"}
-C3_REQUEST_KEYS = {"kind", "name", "account_group_id", "gstin", "state_code"}
+C3_REQUEST_KEYS = {"kind", "name", "account_group_id", "gstin", "state_code",
+                   "reverse_charge_default"}          # plan 0018 E-C4
 C3_KINDS = {"bank", "expense", "customer", "supplier"}
 C4_REQUEST_KEYS = {"type", "fy_id", "date", "narration", "party_ledger_id",
                    "taxable_value", "gst_rate", "place_of_supply", "amount",
@@ -38,7 +40,8 @@ C4_REQUEST_KEYS = {"type", "fy_id", "date", "narration", "party_ledger_id",
                    "party_invoice_no", "party_invoice_date",
                    "external_invoice_no",        # plan 0018 A-C1
                    "against_voucher_id", "original_invoice_no",
-                   "original_invoice_date", "note_reason"}   # plan 0018 B-C3
+                   "original_invoice_date", "note_reason",   # plan 0018 B-C3
+                   "reverse_charge", "cess_rate"}            # plan 0018 E-C3
 # Contract v2 (plan 0010 K9): + balance_checks.
 C4_PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date",
                    "lines", "total_debit", "total_credit", "balanced", "tax",
@@ -47,7 +50,8 @@ C4_PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date",
                    "gst", "gst_warnings"}        # plan 0018 A-C1
 C4_LINE_KEYS = {"ledger_id", "ledger_name", "role", "debit", "credit",
                 "will_create"}
-C4_TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total"}
+C4_TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total",
+               "reverse_charge"}                 # plan 0018 E-C3
 C4_ROLES = {"party", "nominal", "tax", "round_off", "cash_bank", "expense"}
 C4_RATES = {"0", "0.25", "3", "5", "12", "18", "28", "40"}
 C5_VOUCHER_KEYS = {"id", "fy_id", "voucher_type_id", "number", "date", "status",
@@ -62,7 +66,8 @@ C5_VOUCHER_KEYS = {"id", "fy_id", "voucher_type_id", "number", "date", "status",
                    "invoice_no",                 # plan 0018 A-C4
                    "against_voucher_id", "against_voucher_number",
                    "original_invoice_no", "original_invoice_date",
-                   "note_reason"}                # plan 0018 B-C6
+                   "note_reason",                # plan 0018 B-C6
+                   "reverse_charge"}             # plan 0018 E-C5
 
 
 def test_request_schemas_and_enums_are_pinned():
@@ -154,7 +159,8 @@ def test_c6_fixture_sales_inter():
     p = compose(i, _facts(_PARTY, i.nominal_spec().name))
     assert p["tax"] == {"split": "igst", "cgst": "0.00", "sgst": "0.00",
                         "igst": "1800.00", "round_off": "0.00",
-                        "invoice_total": "11800.00"}
+                        "invoice_total": "11800.00",
+                        "reverse_charge": False}
     assert _sides(p) == [("party", "11800.00", "0.00"),
                          ("nominal", "0.00", "10000.00"),
                          ("tax", "0.00", "1800.00")]
@@ -166,7 +172,8 @@ def test_c6_fixture_purchase_intra_round_off():
     p = compose(i, _facts(_SUPPLIER, i.nominal_spec().name))
     assert p["tax"] == {"split": "cgst_sgst", "cgst": "90.00", "sgst": "90.00",
                         "igst": "0.00", "round_off": "0.01",
-                        "invoice_total": "1180.00"}
+                        "invoice_total": "1180.00",
+                        "reverse_charge": False}
     assert _sides(p) == [("nominal", "999.99", "0.00"),
                          ("tax", "90.00", "0.00"), ("tax", "90.00", "0.00"),
                          ("round_off", "0.01", "0.00"),

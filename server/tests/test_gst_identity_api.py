@@ -53,7 +53,7 @@ def test_preview_gst_block_and_warnings(client):
     p = _preview(client, _purchase_reg(fy, ids))
     assert p["gst"] == {
         "place_of_supply": "27", "place_of_supply_name": "Maharashtra",
-        "party_gstin": GSTIN_B,
+        "party_gstin": GSTIN_B, "reverse_charge": False,
         "lines": [{"line_no": 1, "hsn_sac": None, "gst_rate": "18",
                    "taxable_value": "1000.00", "igst": "180.00",
                    "cgst": "0.00", "sgst": "0.00", "cess": "0.00",

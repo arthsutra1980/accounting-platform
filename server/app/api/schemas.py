@@ -263,6 +263,8 @@ class LedgerCreateIn(BaseModel):
     account_group_id: Optional[str] = None
     gstin: Optional[str] = None
     state_code: Optional[str] = None
+    # plan 0018 E-C4 (kind supplier; a bool, checked by the service)
+    reverse_charge_default: Any = None
 
 
 class EntryIntentIn(BaseModel):
@@ -294,3 +296,6 @@ class EntryIntentIn(BaseModel):
     original_invoice_no: Any = None
     original_invoice_date: Any = None
     note_reason: Any = None
+    # plan 0018 E-C3: inward reverse charge; cess (validated in parse_intent)
+    reverse_charge: Any = None
+    cess_rate: Any = None

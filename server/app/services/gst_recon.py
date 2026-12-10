@@ -81,7 +81,8 @@ def _book(v: dto.Voucher, ledgers, parties) -> g.BookDoc:
         lines=tuple(g.Line(rate=x.gst_rate, taxable=x.taxable_value,
                            igst=x.igst, cgst=x.cgst, sgst=x.sgst,
                            cess=x.cess or Decimal("0.00"))
-                    for x in v.gst_lines))
+                    for x in v.gst_lines),
+        reverse_charge=bool(v.reverse_charge))
 
 
 def _is_live_book(v: dto.Voucher, contra_ids) -> bool:
@@ -298,7 +299,8 @@ def book_dict(b: Optional[g.BookDoc]) -> Optional[dict]:
         return None
     return {"voucher_id": b.voucher_id, "type": b.nature, "number": b.number,
             "date": b.date, "party_name": b.party_name, "gstin": b.gstin,
-            "invoice_no": b.invoice_no, "lines": _lines(b.lines)}
+            "invoice_no": b.invoice_no, "lines": _lines(b.lines),
+            "reverse_charge": b.reverse_charge}
 
 
 def item_dict(r: g.Result, loaded: Loaded) -> dict:
@@ -448,7 +450,9 @@ def eligible_for_3b(ports: ReconPorts, company_id: uuid.UUID,
     run = ports.recon_repo.latest_ready_run(company_id, period.key)
     if run is None:
         raise ReconRefused("No reconciliation run for this period")
-    return run, summary(load(ports, run))["eligible"]
+    loaded = load(ports, run)
+    return run, g.summary(loaded.results, loaded.states, loaded.linked,
+                          forward_only=True)["eligible"]
 
 
 # --- Excel (D-C6 GET /runs/{id}.xlsx) -----------------------------------------------------

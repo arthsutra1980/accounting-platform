@@ -32,6 +32,7 @@ _GST_BACKFILL = "d7f3b6a1c8e2"  # plan 0018 A5 GST backfill (data)
 _NOTES = "e9b3d5f7a2c4"         # plan 0018 B1 credit / debit notes
 _GST_FREQ = "f2c8a4d6e1b9"      # plan 0018 C1 companies.gst_filing_frequency
 _RECON = "b7d4e2a9c6f1"         # plan 0018 D1 GST reconciliation runs
+_RCM = "c3e7a1f9d2b4"           # plan 0018 E1 reverse charge
 
 
 def _tenant_ids():
@@ -80,7 +81,8 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_RECON]
+    assert scripts.get_heads() == [_RCM]
+    assert scripts.get_revision(_RCM).down_revision == _RECON
     assert scripts.get_revision(_RECON).down_revision == _GST_FREQ
     assert scripts.get_revision(_GST_FREQ).down_revision == _NOTES
     assert scripts.get_revision(_NOTES).down_revision == _GST_BACKFILL

@@ -55,6 +55,10 @@ PURCHASE_WITHOUT_INVOICE_NO = "purchase_without_invoice_no"
 REGISTERED_WITHOUT_GSTIN = "registered_party_without_gstin"
 REVERSED_LATER = "reversed_later"
 MISSING_HSN = "missing_hsn"
+# plan 0018 E-C7: a purchase / debit note from a supplier who is usually under
+# reverse charge, booked under forward charge (also every OCR draft of one,
+# E-C6 — the bridge does not compose RCM)
+RCM_SUPPLIER_FORWARD = "rcm_supplier_forward_charge"
 INCLUDED = "included"
 EXCLUDED = "excluded"
 
@@ -219,6 +223,9 @@ class GstVoucher:
     # (hsn, rate) → stock item names on the voucher, for the HSN description
     item_names: Mapping[Tuple[Optional[str], Decimal], Tuple[str, ...]] = \
         field(default_factory=dict)
+    # plan 0018 E: inward reverse charge, and the supplier's RCM default
+    reverse_charge: bool = False
+    party_reverse_charge_default: bool = False
 
     @property
     def doc_no(self) -> Optional[str]:
@@ -339,6 +346,14 @@ def _exceptions_for(v: GstVoucher, treatment: str) -> List[Exception_]:
             f"{_label(v)} was reversed in a later period "
             f"({v.reversal_date.isoformat()}) — use a credit/debit note for "
             f"GST", treatment))
+    if (v.nature in INWARD and v.party_reverse_charge_default
+            and not v.reverse_charge):
+        out.append(Exception_(
+            v, RCM_SUPPLIER_FORWARD,
+            f"{v.party_name or 'The supplier'} on {_label(v)} is usually "
+            f"under reverse charge, but {_label(v)} is booked under forward "
+            f"charge — re-enter it under reverse charge if the supply is",
+            treatment))
     if v.nature in OUTWARD and any(not ln.hsn for ln in v.lines):
         out.append(Exception_(
             v, MISSING_HSN,
@@ -577,13 +592,22 @@ def _section_total(rows: Iterable[Mapping]) -> Dict[str, Decimal]:
 def gstr3b(sel: Selection, *, company_state: str,
            itc: Optional[Mapping[str, Decimal]] = None) -> dict:
     """The 3B summary from books. 3.1(a) outward taxable (rate > 0) net of
-    credit notes; 3.1(c) 0% outward net; 4A(5) ITC from purchases net of debit
-    notes (``itc_basis = books``); 5 0% inward by supply type; 6.1 set-off.
+    credit notes; 3.1(c) 0% outward net; 3.1(d) inward supplies under reverse
+    charge net of their debit notes; 4A(3) the ITC on that reverse charge
+    (books); 4A(5) ITC from forward-charge purchases net of debit notes
+    (``itc_basis = books``); 5 0% inward by supply type; 6.1 set-off.
 
     ``itc`` (plan 0018 D-C7): per-head ITC to use for 4A(5) instead of the
-    books — the reconciliation's ``eligible``; ``itc_basis`` then says
-    ``reconciliation``."""
+    books — the reconciliation's ``eligible`` over non-RCM vouchers (E-C7);
+    4A(3) stays books; ``itc_basis`` then says ``reconciliation``.
+
+    E-C7: net = A(3) + A(5) − B(2) (3.1(d) is shown, never subtracted). In 6.1
+    the forward-charge liability (3.1(a)) is set off from that net credit;
+    each head's reverse-charge tax is reported apart as ``rcm`` and is always
+    paid in cash (ITC never sets it off)."""
     a, c = _zero(), ZERO
+    d = _zero()
+    a3 = {h: ZERO for h in HEADS}
     a5 = {h: ZERO for h in HEADS}
     inward = {"inter": ZERO, "intra": ZERO}
     for v in sel.included:
@@ -595,8 +619,13 @@ def gstr3b(sel: Selection, *, company_state: str,
                 else:
                     _add(a, amt, sign)
             else:
-                for h in HEADS:
-                    a5[h] = money(a5[h] + sign * amt[h])
+                if v.reverse_charge:
+                    _add(d, amt, sign)
+                    for h in HEADS:
+                        a3[h] = money(a3[h] + sign * amt[h])
+                else:
+                    for h in HEADS:
+                        a5[h] = money(a5[h] + sign * amt[h])
                 if rate == 0:
                     side = "inter" if inward_inter(v, company_state) else "intra"
                     inward[side] = money(inward[side] + sign * amt["taxable"])
@@ -604,14 +633,19 @@ def gstr3b(sel: Selection, *, company_state: str,
         a5 = {h: money(itc.get(h, ZERO)) for h in HEADS}
     zero_heads = {h: ZERO for h in HEADS}
     b2 = dict(zero_heads)
-    net = {h: money(a5[h] - b2[h]) for h in HEADS}
+    net = {h: money(a3[h] + a5[h] - b2[h]) for h in HEADS}
     liability = {h: a[h] for h in HEADS}
+    heads = set_off(liability, net)
+    for row, (h, _name) in zip(heads, _HEAD_NAMES):
+        rcm = money(d[h])
+        row["rcm"] = {"liability": rcm, "cash": max(rcm, ZERO)}
     return {
-        "3_1": {"a": a, "b": _zero(), "c": {"taxable": c}, "d": _zero(),
+        "3_1": {"a": a, "b": _zero(), "c": {"taxable": c}, "d": d,
                 "e": {"taxable": ZERO}},
-        "4": {"a5": a5, "b2": b2, "d": dict(zero_heads), "net": net},
+        "4": {"a3": a3, "a5": a5, "b2": b2, "d": dict(zero_heads),
+              "net": net},
         "5": inward,
-        "6_1": {"heads": set_off(liability, net)},
+        "6_1": {"heads": heads},
         "itc_basis": "books" if itc is None else "reconciliation",
     }
 
@@ -687,7 +721,8 @@ def register(sel: Selection, kind: str, *,
                 "date": v.date, "party_name": v.party_name,
                 "gstin": v.party_gstin, "invoice_no": v.doc_no,
                 "place_of_supply": v.place_of_supply, "rate": rate, **signed,
-                "total": money(sum(signed.values(), ZERO))})
+                "total": money(sum(signed.values(), ZERO)),
+                "reverse_charge": v.reverse_charge})
     totals = _section_total(rows)
     totals["total"] = money(sum((r["total"] for r in rows), ZERO))
     return {"rows": rows, "totals": totals}

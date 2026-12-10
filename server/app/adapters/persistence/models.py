@@ -432,6 +432,10 @@ class Party(TimestampMixin, Base):
     # Regular | Composition | Unregistered/Consumer
     registration_type: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default=text("'Regular'"))
+    # "purchases from this supplier are usually under reverse charge" — pre-ticks
+    # a purchase's reverse_charge flag (plan 0018 E-C1).
+    reverse_charge_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
 
 
 class Ledger(TimestampMixin, Base):
@@ -632,6 +636,10 @@ class Voucher(TimestampMixin, Base):
     original_invoice_date: Mapped[Optional[date]] = mapped_column(Date)
     # return | price_change | other (NULL on non-note vouchers)
     note_reason: Mapped[Optional[str]] = mapped_column(String(16))
+    # Inward reverse charge (plan 0018 E-C1): frozen once posted (trigger
+    # ``trg_vouchers_reverse_charge_frozen``).
+    reverse_charge: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
 
     lines: Mapped[list["VoucherLine"]] = relationship(
         back_populates="voucher", cascade="all, delete-orphan",

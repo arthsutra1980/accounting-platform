@@ -75,7 +75,7 @@ GSTR1_SHEETS = {
 
 REGISTER_HEADERS = ["Date", "Voucher No.", "Type", "Party", "GSTIN",
                     "Invoice No.", "Place Of Supply", "Rate", "Taxable Value",
-                    "IGST", "CGST", "SGST", "Cess", "Total"]
+                    "IGST", "CGST", "SGST", "Cess", "Total", "Reverse charge"]
 
 _TYPE_LABEL = {"sales": "Sales", "purchase": "Purchase",
                "credit_note": "Credit Note", "debit_note": "Debit Note"}
@@ -217,7 +217,9 @@ def gstr3b_workbook(b: Mapping, *, period_label: str,
     four = ("igst", "cgst", "sgst", "cess")
     table("4. Eligible ITC",
           ["Details", "Integrated Tax", "Central Tax", "State/UT Tax", "Cess"],
-          [["(A)(5) All other ITC"] + heads(f["a5"], four),
+          [["(A)(3) Inward supplies liable to reverse charge"]
+           + heads(f.get("a3") or {}, four),
+           ["(A)(5) All other ITC"] + heads(f["a5"], four),
            ["(B)(2) ITC reversed — others"] + heads(f["b2"], four),
            ["(C) Net ITC available (A) − (B)"] + heads(f["net"], four),
            ["(D) Ineligible ITC"] + heads(f["d"], four)])
@@ -229,13 +231,16 @@ def gstr3b_workbook(b: Mapping, *, period_label: str,
     table("6.1 Payment of tax",
           ["Description", "Tax payable", "Paid through ITC: Integrated Tax",
            "Central Tax", "State/UT Tax", "Cess", "Tax paid in cash",
-           "ITC carried forward"],
+           "ITC carried forward", "Reverse charge: tax payable",
+           "Reverse charge: paid in cash"],
           [[h["head"], h["liability"], h["paid_by"]["igst"],
             h["paid_by"]["cgst"], h["paid_by"]["sgst"],
-            h["paid_by"].get("cess"), h["cash"], h["carry_forward"]]
+            h["paid_by"].get("cess"), h["cash"], h["carry_forward"],
+            (h.get("rcm") or {}).get("liability"),
+            (h.get("rcm") or {}).get("cash")]
            for h in b["6_1"]["heads"]])
     ws.column_dimensions["A"].width = 60
-    for col in "BCDEFGH":
+    for col in "BCDEFGHIJ":
         ws.column_dimensions[col].width = 16
     return _bytes(wb)
 
@@ -246,7 +251,8 @@ def register_workbook(reg: Mapping, *, kind: str) -> bytes:
     rows = [[r["date"], r["number"], _TYPE_LABEL.get(r["type"], r["type"]),
              r["party_name"], r["gstin"], r["invoice_no"],
              pos_label(r["place_of_supply"]), r["rate"], r["taxable"],
-             r["igst"], r["cgst"], r["sgst"], r["cess"], r["total"]]
+             r["igst"], r["cgst"], r["sgst"], r["cess"], r["total"],
+             "Y" if r.get("reverse_charge") else "N"]
             for r in reg["rows"]]
     t = reg["totals"]
     rows.append(["Total", None, None, None, None, None, None, None,

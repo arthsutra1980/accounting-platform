@@ -126,6 +126,7 @@ class Party:
     address: Optional[str]
     pincode: Optional[str]
     registration_type: str
+    reverse_charge_default: bool = False       # plan 0018 E-C1
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,7 @@ class Voucher:
     original_invoice_no: Optional[str] = None
     original_invoice_date: Optional[date] = None
     note_reason: Optional[str] = None
+    reverse_charge: bool = False               # plan 0018 E-C1
 
 
 @dataclass(frozen=True)

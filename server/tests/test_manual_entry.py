@@ -72,7 +72,8 @@ def test_fixture_sales_inter_igst():
         ("tax", "Output IGST", "0.00", "1800.00")]
     assert p["tax"] == {"split": "igst", "cgst": "0.00", "sgst": "0.00",
                         "igst": "1800.00", "round_off": "0.00",
-                        "invoice_total": "11800.00"}
+                        "invoice_total": "11800.00",
+                        "reverse_charge": False}
     assert p["lines"][1]["will_create"] is True and p["lines"][1]["ledger_id"] is None
     assert p["lines"][0]["will_create"] is False
 

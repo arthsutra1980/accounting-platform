@@ -24,7 +24,8 @@ GSTIN_K2 = "29CCCCC0000C1Z" + gstin_checksum("29CCCCC0000C1Z")
 
 ROW_KEYS = {"party_id", "ledger_id", "name", "gstin", "state_code",
             "state_name", "pan", "address", "pincode", "registration_type",
-            "closing_net", "position", "can_delete"}
+            "closing_net", "position", "can_delete",
+            "reverse_charge_default"}
 
 
 def _document(client, *invoices):

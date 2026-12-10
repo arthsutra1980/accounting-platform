@@ -5,7 +5,11 @@ revision and then creates a ``Company`` through the repositories needs the
 columns later plans added. ``add_company_c1`` adds plan 0018 C1's
 ``companies.gst_filing_frequency`` (same default) and ``drop_company_c1`` takes
 it away again before the test migrates past ``f2c8a4d6e1b9`` (whose upgrade adds
-the real column, CHECK included)."""
+the real column, CHECK included).
+
+Plan 0018 E adds more columns the ORM reads on rows a migration test seeds
+(``parties.reverse_charge_default``, ``vouchers.reverse_charge``); the same two
+helpers add and drop them too."""
 from __future__ import annotations
 
 from sqlalchemy import create_engine, text
@@ -20,12 +24,27 @@ def _run(engine_or_url, sql: str) -> None:
         engine.dispose()
 
 
+# (table, column, type) added by later plans that the head ORM reads
+_LATER_COLUMNS = (
+    ("parties", "reverse_charge_default", "boolean NOT NULL DEFAULT false"),
+    ("vouchers", "reverse_charge", "boolean NOT NULL DEFAULT false"),
+)
+
+
 def add_company_c1(engine_or_url) -> None:
     _run(engine_or_url,
          "ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_filing_frequency "
          "varchar(16) NOT NULL DEFAULT 'monthly'")
+    for table, col, typ in _LATER_COLUMNS:
+        _run(engine_or_url, f"DO $$ BEGIN IF to_regclass('{table}') IS NOT "
+             f"NULL THEN ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} "
+             f"{typ}; END IF; END $$")
 
 
 def drop_company_c1(engine_or_url) -> None:
     _run(engine_or_url,
          "ALTER TABLE companies DROP COLUMN IF EXISTS gst_filing_frequency")
+    for table, col, _typ in _LATER_COLUMNS:
+        _run(engine_or_url, f"DO $$ BEGIN IF to_regclass('{table}') IS NOT "
+             f"NULL THEN ALTER TABLE {table} DROP COLUMN IF EXISTS {col}; "
+             f"END IF; END $$")

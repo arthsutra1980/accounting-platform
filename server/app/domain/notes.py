@@ -136,6 +136,7 @@ class OriginalFacts:
     items: Mapping[uuid.UUID, OriginalItem] = field(default_factory=dict)
     used_rates: Mapping[Decimal, Amounts] = field(default_factory=dict)
     used_qty: Mapping[uuid.UUID, Decimal] = field(default_factory=dict)
+    reverse_charge: bool = False             # plan 0018 E-C3: a DN follows it
 
     def left_by_rate(self) -> Dict[Decimal, Amounts]:
         return {r: a - self.used_rates.get(r, Amounts())

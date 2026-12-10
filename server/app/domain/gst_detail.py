@@ -108,9 +108,14 @@ def nominal_rate(ledger_name: Optional[str],
     return Decimal(mt.group(2)) if mt.group(2) else ZERO
 
 
-_HEADS = {"cgst": ("OUTPUT_CGST", "INPUT_CGST"),
-          "sgst": ("OUTPUT_SGST", "INPUT_SGST"),
-          "igst": ("OUTPUT_IGST", "INPUT_IGST")}
+# head → (output codes, input codes). The input side includes the reverse-
+# charge input heads (plan 0018 E-C2): an RCM purchase's tax is purchase tax
+# (its Output (RCM) mirror is the liability, not sales tax).
+_HEADS = {"cgst": (("OUTPUT_CGST",), ("INPUT_CGST", "INPUT_CGST_RCM")),
+          "sgst": (("OUTPUT_SGST",), ("INPUT_SGST", "INPUT_SGST_RCM")),
+          "igst": (("OUTPUT_IGST",), ("INPUT_IGST", "INPUT_IGST_RCM"))}
+RCM_INPUT_CODES = frozenset(("INPUT_CGST_RCM", "INPUT_SGST_RCM",
+                             "INPUT_IGST_RCM", "INPUT_CESS_RCM"))
 
 
 def tally_ledger_lines(kind: str, rows: Iterable[Tuple[str, Optional[str],
@@ -133,8 +138,8 @@ def tally_ledger_lines(kind: str, rows: Iterable[Tuple[str, Optional[str],
         if rate is not None:
             taxable[rate] = taxable.get(rate, ZERO) + net
             continue
-        for head, (out_code, in_code) in _HEADS.items():
-            if code == (out_code if out_side else in_code):
+        for head, (out_codes, in_codes) in _HEADS.items():
+            if code in (out_codes if out_side else in_codes):
                 heads[head] += net
     return taxable, heads["cgst"], heads["sgst"], heads["igst"]
 

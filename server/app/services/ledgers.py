@@ -71,6 +71,8 @@ class NewLedger:
     address: Optional[str] = None
     pincode: Optional[str] = None
     registration_type: Optional[str] = None
+    # plan 0018 E-C4: suppliers only (ignored for customers)
+    reverse_charge_default: Optional[bool] = None
 
 
 def _party_extras(body: NewLedger, gstin: Optional[str]) -> dict:
@@ -176,6 +178,12 @@ def create_ledger(body: NewLedger, *, org_id: uuid.UUID,
                 f"control ledger {control_code} is not seeded for this company")
         group = groups.get(control.account_group_id)
         extras = _party_extras(body, gstin)
+        if body.reverse_charge_default is not None and \
+                not isinstance(body.reverse_charge_default, bool):
+            raise LedgerInputError(
+                "reverse_charge_default must be true or false")
+        extras["reverse_charge_default"] = (
+            kind == "supplier" and bool(body.reverse_charge_default))
         holder = parties.find_by_gstin(company_id, gstin) if gstin else None
         if holder is not None:
             raise PartyGstinTaken(gstin_taken_message(gstin, holder.name))

@@ -68,7 +68,8 @@ def test_s5_fixture_intra(books):
         ("Round Off", "round_off", "0.00", "0.01")]
     assert p["tax"] == {"split": "cgst_sgst", "cgst": "115.00",
                         "sgst": "115.00", "igst": "0.00", "round_off": "0.01",
-                        "invoice_total": "2230.00"}
+                        "invoice_total": "2230.00",
+                        "reverse_charge": False}
     assert [set(x) for x in p["items"]] == [ITEM_KEYS] * 2
     assert [(x["line_no"], x["name"], x["unit"], x["qty"], x["rate"],
              x["taxable_value"], x["gst_rate"], x["cgst"], x["sgst"],
