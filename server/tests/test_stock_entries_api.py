@@ -6,11 +6,13 @@ import pytest
 from test_accounting_api import _create_fy, _org_company
 
 ITEM_KEYS = {"line_no", "stock_item_id", "name", "unit", "qty", "rate",
-             "taxable_value", "gst_rate", "cgst", "sgst", "igst"}
+             "taxable_value", "gst_rate", "cgst", "sgst", "igst",
+    "cess_rate", "cess"}  # plan 0018 E3
 CHECK_KEYS = {"stock_item_id", "name", "qty_before", "qty_after", "status",
               "message"}
 V_ITEM_KEYS = {"line_no", "stock_item_id", "name", "qty", "unit", "rate",
-               "value", "gst_rate", "is_contra"}
+               "value", "gst_rate", "is_contra",
+    "cess_rate"}  # plan 0018 E3
 
 
 def _ledger(client, body):
@@ -68,7 +70,8 @@ def test_s5_fixture_intra(books):
         ("Round Off", "round_off", "0.00", "0.01")]
     assert p["tax"] == {"split": "cgst_sgst", "cgst": "115.00",
                         "sgst": "115.00", "igst": "0.00", "round_off": "0.01",
-                        "invoice_total": "2230.00"}
+                        "invoice_total": "2230.00",
+                        "reverse_charge": False, "cess": "0.00"}
     assert [set(x) for x in p["items"]] == [ITEM_KEYS] * 2
     assert [(x["line_no"], x["name"], x["unit"], x["qty"], x["rate"],
              x["taxable_value"], x["gst_rate"], x["cgst"], x["sgst"],

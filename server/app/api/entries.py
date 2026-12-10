@@ -84,6 +84,8 @@ def _fact(repos: _Repos, led) -> manual_entry.LedgerFact:
         state_code=(party.state_code or "") if party else "",
         gstin=(party.gstin or "") if party else "",
         registration_type=(party.registration_type or "") if party else "",
+        reverse_charge_default=bool(party.reverse_charge_default)
+        if party else False,
         is_control=led.code in (coa.CODE_SUNDRY_DEBTORS,
                                 coa.CODE_SUNDRY_CREDITORS))
 
@@ -125,11 +127,21 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
     item_facts: Dict[uuid.UUID, manual_entry.ItemFact] = {}
     nominals: Dict = {}
     nominal_names: Dict = {}
+    system_names: Dict[str, str] = {}
     if intent.is_gst_doc:
         for code in _TAX_CODES:
             led = repos.ledgers.find_by_code(company_id, code)
             if led is not None:
                 system[code] = manual_entry.LedgerFact(led.id, led.name, "tax")
+        # E-C2: the on-demand RCM / cess heads this entry may use
+        for code in _on_demand_codes(intent):
+            led = repos.ledgers.find_by_code(company_id, code)
+            if led is not None:
+                system[code] = manual_entry.LedgerFact(led.id, led.name, "tax")
+            else:
+                system_names[code] = (masters_seed.system_ledger_name(
+                    company_id, code, repos.ledgers)
+                    or coa.ON_DEMAND_LEDGERS[code].name)
     if intent.has_items:
         found_items = repos.stock.get_items(
             {x.stock_item_id for x in intent.items})
@@ -141,7 +153,7 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
                                     f"not found")
             item_facts[it.id] = manual_entry.ItemFact(
                 id=it.id, name=it.name, unit=it.unit, gst_rate=it.gst_rate,
-                hsn_sac=it.hsn_sac)
+                hsn_sac=it.hsn_sac, cess_rate=it.cess_rate)
         facts0 = manual_entry.EntryFacts(
             fy_start=fy.start_date, fy_end=fy.end_date, fy_label=fy.label,
             company_state_code="", voucher_type_id=vt.id,
@@ -167,7 +179,18 @@ def _resolve(intent: manual_entry.EntryIntent, company_id: uuid.UUID,
         system=system, nominal=nominal, nominal_name=nominal_name,
         item_facts=item_facts, nominals=nominals, nominal_names=nominal_names,
         original=original,
-        stock_enabled=bool(company.stock_enabled) if company else True)
+        stock_enabled=bool(company.stock_enabled) if company else True,
+        system_names=system_names)
+
+
+def _on_demand_codes(intent) -> tuple:
+    """The on-demand system ledgers an entry of this type may post to: the
+    RCM heads on the purchase side (purchase, debit note); the cess heads of
+    its side."""
+    if intent.direction == "purchase":
+        return tuple(c for c in coa.ON_DEMAND_LEDGERS
+                     if c.startswith("INPUT_") or c.endswith("_RCM"))
+    return (coa.CODE_OUTPUT_CESS,)
 
 
 def _resolve_original(intent, company_id: uuid.UUID, repos: _Repos
@@ -319,7 +342,8 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
                                  else intent.original_invoice_no),
             original_invoice_date=(orig.invoice_date if orig is not None
                                    else intent.original_invoice_date),
-            note_reason=intent.note_reason)
+            note_reason=intent.note_reason,
+            reverse_charge=bool(preview["gst"].get("reverse_charge")))
 
     resolver = (masters_seed.resolve_sales_nominal
                 if intent.direction == "sales"
@@ -328,8 +352,20 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
                     if intent.has_items else
                     {facts.nominal_name: intent.gst_rate})
     created: Dict[str, str] = {}
+    code_by_name = {name: code for code, name in facts.system_names.items()}
     for x in preview["lines"]:
-        if x["will_create"] and x["ledger_name"] not in created:
+        if (x["will_create"] and x["role"] == "tax"
+                and x["ledger_name"] not in created):
+            try:
+                created[x["ledger_name"]] = str(
+                    masters_seed.resolve_system_ledger(
+                        org_id=org_id, company_id=company_id,
+                        code=code_by_name[x["ledger_name"]],
+                        groups=repos.groups, ledgers=repos.ledgers).id)
+            except LookupError as exc:
+                raise HTTPException(status.HTTP_409_CONFLICT,
+                                    str(exc)) from exc
+        elif x["will_create"] and x["ledger_name"] not in created:
             rate = manual_entry._rate_for_name(rate_by_name[x["ledger_name"]])
             created[x["ledger_name"]] = str(resolver(
                 org_id=org_id, company_id=company_id, rate=rate,
@@ -342,7 +378,8 @@ def create_entry(body: EntryIntentIn, session: WriteCtx,
         stock_item_id=uuid.UUID(x["stock_item_id"]),
         qty=to_decimal(x["qty"]), unit=x["unit"], rate=to_decimal(x["rate"]),
         value=to_decimal(x["taxable_value"]),
-        gst_rate=to_decimal(x["gst_rate"])) for x in preview["items"]]
+        gst_rate=to_decimal(x["gst_rate"]),
+        cess_rate=to_decimal(x["cess_rate"])) for x in preview["items"]]
     try:
         v = vouchers.create_draft(
             voucher_repo, org_id=org_id, company_id=company_id,

@@ -65,6 +65,10 @@ class GstDetailInput:
     original_invoice_no: Optional[str] = None
     original_invoice_date: Optional[date] = None
     note_reason: Optional[str] = None
+    # plan 0018 E-C1: inward reverse charge (written at ``create_draft``; at
+    # ``set_gst_detail`` only when not None — a raw-line draft that posts RCM
+    # heads)
+    reverse_charge: Optional[bool] = None
 
 
 class VoucherRepo(Protocol):

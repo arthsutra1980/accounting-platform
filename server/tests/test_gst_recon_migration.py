@@ -40,7 +40,7 @@ def test_migration_up_down_up_single_head(throwaway_db_url):  # noqa: F811
     command.upgrade(cfg, "head")
     command.check(cfg)                      # models == schema
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == [_REV]
+    assert len(heads) == 1                  # later phases chain on top
     with engine.connect() as c:
         for t in _TABLES:
             forced, enabled = c.execute(text(

@@ -92,7 +92,8 @@ def derive(voucher: dto.Voucher, ports: GstPorts) -> gd.Derivation:
                             qty=x.qty, gst_rate=x.gst_rate, value=x.value)
              for x in originals]
     return gd.derive_gst_lines(taxable_by_rate=taxable, cgst=cgst, sgst=sgst,
-                               igst=igst, items=items)
+                               igst=igst, items=items,
+                               cess=gd.tally_cess(kind, rows))
 
 
 def _invoice_fields_ok(v: dto.Voucher) -> bool:

@@ -21,7 +21,8 @@ PREVIEW_KEYS = {"type", "voucher_type_id", "voucher_type_name", "date", "lines",
                 "gst", "gst_warnings"}                # + A-C1 (plan 0018)
 LINE_KEYS = {"ledger_id", "ledger_name", "role", "debit", "credit",
              "will_create"}
-TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total"}
+TAX_KEYS = {"split", "cgst", "sgst", "igst", "round_off", "invoice_total",
+            "reverse_charge", "cess"}    # plan 0018 E-C3
 
 
 def _ledger(client, body):

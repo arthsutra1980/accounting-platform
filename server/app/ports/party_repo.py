@@ -56,7 +56,8 @@ class PartyRepo(Protocol):
                party_type: str = "both", gstin: Optional[str] = None,
                state_code: str = "", pan: Optional[str] = None,
                address: Optional[str] = None, pincode: Optional[str] = None,
-               registration_type: str = "Regular") -> Party:
+               registration_type: str = "Regular",
+               reverse_charge_default: bool = False) -> Party:
         """Add a party; raises ``DuplicatePartyName`` on a name clash and
         ``DuplicatePartyGstin`` on a GSTIN clash."""
         ...

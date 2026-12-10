@@ -163,6 +163,42 @@ SYSTEM_LEDGERS: tuple[LedgerSpec, ...] = (
 )
 
 
+# Reverse charge + cess heads (plan 0018 E-C2): system ledgers under Duties &
+# Taxes, resolved by these stable codes only, and created on first use (a
+# company gets one only when a voucher first needs it — never seeded). A
+# non-system ledger already holding the name is never adopted: the system one
+# is then created as "<name> (GST)".
+CODE_INPUT_IGST_RCM = "INPUT_IGST_RCM"
+CODE_INPUT_CGST_RCM = "INPUT_CGST_RCM"
+CODE_INPUT_SGST_RCM = "INPUT_SGST_RCM"
+CODE_OUTPUT_IGST_RCM = "OUTPUT_IGST_RCM"
+CODE_OUTPUT_CGST_RCM = "OUTPUT_CGST_RCM"
+CODE_OUTPUT_SGST_RCM = "OUTPUT_SGST_RCM"
+CODE_INPUT_CESS = "INPUT_CESS"
+CODE_OUTPUT_CESS = "OUTPUT_CESS"
+CODE_INPUT_CESS_RCM = "INPUT_CESS_RCM"
+CODE_OUTPUT_CESS_RCM = "OUTPUT_CESS_RCM"
+
+
+def _on_demand(code: str, name: str) -> LedgerSpec:
+    return LedgerSpec(code, name, GRP_DUTIES_AND_TAXES,
+                      alt_name=f"{name} (GST)")
+
+
+ON_DEMAND_LEDGERS: dict = {s.code: s for s in (
+    _on_demand(CODE_INPUT_IGST_RCM, "Input IGST (RCM)"),
+    _on_demand(CODE_INPUT_CGST_RCM, "Input CGST (RCM)"),
+    _on_demand(CODE_INPUT_SGST_RCM, "Input SGST (RCM)"),
+    _on_demand(CODE_OUTPUT_IGST_RCM, "Output IGST (RCM)"),
+    _on_demand(CODE_OUTPUT_CGST_RCM, "Output CGST (RCM)"),
+    _on_demand(CODE_OUTPUT_SGST_RCM, "Output SGST (RCM)"),
+    _on_demand(CODE_INPUT_CESS, "Input Cess"),
+    _on_demand(CODE_OUTPUT_CESS, "Output Cess"),
+    _on_demand(CODE_INPUT_CESS_RCM, "Input Cess (RCM)"),
+    _on_demand(CODE_OUTPUT_CESS_RCM, "Output Cess (RCM)"),
+)}
+
+
 @dataclass(frozen=True)
 class VoucherTypeSpec:
     code: str

@@ -126,6 +126,7 @@ class Party:
     address: Optional[str]
     pincode: Optional[str]
     registration_type: str
+    reverse_charge_default: bool = False       # plan 0018 E-C1
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,7 @@ class Voucher:
     original_invoice_no: Optional[str] = None
     original_invoice_date: Optional[date] = None
     note_reason: Optional[str] = None
+    reverse_charge: bool = False               # plan 0018 E-C1
 
 
 @dataclass(frozen=True)
@@ -225,6 +227,7 @@ class StockItem:
     created_at: Optional[datetime] = None
     group_id: Optional[uuid.UUID] = None           # stock group (plan 0015)
     group_name: Optional[str] = None
+    cess_rate: Optional[Decimal] = None            # plan 0018 E-C1
 
 
 @dataclass(frozen=True)
@@ -238,6 +241,7 @@ class StockGroup:
     name: str
     hsn_sac: Optional[str]
     gst_rate: Optional[Decimal]
+    cess_rate: Optional[Decimal] = None            # plan 0018 E-C1
 
 
 @dataclass(frozen=True)
@@ -288,6 +292,7 @@ class VoucherItemLine:
     is_contra: bool = False
     offsets_item_line_id: Optional[uuid.UUID] = None
     item_name: Optional[str] = None           # the item's current name
+    cess_rate: Optional[Decimal] = None       # plan 0018 E3
 
 
 @dataclass(frozen=True)

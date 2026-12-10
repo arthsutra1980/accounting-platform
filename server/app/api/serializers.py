@@ -89,7 +89,8 @@ def voucher_dict(v: dto.Voucher) -> dict:
             "original_invoice_no": v.original_invoice_no,
             "original_invoice_date": (v.original_invoice_date.isoformat()
                                       if v.original_invoice_date else None),
-            "note_reason": v.note_reason}
+            "note_reason": v.note_reason,
+            "reverse_charge": bool(v.reverse_charge)}
 
 
 def voucher_item_dict(x: dto.VoucherItemLine) -> dict:
@@ -97,7 +98,9 @@ def voucher_item_dict(x: dto.VoucherItemLine) -> dict:
     return {"line_no": x.line_no, "stock_item_id": str(x.stock_item_id),
             "name": x.item_name, "qty": sd.fmt_qty(x.qty), "unit": x.unit,
             "rate": sd.fmt_rate(x.rate), "value": sd.fmt_money(x.value),
-            "gst_rate": sd.fmt_gst(x.gst_rate), "is_contra": x.is_contra}
+            "gst_rate": sd.fmt_gst(x.gst_rate),
+            "cess_rate": sd.fmt_gst(x.cess_rate),          # plan 0018 E3
+            "is_contra": x.is_contra}
 
 
 def ledger_entry_dict(e: dto.LedgerEntry) -> dict:

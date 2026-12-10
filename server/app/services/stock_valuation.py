@@ -88,6 +88,7 @@ def item_dict(item: dto.StockItem, val: Optional[sd.Valuation], *,
         "group_id": str(item.group_id) if item.group_id else None,
         "group_name": item.group_name,
         "hsn_sac": item.hsn_sac, "gst_rate": sd.fmt_gst(item.gst_rate),
+        "cess_rate": sd.fmt_gst(item.cess_rate),          # plan 0018 E-C4
         "reorder_level": (sd.fmt_qty(item.reorder_level)
                           if item.reorder_level is not None else None),
         "open_qty": sd.fmt_qty(v.open_qty),

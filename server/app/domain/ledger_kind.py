@@ -108,7 +108,10 @@ def ledger_facts(ledger: dto.Ledger,
     party = parties.get(ledger.party_id) if ledger.party_id else None
     lineage = group_lineage(group, groups.get)
     return {"group_name": group.name, "nature": group.nature,
-            "kind": ledger_kind(ledger, group, party, lineage)}
+            "kind": ledger_kind(ledger, group, party, lineage),
+            # plan 0018 E-C4: the supplier's reverse-charge default
+            "reverse_charge_default": bool(
+                getattr(party, "reverse_charge_default", False))}
 
 
 def by_id(rows: Iterable) -> dict:

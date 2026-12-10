@@ -32,11 +32,13 @@ M1_TOTALS_KEYS = {"opening_debit", "opening_credit", "closing_debit",
 M2_KEYS = {"fy_id", "customers", "suppliers"}
 M2_ROW_KEYS = {"party_id", "ledger_id", "name", "gstin", "state_code",
                "state_name", "pan", "address", "pincode", "registration_type",
-               "closing_net", "position", "can_delete"}
+               "closing_net", "position", "can_delete",
+               "reverse_charge_default"}
 POSITIONS = {"owes_us", "advance_received", "we_owe", "advance_paid",
              "settled"}
 C1_LEDGER_KEYS = {"id", "account_group_id", "party_id", "name", "code",
-                  "is_system", "group_name", "nature", "kind"}
+                  "is_system", "group_name", "nature", "kind",
+                  "reverse_charge_default"}                  # plan 0018 E-C4
 M7_KEYS = {"ledger", "fy_id", "fy_label", "from", "to", "opening_net", "rows",
            "total_debit", "total_credit", "closing_net"}
 M7_LEDGER_KEYS = {"id", "name", "group_name", "nature", "kind"}

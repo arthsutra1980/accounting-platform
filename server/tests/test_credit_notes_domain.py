@@ -345,7 +345,8 @@ def test_note_balance_lists_what_is_left():
         used_qty={BOLT.id: D("4"), ROD.id: D("2.5")})
     assert nt.balance(orig) == {
         "by_rate": [{"gst_rate": "18", "taxable": "1500.00",
-                     "igst": "270.00", "cgst": "0.00", "sgst": "0.00"}],
+                     "igst": "270.00", "cgst": "0.00", "sgst": "0.00",
+                     "cess": "0.00"}],
         "items": [{"stock_item_id": str(ROD.id), "name": "Rod",
                    "qty": "7.500"}]}
 

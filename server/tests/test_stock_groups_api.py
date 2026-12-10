@@ -10,7 +10,8 @@ from test_accounting_api import GSTIN_B, _new_client, _signin
 from test_stock_items_api import _audits, _books, _item
 
 SG_KEYS = {"id", "parent_id", "name", "hsn_sac", "gst_rate", "item_count",
-           "child_count"}
+           "child_count",
+    "cess_rate"}  # plan 0018 E3
 NOT_EMPTY = "Move its items and sub-groups out first"
 UNKNOWN_GROUP = "group_id must be a stock group of this company"
 

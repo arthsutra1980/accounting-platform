@@ -46,6 +46,7 @@ class ItemLineInput:
     gst_rate: Optional[Decimal] = None
     is_contra: bool = False
     offsets_item_line_id: Optional[uuid.UUID] = None
+    cess_rate: Optional[Decimal] = None      # plan 0018 E3
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,8 @@ class StockRepo(Protocol):
                     name: str, unit: str, hsn_sac: Optional[str],
                     gst_rate: Decimal, reorder_level: Optional[Decimal],
                     created_by: Optional[uuid.UUID],
-                    group_id: Optional[uuid.UUID] = None) -> StockItem:
+                    group_id: Optional[uuid.UUID] = None,
+                    cess_rate: Optional[Decimal] = None) -> StockItem:
         """Raises ``DuplicateStockItemName`` on the lower(name) clash."""
         ...
 

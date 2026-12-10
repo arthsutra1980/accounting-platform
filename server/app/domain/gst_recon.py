@@ -209,6 +209,7 @@ class BookDoc:
     number: Optional[str] = None
     party_name: Optional[str] = None
     lines: Tuple[Line, ...] = ()
+    reverse_charge: bool = False            # plan 0018 E-C7
 
     @property
     def doc_no_norm(self) -> str:
@@ -368,6 +369,8 @@ def match(portal_docs: Sequence[PortalInvoice], books: Sequence[BookDoc],
         if p.doc_date is not None and (p.doc_date.year, p.doc_date.month) \
                 != (b.date.year, b.date.month):
             flags.add(PERIOD_MISMATCH)
+        if bool(p.reverse_charge) != bool(b.reverse_charge):
+            flags.add(RCM_MISMATCH)            # E-C7; outcomes unchanged
         if kind == SUGGESTED:
             outcome = SUGGESTED
         else:
@@ -501,7 +504,8 @@ def _lower(book: BookDoc, portal: PortalInvoice) -> Dict[str, Decimal]:
 
 def summary(results: Sequence[Result],
             states: Mapping[uuid.UUID, SavedAction],
-            linked: Mapping[uuid.UUID, BookDoc]) -> Dict[str, Dict]:
+            linked: Mapping[uuid.UUID, BookDoc], *,
+            forward_only: bool = False) -> Dict[str, Dict]:
     """D-C7, per head IGST/CGST/SGST/cess (debit / credit notes negative):
 
     * ``itc_books`` — every book voucher in the run; ``itc_portal`` — every
@@ -516,6 +520,9 @@ def summary(results: Sequence[Result],
       side of suggestions not accepted), less linked ones.
 
     ``linked`` maps a result id with a current ``link`` to the linked voucher.
+
+    ``forward_only`` (plan 0018 E-C7, for 3B 4A(5)): book vouchers under
+    reverse charge are left out — their ITC is 4A(3), from the books.
     """
     out = {k: _zero_heads() for k in ("itc_books", "itc_portal", "eligible",
                                       "at_risk", "mismatch", "not_in_books")}
@@ -524,6 +531,12 @@ def summary(results: Sequence[Result],
     for r in results:
         st = states.get(r.id)
         action = st.action if st is not None else OPEN
+        if forward_only and (
+                (r.book is not None and r.book.reverse_charge)
+                or (r.outcome == MISSING_IN_BOOKS and action == LINK
+                    and (lb := linked.get(r.id)) is not None
+                    and lb.reverse_charge)):
+            continue
         if r.book is not None:
             _add(out["itc_books"], _signed(r.book.lines, r.book.sign))
         if r.portal is not None:

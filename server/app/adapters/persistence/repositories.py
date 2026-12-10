@@ -131,7 +131,7 @@ def _voucher(v: m.Voucher) -> dto.Voucher:
                                 and v.against_voucher is not None else None),
         original_invoice_no=v.original_invoice_no,
         original_invoice_date=v.original_invoice_date,
-        note_reason=v.note_reason)
+        note_reason=v.note_reason, reverse_charge=bool(v.reverse_charge))
 
 
 def _voucher_gst_line(x: m.VoucherGstLine) -> dto.VoucherGstLine:
@@ -147,7 +147,8 @@ def _voucher_item_line(x: m.VoucherItemLine) -> dto.VoucherItemLine:
         stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit, rate=x.rate,
         value=x.value, gst_rate=x.gst_rate, is_contra=x.is_contra,
         offsets_item_line_id=x.offsets_item_line_id,
-        item_name=x.stock_item.name if x.stock_item is not None else None)
+        item_name=x.stock_item.name if x.stock_item is not None else None,
+        cess_rate=x.cess_rate)
 
 
 def _stock_item(x: m.StockItem) -> dto.StockItem:
@@ -156,14 +157,14 @@ def _stock_item(x: m.StockItem) -> dto.StockItem:
         unit=x.unit, hsn_sac=x.hsn_sac, gst_rate=x.gst_rate,
         reorder_level=x.reorder_level, created_by=x.created_by,
         created_at=x.created_at, group_id=x.group_id,
-        group_name=x.group_name)
+        group_name=x.group_name, cess_rate=x.cess_rate)
 
 
 def _stock_group(x: m.StockGroup) -> dto.StockGroup:
     return dto.StockGroup(
         id=x.id, org_id=x.org_id, company_id=x.company_id,
         parent_id=x.parent_id, name=x.name, hsn_sac=x.hsn_sac,
-        gst_rate=x.gst_rate)
+        gst_rate=x.gst_rate, cess_rate=x.cess_rate)
 
 
 def _stock_mapping(x: m.StockItemMapping) -> dto.StockMapping:
@@ -238,7 +239,8 @@ def _party(p: m.Party) -> dto.Party:
     return dto.Party(id=p.id, org_id=p.org_id, company_id=p.company_id,
                      name=p.name, party_type=p.party_type, gstin=p.gstin,
                      state_code=p.state_code, pan=p.pan, address=p.address,
-                     pincode=p.pincode, registration_type=p.registration_type)
+                     pincode=p.pincode, registration_type=p.registration_type,
+                     reverse_charge_default=bool(p.reverse_charge_default))
 
 
 def _ledger(x: m.Ledger) -> dto.Ledger:
@@ -1067,11 +1069,13 @@ class SqlPartyRepo:
                party_type: str = "both", gstin: Optional[str] = None,
                state_code: str = "", pan: Optional[str] = None,
                address: Optional[str] = None, pincode: Optional[str] = None,
-               registration_type: str = "Regular") -> dto.Party:
+               registration_type: str = "Regular",
+               reverse_charge_default: bool = False) -> dto.Party:
         p = m.Party(org_id=org_id, company_id=company_id, name=name,
                     party_type=party_type, gstin=gstin, state_code=state_code,
                     pan=pan, address=address, pincode=pincode,
-                    registration_type=registration_type)
+                    registration_type=registration_type,
+                    reverse_charge_default=reverse_charge_default)
         try:
             with self._s.begin_nested():
                 self._s.add(p)
@@ -1083,7 +1087,7 @@ class SqlPartyRepo:
 
 
     _PARTY_COLUMNS = ("name", "gstin", "state_code", "pan", "address",
-                      "pincode", "registration_type")
+                      "pincode", "registration_type", "reverse_charge_default")
 
     def update(self, party_id: uuid.UUID, changes: dict) -> dto.Party:
         p = self._s.get(m.Party, party_id)
@@ -1352,6 +1356,8 @@ class SqlVoucherRepo:
         v.place_of_supply = gst.place_of_supply
         v.party_gstin = gst.party_gstin
         v.gst_detail_status = gst.gst_detail_status
+        if gst.reverse_charge is not None:
+            v.reverse_charge = gst.reverse_charge
         if replace_lines:
             for ln in list(v.gst_lines):
                 self._s.delete(ln)
@@ -1462,7 +1468,7 @@ class SqlVoucherRepo:
                 org_id=org_id, company_id=company_id, line_no=i,
                 stock_item_id=x.stock_item_id, qty=x.qty, unit=x.unit,
                 rate=x.rate, value=x.value, gst_rate=x.gst_rate,
-                is_contra=x.is_contra,
+                cess_rate=x.cess_rate, is_contra=x.is_contra,
                 offsets_item_line_id=x.offsets_item_line_id)
                 for i, x in enumerate(items or [], start=1)])
         if gst is not None:
@@ -1478,6 +1484,7 @@ class SqlVoucherRepo:
             v.original_invoice_no = gst.original_invoice_no
             v.original_invoice_date = gst.original_invoice_date
             v.note_reason = gst.note_reason
+            v.reverse_charge = bool(gst.reverse_charge)
         try:
             with self._s.begin_nested():
                 self._s.add(v)
@@ -2006,10 +2013,12 @@ class SqlStockGroupRepo:
     def create(self, *, org_id: uuid.UUID, company_id: uuid.UUID,
                parent_id: Optional[uuid.UUID], name: str,
                hsn_sac: Optional[str], gst_rate: Optional[Decimal],
-               created_by: Optional[uuid.UUID]) -> dto.StockGroup:
+               created_by: Optional[uuid.UUID],
+               cess_rate: Optional[Decimal] = None) -> dto.StockGroup:
         x = m.StockGroup(org_id=org_id, company_id=company_id,
                          parent_id=parent_id, name=name, hsn_sac=hsn_sac,
-                         gst_rate=gst_rate, created_by=created_by)
+                         gst_rate=gst_rate, created_by=created_by,
+                         cess_rate=cess_rate)
         self._save(x, {})
         self._s.refresh(x)
         return _stock_group(x)
@@ -2081,11 +2090,12 @@ class SqlStockRepo:
                     name: str, unit: str, hsn_sac: Optional[str],
                     gst_rate: Decimal, reorder_level: Optional[Decimal],
                     created_by: Optional[uuid.UUID],
-                    group_id: Optional[uuid.UUID] = None) -> dto.StockItem:
+                    group_id: Optional[uuid.UUID] = None,
+                    cess_rate: Optional[Decimal] = None) -> dto.StockItem:
         x = m.StockItem(org_id=org_id, company_id=company_id, name=name,
                         unit=unit, hsn_sac=hsn_sac, gst_rate=gst_rate,
                         reorder_level=reorder_level, created_by=created_by,
-                        group_id=group_id)
+                        group_id=group_id, cess_rate=cess_rate)
         self._flush_named(x, name)
         self._s.refresh(x)
         return _stock_item(x)

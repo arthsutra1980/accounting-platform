@@ -154,7 +154,8 @@ def test_credit_note_money_only_preview_create_post_and_payloads(books):
     # what is still creditable BEFORE this note (B-C3 preview)
     assert p["note_balance"] == {
         "by_rate": [{"gst_rate": "18", "taxable": "10000.00",
-                     "igst": "1800.00", "cgst": "0.00", "sgst": "0.00"}],
+                     "igst": "1800.00", "cgst": "0.00", "sgst": "0.00",
+                     "cess": "0.00"}],
         "items": []}
     assert p["gst_warnings"] == []
 
@@ -182,7 +183,8 @@ def test_credit_note_money_only_preview_create_post_and_payloads(books):
                            "tax": "360.00"}]
     assert d["note_balance"] == {
         "by_rate": [{"gst_rate": "18", "taxable": "8000.00",
-                     "igst": "1440.00", "cgst": "0.00", "sgst": "0.00"}],
+                     "igst": "1440.00", "cgst": "0.00", "sgst": "0.00",
+                     "cess": "0.00"}],
         "items": []}
     # the note's own detail carries the link, not `notes` / `note_balance`
     nd = _detail(client, posted["id"])
