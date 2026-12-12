@@ -28,6 +28,8 @@ export interface EditLine {
   /** GST % of the line; tax follows from it (server-side) */
   gst_rate: string;
   taxable_value: string;
+  /** its index in the stored items, so it keeps their other fields; null if added */
+  src: number | null;
 }
 
 export interface EditForm {
@@ -49,6 +51,11 @@ export interface EditForm {
   sgst: string;
   igst: string;
   total: string;
+  /**
+   * The total as printed, or as the reviewer typed it. A preview overwrites
+   * `total`, so the round-off is always derived from this one (D-012).
+   */
+  printed_total: string;
 }
 
 export type FieldErrors = Partial<Record<string, string>>;
@@ -90,11 +97,13 @@ const BLANK_LINE: EditLine = {
   rate: "",
   gst_rate: "",
   taxable_value: "",
+  src: null,
 };
 
 /** The form for one stored invoice (the full reading, not the inbox summary). */
 export function formFromInvoice(inv: Invoice): EditForm {
-  const lines = inv.items.map((it) => ({
+  const lines = inv.items.map((it, src) => ({
+    src,
     description: it.description ?? "",
     hsn_sac: it.hsn_sac ?? "",
     quantity: text(it.quantity),
@@ -117,6 +126,7 @@ export function formFromInvoice(inv: Invoice): EditForm {
     sgst: text(inv.tax?.sgst),
     igst: text(inv.tax?.igst),
     total: text(inv.invoice_total),
+    printed_total: text(inv.invoice_total),
   };
 }
 
@@ -153,6 +163,29 @@ function sumDecimal(values: string[]): string | null {
   return paise === null ? null : paiseToDecimal(paise);
 }
 
+// ——— lines ——————————————————————————————————————————————————————————————
+
+/** Appends a blank line. */
+export function addLine(form: EditForm): EditForm {
+  // a single line's taxable value lives in the Taxable box: carry it over
+  const lines =
+    form.lines.length === 1
+      ? [{ ...form.lines[0], taxable_value: Number(form.taxable) ? form.taxable : "" }]
+      : form.lines;
+  return { ...form, lines: [...lines, { ...BLANK_LINE }] };
+}
+
+/** Drops line `n`; the last one can't be removed. */
+export function removeLine(form: EditForm, n: number): EditForm {
+  if (form.lines.length <= 1) return form;
+  const lines = form.lines.filter((_, i) => i !== n);
+  const filled = lines.some((l) => l.taxable_value.trim());
+  const taxable = filled
+    ? (sumDecimal(lines.map((l) => l.taxable_value)) ?? form.taxable)
+    : "";
+  return { ...form, lines, taxable };
+}
+
 // ——— recompute ———————————————————————————————————————————————————————————
 
 /** Each line with a quantity and a rate gets taxable = qty × rate. */
@@ -178,7 +211,12 @@ export function invoiceForRecompute(
   form: EditForm
 ): Invoice {
   const edit = reviewedInvoice(stored, initial, form);
-  return { ...stored, ...edit, items: edit.items ?? stored.items } as Invoice;
+  return {
+    ...stored,
+    ...edit,
+    items: edit.items ?? stored.items,
+    invoice_total: num(form.printed_total) ?? stored.invoice_total,
+  } as Invoice;
 }
 
 /**
@@ -267,7 +305,11 @@ export function validateForm(form: EditForm, initial: EditForm): FieldErrors {
 const num = (value: string) => (value.trim() ? Number(value.trim()) : null);
 const sameLine = (a: EditLine, b: EditLine) =>
   (Object.keys(a) as (keyof EditLine)[]).every((k) => a[k] === b[k]);
-const isBlank = (line: EditLine) => Object.values(line).every((v) => !v.trim());
+const isBlank = (line: EditLine) =>
+  Object.values(line).every((v) => typeof v !== "string" || !v.trim());
+/** An added line nobody filled in is not an item. */
+const sendable = (form: EditForm) =>
+  effectiveLines(form).filter((l) => l.src !== null || !isBlank(l));
 
 /** With one line, the invoice's Taxable box is that line's taxable value. */
 export function effectiveLines(form: EditForm): EditLine[] {
@@ -279,7 +321,7 @@ export function effectiveLines(form: EditForm): EditLine[] {
 /**
  * The reviewed reading for `PUT …/extraction`: only what changed, since an
  * omitted field is left as stored. Lines go as a whole (the server replaces
- * them), keeping each stored line's unit, GST rate and the rest. Tax is never
+ * them), each keeping its own stored line's unit and the rest. Tax is never
  * sent: the server works it out.
  */
 export function reviewedInvoice(
@@ -307,13 +349,17 @@ export function reviewedInvoice(
     edit.party_state = STATE_CODES[form.party_state_code] ?? "";
   }
 
-  const before = effectiveLines(initial);
-  const after = effectiveLines(form);
-  const linesChanged = after.some((line, i) => !sameLine(line, before[i]));
+  const before = sendable(initial);
+  const after = sendable(form);
+  // `src` is compared too, so a removal in the middle counts
+  const linesChanged =
+    after.length !== before.length ||
+    after.some((line, i) => !sameLine(line, before[i]));
   const noStoredItems = stored.items.length === 0;
-  if (linesChanged && !(noStoredItems && isBlank(after[0]))) {
-    edit.items = after.map((line, i) => {
-      const kept: Partial<LineItem> = { ...stored.items[i] };
+  if (linesChanged && !(noStoredItems && after.every(isBlank))) {
+    edit.items = after.map((line) => {
+      const kept: Partial<LineItem> =
+        line.src === null ? {} : { ...stored.items[line.src] };
       delete kept.ledger; // the nominal ledger is derived, so never sent
       return {
         unit: "",

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  addLine,
   applyQtyRate,
   canEditReading,
+  invoiceForRecompute,
+  removeLine,
   formFromInvoice,
   multiplyDecimal,
   canPreviewTax,
@@ -13,6 +16,7 @@ import {
   withServerTax,
 } from "./ocr-edit";
 import { ApiError } from "@/lib/api/errors";
+import type { LineItem } from "@/lib/api/types";
 import { documentDetail, storedInvoice } from "@/test/fixtures/inbox";
 
 describe("multiplyDecimal", () => {
@@ -129,6 +133,15 @@ describe("the Edit-OCR form", () => {
     expect(withServerTax(initial, stored).total).toBe("1180.00");
   });
 
+  it("previews against the printed total, not the last preview's (D-012)", () => {
+    const printed = storedInvoice({ invoice_total: 1179.6 });
+    const loaded = formFromInvoice(printed);
+    const previewed = { ...loaded, total: "590.00" };
+    expect(
+      invoiceForRecompute(printed, loaded, previewed).invoice_total
+    ).toBe(1179.6);
+  });
+
   it("flags unreadable numbers before saving", () => {
     const errors = validateForm(
       {
@@ -233,5 +246,74 @@ describe("FE3b additions", () => {
       saveFailure(new ApiError("cannot be reviewed", 409, "cannot be reviewed"))
     ).toEqual({ kind: "other", message: "cannot be reviewed" });
     expect(saveFailure(new Error("boom")).kind).toBe("other");
+  });
+});
+
+describe("adding and removing lines (plan 0019 RL1)", () => {
+  const line = storedInvoice().items[0];
+  const three = storedInvoice({
+    items: ["Rod", "Pipe", "Sheet"].map((description, i) => ({
+      ...line,
+      description,
+      unit: ["Kg", "Mtr", "Nos"][i],
+      disc_pct: i,
+    })),
+    taxable_total: 3000,
+  });
+  const loaded = formFromInvoice(three);
+  const extras = (items: LineItem[] | undefined) =>
+    items!.map((i) => [i.description, i.unit, i.disc_pct]);
+
+  it("sends lines added to a reading that had none", () => {
+    const none = storedInvoice({ items: [], taxable_total: 0 });
+    const initial = formFromInvoice(none);
+    let form = addLine(addLine(initial));
+    form = applyQtyRate({
+      ...form,
+      lines: form.lines.map((l) => ({
+        ...l,
+        quantity: "2",
+        rate: "50",
+        gst_rate: "18",
+      })),
+    });
+    const edit = reviewedInvoice(none, initial, form);
+    expect(edit.items).toHaveLength(3);
+    expect(edit.items!.map((i) => i.taxable_value)).toEqual([100, 100, 100]);
+    expect(edit).not.toHaveProperty("taxable_total");
+  });
+
+  it("keeps each line's own stored fields after a removal", () => {
+    const form = removeLine(loaded, 1);
+    expect(form.taxable).toBe("2000.00");
+    expect(extras(reviewedInvoice(three, loaded, form).items)).toEqual([
+      ["Rod", "Kg", 0],
+      ["Sheet", "Nos", 2],
+    ]);
+  });
+
+  it("sends the list when only the last line is removed", () => {
+    const edit = reviewedInvoice(three, loaded, removeLine(loaded, 2));
+    expect(extras(edit.items)).toEqual([
+      ["Rod", "Kg", 0],
+      ["Pipe", "Mtr", 1],
+    ]);
+  });
+
+  it("keeps the only line's taxable value when a second is added", () => {
+    const one = formFromInvoice(storedInvoice());
+    expect(addLine(one).lines.map((l) => l.taxable_value)).toEqual([
+      "1000",
+      "",
+    ]);
+  });
+
+  it("sends no items for no change, an empty added line included", () => {
+    expect(reviewedInvoice(three, loaded, loaded)).toEqual({});
+    expect(reviewedInvoice(three, loaded, addLine(loaded))).toEqual({});
+    const one = storedInvoice();
+    const single = formFromInvoice(one);
+    expect(reviewedInvoice(one, single, addLine(single))).toEqual({});
+    expect(removeLine(single, 0)).toBe(single);
   });
 });
