@@ -274,3 +274,44 @@ def test_changing_direction_keeps_the_printed_round_off(client, engine, doc):
         2280.0, 205.2, 205.2)
     assert inv["tax"]["round_off"] == -0.4
     assert inv["invoice_total"] == 2690.0
+
+
+def _line(description, quantity, rate, gst_rate):
+    value = quantity * rate
+    return {"description": description, "quantity": quantity, "rate": rate,
+            "gst_rate": gst_rate, "taxable_value": value, "amount": value}
+
+
+_LINES = [_line("Bolt", 2.0, 500.0, 18.0), _line("Nut", 1.0, 300.0, 5.0),
+          _line("Washer", 4.0, 50.0, 12.0)]
+
+
+def _store_lines(client, engine, doc, lines, total):
+    stored = {**doc["invoice"], "items": lines, "invoice_total": total,
+              "party_gstin": "27AAAAA0000A1Z5",  # same state: CGST + SGST
+              "taxable_total": sum(x["taxable_value"] for x in lines)}
+    _set(engine, doc, extraction_json={
+        **_get(client, doc["id"])["extraction"], "invoices": [stored]})
+
+
+@pytest.mark.parametrize("before, after, taxable, half_tax", [
+    ([], _LINES, 1500.0, 109.5),                      # OCR read no lines
+    (_LINES, [_LINES[0], _LINES[2]], 1200.0, 102.0),  # middle line removed
+])
+def test_adding_and_removing_lines_replaces_the_list(
+        client, engine, doc, before, after, taxable, half_tax):
+    total = taxable + 2 * half_tax
+    _store_lines(client, engine, doc, before, total)
+
+    r = _put(client, doc["id"], {"items": after})
+
+    assert r.status_code == 200, r.text
+    inv = _get(client, doc["id"])["extraction"]["invoices"][0]
+    fields = ("description", "quantity", "rate", "gst_rate", "taxable_value")
+    assert [[x[f] for f in fields] for x in inv["items"]] == [
+        [x[f] for f in fields] for x in after]
+    assert inv["taxable_total"] == taxable
+    assert (inv["tax"]["cgst"], inv["tax"]["sgst"], inv["tax"]["igst"]) == (
+        half_tax, half_tax, 0.0)
+    assert inv["invoice_total"] == total
+    assert "TOTAL_MISMATCH" not in {e["code"] for e in inv["exceptions"]}
