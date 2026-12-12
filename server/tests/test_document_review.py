@@ -247,3 +247,30 @@ def test_every_status_fits_the_column_and_constraint(client, engine, doc,
                                                      status):
     _set(engine, doc, status=status)
     assert _get(client, doc["id"])["status"] == status
+
+
+def test_changing_direction_keeps_the_printed_round_off(client, engine, doc):
+    """D-012: recompute rebuilds ``tax`` from scratch, so the round-off has to
+    come back from the printed total (2280 + 205.20 + 205.20 - 0.40)."""
+    read = doc["invoice"]
+    stored = {**read,
+              "items": [{**read["items"][0], "taxable_value": 2280.0,
+                         "amount": 2280.0, "quantity": 1.0, "rate": 2280.0,
+                         "gst_rate": 18.0}],
+              "party_gstin": "27AAAAA0000A1Z5",  # same state: CGST + SGST
+              "taxable_total": 2280.0, "invoice_total": 2690.0,
+              "tax": {**read["tax"], "cgst": 205.2, "sgst": 205.2,
+                      "igst": 0.0, "round_off": -0.4}}
+    _set(engine, doc, extraction_json={
+        **_get(client, doc["id"])["extraction"], "invoices": [stored]})
+    changed = "sale" if read["direction"] != "sale" else "purchase"
+
+    r = _put(client, doc["id"], {"direction": changed})
+
+    assert r.status_code == 200, r.text
+    inv = _get(client, doc["id"])["extraction"]["invoices"][0]
+    assert inv["direction"] == changed
+    assert (inv["taxable_total"], inv["tax"]["cgst"], inv["tax"]["sgst"]) == (
+        2280.0, 205.2, 205.2)
+    assert inv["tax"]["round_off"] == -0.4
+    assert inv["invoice_total"] == 2690.0
