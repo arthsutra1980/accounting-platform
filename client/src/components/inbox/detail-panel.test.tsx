@@ -8,7 +8,12 @@ import { DetailPanel } from "./detail-panel";
 import * as api from "@/lib/api";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import type { DocumentDetail } from "@/lib/api/types";
-import { documentDetail, storedInvoice } from "@/test/fixtures/inbox";
+import {
+  documentDetail,
+  documentInvoice,
+  storedInvoice,
+} from "@/test/fixtures/inbox";
+import { utkalExceptions } from "@/test/fixtures/review";
 
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
@@ -166,6 +171,73 @@ describe("DetailPanel company guard (plan 0015 A9)", () => {
         .getAttribute("data-severity")
     ).toBe("warning");
     expect(button("Approve")!.disabled).toBe(false);
+  });
+});
+
+describe("DetailPanel checklist actions (plan 0019)", () => {
+  const flagged = () =>
+    documentDetail({
+      extraction: {
+        invoices: [
+          storedInvoice({
+            direction: "unknown",
+            items: [],
+            exceptions: utkalExceptions,
+          }),
+        ],
+      },
+    });
+
+  it.each([
+    ["Set place of supply", "place_of_supply_code"],
+    ["It's mine, set sale or purchase", "direction"],
+    ["Add line items", "item-0"],
+    ["Add pincode", "party_pincode"],
+  ])("%s opens the editor at that field", async (label, name) => {
+    await mount(flagged());
+    await act(async () => button(label)!.click());
+    expect(document.activeElement?.getAttribute("name")).toBe(name);
+  });
+
+  it("opens on the flagged invoice of a multi-invoice file", async () => {
+    await mount(
+      documentDetail({
+        extraction: {
+          invoices: [
+            storedInvoice(),
+            storedInvoice({
+              invoice_number: "B-2",
+              exceptions: [
+                {
+                  code: "MISSING_INVOICE_DATE",
+                  severity: "error",
+                  message: "Invoice / Voucher Date is missing.",
+                },
+              ],
+            }),
+          ],
+        },
+        invoices: [
+          documentInvoice(),
+          documentInvoice({ invoice_index: 1, invoice_number: "B-2" }),
+        ],
+      })
+    );
+    await act(async () => button("Set date")!.click());
+    expect(document.activeElement?.getAttribute("name")).toBe("invoice_date");
+    expect(
+      host.querySelector<HTMLInputElement>('[name="invoice_number"]')!.value
+    ).toBe("B-2");
+  });
+
+  it("Discard in the list asks for the same confirmation as the header", async () => {
+    await mount(flagged());
+    const inList = [
+      ...host.querySelectorAll<HTMLButtonElement>("[data-exception] button"),
+    ].find((b) => b.textContent === "Discard")!;
+    await act(async () => inList.click());
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(api.discardDocument).not.toHaveBeenCalled();
   });
 });
 

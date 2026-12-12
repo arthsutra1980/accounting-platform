@@ -91,6 +91,56 @@ afterEach(() => {
 });
 
 describe("OcrEditor", () => {
+  const select = (name: string, value: string) => {
+    const el = host.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+    act(() => {
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  const sent = () => vi.mocked(api.putExtraction).mock.calls[0][1];
+
+  it("sends a changed place of supply by its code only", async () => {
+    vi.mocked(api.putExtraction).mockResolvedValue(extracted);
+    mount(extracted);
+    select("place_of_supply_code", "21");
+    await click("Save corrections");
+    expect(sent()).toEqual([{ place_of_supply_code: "21" }]);
+  });
+
+  it("sends a party state with its name, and a pincode as typed", async () => {
+    vi.mocked(api.putExtraction).mockResolvedValue(extracted);
+    mount(extracted);
+    select("party_state_code", "21");
+    type("party_pincode", "751010");
+    await click("Save corrections");
+    expect(sent()).toEqual([
+      { party_state_code: "21", party_state: "Odisha", party_pincode: "751010" },
+    ]);
+  });
+
+  it("flags a short pincode and saves nothing", async () => {
+    mount(extracted);
+    type("party_pincode", "7510");
+    await click("Save corrections");
+    expect(host.textContent).toContain("A pincode has 6 digits");
+    expect(api.putExtraction).not.toHaveBeenCalled();
+  });
+
+  it("shows a misread state code as itself", () => {
+    mount(
+      documentDetail({
+        extraction: {
+          invoices: [storedInvoice({ place_of_supply_code: "55" })],
+        },
+      })
+    );
+    const el = host.querySelector<HTMLSelectElement>(
+      '[name="place_of_supply_code"]'
+    )!;
+    expect(el.value).toBe("55");
+  });
+
   it("shows every field, filled from the reading, with a way back", () => {
     mount(extracted);
     const labels = [...host.querySelectorAll("form label")].map(
@@ -101,6 +151,9 @@ describe("OcrEditor", () => {
       "Invoice no",
       "Party",
       "GSTIN",
+      "Party state",
+      "Party pincode",
+      "Place of supply",
       "Date",
       "HSN / SAC",
       "Item",

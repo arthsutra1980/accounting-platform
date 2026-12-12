@@ -81,27 +81,29 @@ describe("COMPANY_NOT_ON_INVOICE in the inbox", () => {
     show(guarded("error", null));
     expect(row().getAttribute("data-severity")).toBe("error");
     expect(row().textContent).toContain("isn't on this invoice");
-    expect(count()).toBe("1 error");
+    expect(count()).toBe("Needs review · 1 to fix");
     expect(approve().disabled).toBe(true);
     expect(host.textContent).toContain(ERRORS_BLOCK_NOTE);
+    // calm, not a crash: neither the note nor the rows are red boxes
+    expect(host.querySelector(".bg-danger-bg")).toBeNull();
   });
 
   it("names the matching company under the error", () => {
     show(guarded("error", { id: "c2", name: "Narsingh" }));
     expect(row().textContent).toContain(
-      "This looks like Narsingh's invoice. Discard it here and upload it under Narsingh."
+      "It looks like Narsingh's invoice. Discard it here and upload it under Narsingh."
     );
   });
 
   it("says nothing about another company without one", () => {
     show(guarded("error"));
-    expect(host.textContent).not.toContain("This looks like");
+    expect(host.textContent).not.toContain("looks like");
   });
 
   it("as a warning leaves Approve & post enabled", () => {
     show(guarded("warning"));
     expect(row().getAttribute("data-severity")).toBe("warning");
-    expect(count()).toBe("1 warning");
+    expect(count()).toBe("1 to check");
     expect(approve().disabled).toBe(false);
     expect(host.textContent).not.toContain(ERRORS_BLOCK_NOTE);
   });

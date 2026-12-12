@@ -30,6 +30,8 @@ import {
   type EditLine,
   type FieldErrors,
 } from "@/lib/ocr-edit";
+import type { EditField } from "@/lib/review-issues";
+import { STATE_CODES, STATE_SELECT_OPTIONS } from "@/lib/states";
 import { confirmDiscard } from "@/lib/unsaved-changes";
 import { cn } from "@/lib/utils";
 
@@ -96,6 +98,8 @@ export function OcrEditor({
   onSaved,
   onDirtyChange,
   onOpenDocument,
+  focusField,
+  focusInvoice = 0,
 }: {
   /** a snapshot: polls landing mid-edit must not change it */
   detail: DocumentDetail;
@@ -106,12 +110,25 @@ export function OcrEditor({
   onDirtyChange?: (dirty: boolean) => void;
   /** show another document (the original of a duplicate) */
   onOpenDocument?: (id: string) => void;
+  /** open scrolled to, and focused on, this input */
+  focusField?: EditField;
+  /** which invoice of the file to open on */
+  focusInvoice?: number;
 }) {
   const stored: Invoice[] = detail.extraction?.invoices ?? [];
   const recheck = isFixAndRecheck(detail);
   const [initial] = useState(() => stored.map(formFromInvoice));
   const [forms, setForms] = useState(initial);
-  const [current, setCurrent] = useState(0);
+  const [current, setCurrent] = useState(focusInvoice);
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!focusField) return;
+    const el = formRef.current?.querySelector<HTMLElement>(
+      `[name="${focusField}"]`
+    );
+    el?.scrollIntoView?.({ block: "center" });
+    el?.focus();
+  }, [focusField]);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [duplicateOf, setDuplicateOf] = useState<{
@@ -308,6 +325,33 @@ export function OcrEditor({
       )}
     />
   );
+  const stateSelect = (
+    id: "place_of_supply_code" | "party_state_code",
+    label: string,
+    recalc?: Recalc
+  ) =>
+    field(
+      id,
+      label,
+      <select
+        id={`ocr-${id}`}
+        name={id}
+        value={form[id]}
+        onChange={(e) => set(id, e.target.value, recalc)}
+        className={FIELD}
+      >
+        <option value="">Not set</option>
+        {/* a misread code still has to show as itself */}
+        {form[id] && !(form[id] in STATE_CODES) && (
+          <option value={form[id]}>{form[id]} · unknown code</option>
+        )}
+        {STATE_SELECT_OPTIONS.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    );
   const decimal = { inputMode: "decimal" as const, autoComplete: "off" };
   /** CGST / SGST / IGST: shown, never typed */
   const lockedTax = (id: "cgst" | "sgst" | "igst", label: string) =>
@@ -400,6 +444,7 @@ export function OcrEditor({
       </div>
 
       <form
+        ref={formRef}
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
@@ -468,6 +513,18 @@ export function OcrEditor({
               { maxLength: 15, className: "font-mono uppercase" }
             )
           )}
+          {stateSelect("party_state_code", "Party state", "tax")}
+          {field(
+            "party_pincode",
+            "Party pincode",
+            textInput(
+              "party_pincode",
+              form.party_pincode,
+              (v) => set("party_pincode", v.replace(/\s/g, "")),
+              { maxLength: 6, inputMode: "numeric", className: "font-mono" }
+            )
+          )}
+          {stateSelect("place_of_supply_code", "Place of supply", "tax")}
           {field(
             "invoice_date",
             "Date",

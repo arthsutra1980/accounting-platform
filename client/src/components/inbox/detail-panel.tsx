@@ -32,6 +32,7 @@ import {
 } from "@/lib/inbox-queries";
 import { deriveLifecycle } from "@/lib/lifecycle";
 import { canEditReading, isFixAndRecheck } from "@/lib/ocr-edit";
+import type { EditField } from "@/lib/review-issues";
 
 const ACTION =
   "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12.5px] font-semibold disabled:pointer-events-none disabled:opacity-50";
@@ -72,7 +73,11 @@ export function DetailPanel({
   );
   const qc = useQueryClient();
   // a snapshot: a poll landing mid-edit must not change what is being edited
-  const [editing, setEditing] = useState<DocumentDetail | null>(null);
+  const [editing, setEditing] = useState<{
+    detail: DocumentDetail;
+    /** where a checklist action sends the reviewer */
+    focus?: EditFocus;
+  } | null>(null);
   const { activeCompany, activeOrg } = useAuth();
   const role = activeCompany?.role ?? activeOrg?.role;
   const bridge = useBridgeDocument();
@@ -94,10 +99,12 @@ export function DetailPanel({
     : requeue.error
       ? actionFailure(requeue.error, "requeue")
       : null;
-  if (editing?.id === doc.id)
+  if (editing?.detail.id === doc.id)
     return (
       <OcrEditor
-        detail={editing}
+        detail={editing.detail}
+        focusInvoice={editing.focus?.invoice}
+        focusField={editing.focus?.field}
         onBack={() => setEditing(null)}
         onDirtyChange={onDirtyChange}
         onOpenDocument={onOpenDocument}
@@ -105,7 +112,7 @@ export function DetailPanel({
           // the list and this detail both show the reading; back shows the saved one
           await qc.invalidateQueries({ queryKey: ["documents"] });
           toast.success(
-            isFixAndRecheck(editing) && saved.status === "reviewed"
+            isFixAndRecheck(editing.detail) && saved.status === "reviewed"
               ? "Re-checked — moved to Review"
               : "Corrections saved"
           );
@@ -125,7 +132,10 @@ export function DetailPanel({
       detail={data}
       failed={isError}
       onRetry={() => refetch()}
-      onEdit={editable ? () => setEditing(data) : undefined}
+      onEdit={
+        editable ? (focus) => setEditing({ detail: data, focus }) : undefined
+      }
+      companyGstin={activeCompany?.gstin}
       actions={
         plan && {
           plan,
@@ -182,6 +192,11 @@ export interface DetailActions {
   onRequeue: () => void;
 }
 
+export interface EditFocus {
+  invoice: number;
+  field: EditField;
+}
+
 export function DetailView({
   doc,
   detail,
@@ -189,6 +204,7 @@ export function DetailView({
   onRetry,
   onEdit,
   actions,
+  companyGstin,
   children,
 }: {
   doc: DocumentRow;
@@ -196,9 +212,10 @@ export function DetailView({
   failed: boolean;
   onRetry: () => void;
   /** set only when the reading can be corrected */
-  onEdit?: () => void;
+  onEdit?: (focus?: EditFocus) => void;
   /** Approve & post / Discard / Re-queue, as the document allows */
   actions?: DetailActions;
+  companyGstin?: string;
   /** shown under the header: confirmations, the post step, errors */
   children?: React.ReactNode;
 }) {
@@ -252,7 +269,7 @@ export function DetailView({
             {onEdit && (
               <button
                 type="button"
-                onClick={onEdit}
+                onClick={() => onEdit()}
                 disabled={busy}
                 className={GHOST}
               >
@@ -293,7 +310,7 @@ export function DetailView({
         {plan?.approveDisabled && (
           <p
             data-note="approve-disabled"
-            className="mb-3 rounded-lg bg-danger-bg px-3 py-2 text-[12.5px] font-medium text-danger-fg"
+            className="mb-3 text-[12.5px] text-muted"
           >
             {plan.approveDisabled}
           </p>
@@ -306,6 +323,14 @@ export function DetailView({
                 invoices={detail.invoices}
                 documentId={detail.id}
                 readings={detail.extraction?.invoices}
+                issueActions={{
+                  onEditField:
+                    onEdit &&
+                    ((invoice, field) => onEdit({ invoice, field })),
+                  onDiscard: plan?.discard ? actions!.onDiscard : undefined,
+                  busy,
+                  companyGstin,
+                }}
               />
             ) : (
               <p className="text-[13px] text-muted">

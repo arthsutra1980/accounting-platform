@@ -12,9 +12,10 @@ import {
   InvoiceStockNotes,
   LineStockCell,
 } from "@/components/inbox/line-stock";
-import { ExceptionsPanel } from "@/components/invoices/exceptions-panel";
+import { ReviewIssues } from "@/components/inbox/review-issues";
+import { buildReviewIssues, type EditField } from "@/lib/review-issues";
 import { lineStock } from "@/lib/stock-inbox";
-import { cn, formatDisplayDate, formatInr } from "@/lib/utils";
+import { formatDisplayDate, formatInr } from "@/lib/utils";
 
 type Fact = [label: string, value: React.ReactNode];
 
@@ -81,54 +82,45 @@ function invoiceFacts(
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** What the checks flagged on one invoice, above its fields (plan 0015 A8). */
-function InvoiceExceptions({
+/** What a checklist action can do here; a missing handler hides its button. */
+export interface IssueActions {
+  /** open the OCR editor on that invoice, at that field */
+  onEditField?: (invoiceIndex: number, field: EditField) => void;
+  onDiscard?: () => void;
+  busy?: boolean;
+  companyGstin?: string;
+}
+
+/** What the checks flagged on one invoice, above its fields (plan 0019). */
+function InvoiceIssues({
   invoice,
   reading,
+  onEditField,
+  onDiscard,
+  busy,
+  companyGstin,
 }: {
   invoice: DocumentInvoice;
   reading: Invoice | undefined;
-}) {
-  const exceptions = reading?.exceptions ?? [];
-  if (exceptions.length === 0) return null;
-  const errors = exceptions.filter((e) => e.severity === "error").length;
-  const warnings = exceptions.filter((e) => e.severity === "warning").length;
-  const count = [
-    errors > 0 && plural(errors, "error"),
-    warnings > 0 && plural(warnings, "warning"),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const other = invoice.matching_company;
+} & IssueActions) {
+  const issues = buildReviewIssues(reading?.exceptions ?? [], {
+    companyGstin,
+    matchingCompany: invoice.matching_company,
+  });
   return (
-    <div className="mb-3 space-y-1.5">
-      {count && (
-        <p
-          data-exception-count
-          className={cn(
-            "text-[12.5px] font-semibold",
-            errors > 0 ? "text-danger-fg" : "text-warning-fg"
-          )}
-        >
-          {count}
-        </p>
-      )}
-      <ExceptionsPanel
-        invoice={{ exceptions, assumptions: [] }}
-        hints={
-          other
-            ? {
-                COMPANY_NOT_ON_INVOICE: (
-                  <>
-                    This looks like <b>{other.name}</b>&apos;s invoice. Discard
-                    it here and upload it under {other.name}.
-                  </>
-                ),
-              }
-            : undefined
-        }
-      />
-    </div>
+    <ReviewIssues
+      issues={issues}
+      busy={busy}
+      onDiscard={onDiscard}
+      onEdit={
+        onEditField &&
+        ((action) =>
+          onEditField(
+            invoice.invoice_index,
+            action.kind === "add-lines" ? "item-0" : action.field
+          ))
+      }
+    />
   );
 }
 
@@ -143,10 +135,12 @@ export function ExtractedFields({
   invoices,
   documentId,
   readings,
+  issueActions,
 }: {
   invoices: DocumentInvoice[];
   documentId?: string;
   readings?: Invoice[];
+  issueActions?: IssueActions;
 }) {
   return invoices.map((inv, n) => (
     <Fragment key={inv.invoice_index}>
@@ -155,7 +149,11 @@ export function ExtractedFields({
           Invoice {n + 1} of {invoices.length}
         </h4>
       )}
-      <InvoiceExceptions invoice={inv} reading={readings?.[inv.invoice_index]} />
+      <InvoiceIssues
+        invoice={inv}
+        reading={readings?.[inv.invoice_index]}
+        {...issueActions}
+      />
       {documentId && <InvoiceStockNotes invoice={inv} />}
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13.5px]">
         {invoiceFacts(inv, documentId).map(([label, value], i) => (

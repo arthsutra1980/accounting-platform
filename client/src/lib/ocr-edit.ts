@@ -16,6 +16,7 @@ import type {
 } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/errors";
 import { paiseToDecimal, sumPaise } from "@/lib/money";
+import { STATE_CODES } from "@/lib/states";
 
 export type Direction = Invoice["direction"];
 
@@ -34,6 +35,9 @@ export interface EditForm {
   invoice_number: string;
   party_name: string;
   party_gstin: string;
+  party_state_code: string;
+  party_pincode: string;
+  place_of_supply_code: string;
   /** YYYY-MM-DD, or "" when the stored date isn't one */
   invoice_date: string;
   /** always at least one, so the item fields always show */
@@ -103,6 +107,9 @@ export function formFromInvoice(inv: Invoice): EditForm {
     invoice_number: inv.invoice_number ?? "",
     party_name: inv.party_name ?? "",
     party_gstin: inv.party_gstin ?? "",
+    party_state_code: inv.party_state_code ?? "",
+    party_pincode: inv.party_pincode ?? "",
+    place_of_supply_code: inv.place_of_supply_code ?? "",
     invoice_date: ISO_DATE.test(inv.invoice_date ?? "") ? inv.invoice_date : "",
     lines: lines.length > 0 ? lines : [{ ...BLANK_LINE }],
     taxable: text(inv.taxable_total),
@@ -248,6 +255,12 @@ export function validateForm(form: EditForm, initial: EditForm): FieldErrors {
     !/^[0-9A-Z]{15}$/.test(form.party_gstin)
   )
     errors.party_gstin = "A GSTIN has 15 letters and digits";
+  if (
+    form.party_pincode !== initial.party_pincode &&
+    form.party_pincode &&
+    !/^\d{6}$/.test(form.party_pincode)
+  )
+    errors.party_pincode = "A pincode has 6 digits";
   return errors;
 }
 
@@ -280,9 +293,18 @@ export function reviewedInvoice(
     "invoice_number",
     "party_name",
     "party_gstin",
+    "party_pincode",
+    "place_of_supply_code",
     "invoice_date",
   ] as const) {
     if (form[key] !== initial[key]) edit[key] = form[key].trim();
+  }
+
+  // the server fills a place-of-supply name from its code, but not the party's
+  // state name, which the GSTR completeness check reads
+  if (form.party_state_code !== initial.party_state_code) {
+    edit.party_state_code = form.party_state_code;
+    edit.party_state = STATE_CODES[form.party_state_code] ?? "";
   }
 
   const before = effectiveLines(initial);
