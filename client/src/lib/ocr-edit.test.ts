@@ -107,6 +107,28 @@ describe("the Edit-OCR form", () => {
     });
   });
 
+  it("keeps the printed round-off in the total (D-012, sales 1.pdf)", () => {
+    const sales = storedInvoice({
+      direction: "sale",
+      taxable_total: 2280,
+      tax: { cgst: 205.2, sgst: 205.2, igst: 0, cess: 0, round_off: -0.4 },
+      invoice_total: 2690,
+    });
+    const loaded = formFromInvoice(sales);
+    const edited = { ...loaded, direction: "purchase" as const };
+    // /recompute answers with the same tax and round-off
+    const next = withServerTax(edited, { ...sales, direction: "purchase" });
+    expect(next.total).toBe("2690.00"); // not 2690.40
+    // the total is the printed one, so it is left as stored
+    expect(reviewedInvoice(sales, loaded, next)).not.toHaveProperty(
+      "invoice_total"
+    );
+  });
+
+  it("adds nothing to the total for a zero round-off", () => {
+    expect(withServerTax(initial, stored).total).toBe("1180.00");
+  });
+
   it("flags unreadable numbers before saving", () => {
     const errors = validateForm(
       {

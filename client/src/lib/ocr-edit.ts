@@ -174,13 +174,17 @@ export function invoiceForRecompute(
   return { ...stored, ...edit, items: edit.items ?? stored.items } as Invoice;
 }
 
-/** Take the server's tax; the total becomes taxable + tax, summed exactly. */
+/**
+ * Take the server's tax; the total becomes taxable + tax + round-off, summed
+ * exactly (D-012: dropping the printed round-off saves a wrong total).
+ */
 export function withServerTax(form: EditForm, result: Invoice): EditForm {
   const taxable = text(result.taxable_total) || form.taxable;
   const cgst = text(result.tax?.cgst);
   const sgst = text(result.tax?.sgst);
   const igst = text(result.tax?.igst);
   const cess = text(result.tax?.cess);
+  const roundOff = text(result.tax?.round_off);
   const lines =
     result.items.length === form.lines.length
       ? form.lines.map((line, i) => ({
@@ -188,7 +192,8 @@ export function withServerTax(form: EditForm, result: Invoice): EditForm {
           taxable_value: text(result.items[i].taxable_value),
         }))
       : form.lines;
-  const total = sumDecimal([taxable, cgst, sgst, igst, cess]) ?? form.total;
+  const total =
+    sumDecimal([taxable, cgst, sgst, igst, cess, roundOff]) ?? form.total;
   return { ...form, lines, taxable, cgst, sgst, igst, total };
 }
 
@@ -307,7 +312,8 @@ export function reviewedInvoice(
     if (taxable !== null) edit.taxable_total = taxable;
   }
 
-  if (form.total !== initial.total) {
+  // by value: the recomputed "2690.00" is the stored "2690", left as stored
+  if (num(form.total) !== num(initial.total)) {
     const total = num(form.total);
     if (total !== null) edit.invoice_total = total;
   }
