@@ -361,3 +361,74 @@ describe("Fix & re-check", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 });
+
+describe("OcrEditor lines (plan 0019 RL2)", () => {
+  const save = async () => {
+    vi.mocked(api.putExtraction).mockResolvedValue(extracted);
+    await click("Save corrections");
+  };
+  const sentItems = () =>
+    vi.mocked(api.putExtraction).mock.calls[0][1][0].items!;
+  const removes = () =>
+    [...host.querySelectorAll("button")].filter((b) =>
+      b.textContent?.startsWith("Remove line")
+    );
+
+  it("adds two lines, focusing each, and saves three", async () => {
+    mount(extracted);
+    expect(removes()).toHaveLength(0);
+    await click("+ Add line");
+    expect(document.activeElement).toBe(input("hsn-1"));
+    expect(api.putExtraction).not.toHaveBeenCalled(); // Add never submits
+    expect(input("taxable-0").value).toBe("1000");
+    type("item-1", "Rope");
+    await click("+ Add line");
+    expect(document.activeElement).toBe(input("hsn-2"));
+    type("item-2", "Twine");
+    await save();
+    expect(sentItems().map((i) => i.description)).toEqual([
+      "Steel rod",
+      "Rope",
+      "Twine",
+    ]);
+  });
+
+  it("removes a line and saves the rest", async () => {
+    mount(extracted);
+    await click("+ Add line");
+    type("item-1", "Rope");
+    type("taxable-1", "200");
+    expect(removes()).toHaveLength(2);
+    await act(async () => removes()[0].click());
+    expect(removes()).toHaveLength(0);
+    expect(input("taxable").value).toBe("200.00");
+    await save();
+    expect(sentItems().map((i) => [i.description, i.taxable_value])).toEqual([
+      ["Rope", 200],
+    ]);
+  });
+
+  it("previews tax again after a removal", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.recompute).mockResolvedValue([storedInvoice()]);
+    mount(extracted);
+    await click("+ Add line");
+    await act(async () => removes()[1].click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS);
+    });
+    expect(api.recompute).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears field errors when the lines change", async () => {
+    mount(extracted);
+    type("quantity-0", "ten");
+    await click("Save corrections");
+    expect(host.textContent).toContain("Enter a number, like 10 or 2.5");
+    await click("+ Add line");
+    expect(host.textContent).not.toContain("Enter a number, like 10 or 2.5");
+    await click("Save corrections");
+    expect(host.textContent).toContain("Enter a number, like 10 or 2.5");
+    expect(api.putExtraction).not.toHaveBeenCalled();
+  });
+});

@@ -16,12 +16,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as api from "@/lib/api";
 import type { DocumentDetail, Invoice } from "@/lib/api/types";
 import {
+  addLine,
   applyQtyRate,
   canPreviewTax,
   formFromInvoice,
   invoiceForRecompute,
   isDirty,
   isFixAndRecheck,
+  removeLine,
   reviewedInvoice,
   saveFailure,
   validateForm,
@@ -129,6 +131,8 @@ export function OcrEditor({
     el?.scrollIntoView?.({ block: "center" });
     el?.focus();
   }, [focusField]);
+  /** the input of a just-added line, to focus once it is there */
+  const focusNext = useRef<string | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [duplicateOf, setDuplicateOf] = useState<{
@@ -154,6 +158,13 @@ export function OcrEditor({
   );
 
   const form = forms[current];
+  useEffect(() => {
+    if (!focusNext.current) return;
+    formRef.current
+      ?.querySelector<HTMLElement>(`[name="${focusNext.current}"]`)
+      ?.focus();
+    focusNext.current = null;
+  }, [form.lines.length]);
   const putForm = (index: number, next: EditForm) =>
     setForms((all) => all.map((f, i) => (i === index ? next : f)));
 
@@ -190,9 +201,15 @@ export function OcrEditor({
   // (key, value) setters, called only from event handlers
   const set = (key: keyof EditForm, value: string, recalc?: Recalc) =>
     edit({ ...form, [key]: value } as EditForm, recalc);
+  /** errors are keyed by line number, which adding or removing shifts */
+  function changeLines(next: EditForm) {
+    setErrors({});
+    setProblem(null);
+    edit(next, "tax");
+  }
   const setLine = (
     n: number,
-    key: keyof EditLine,
+    key: Exclude<keyof EditLine, "src">,
     value: string,
     recalc?: Recalc
   ) =>
@@ -532,7 +549,34 @@ export function OcrEditor({
               type: "date",
             })
           )}
-          {form.lines.flatMap(lineFields)}
+          {form.lines.flatMap((line, n) => [
+            ...lineFields(line, n),
+            ...(single
+              ? []
+              : [
+                  <div key={`remove-${n}`} className="flex items-end justify-end">
+                    <button
+                      type="button"
+                      onClick={() => changeLines(removeLine(form, n))}
+                      className="py-[7px] text-[12.5px] font-semibold text-muted hover:text-danger-fg hover:underline"
+                    >
+                      Remove line {n + 1}
+                    </button>
+                  </div>,
+                ]),
+          ])}
+          <div className="sm:col-span-2">
+            <button
+              type="button"
+              onClick={() => {
+                focusNext.current = `hsn-${form.lines.length}`;
+                changeLines(addLine(form));
+              }}
+              className="text-[12.5px] font-semibold text-brand hover:underline"
+            >
+              + Add line
+            </button>
+          </div>
           {field(
             "taxable",
             "Taxable (₹)",
@@ -548,7 +592,13 @@ export function OcrEditor({
           {field(
             "total",
             "Total (₹)",
-            textInput("total", form.total, (v) => set("total", v), decimal)
+            textInput(
+              "total",
+              form.total,
+              // typed: from now on the total the round-off is derived from
+              (v) => edit({ ...form, total: v, printed_total: v }),
+              decimal
+            )
           )}
         </div>
         <p id={taxHintId} className="mt-2 flex items-start gap-1 text-[12px] text-muted">
