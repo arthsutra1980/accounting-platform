@@ -80,7 +80,6 @@ function invoiceFacts(
   ];
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** What a checklist action can do here; a missing handler hides its button. */
 export interface IssueActions {
