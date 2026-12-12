@@ -80,7 +80,6 @@ function invoiceFacts(
   ];
 }
 
-
 /** What a checklist action can do here; a missing handler hides its button. */
 export interface IssueActions {
   /** open the OCR editor on that invoice, at that field */
