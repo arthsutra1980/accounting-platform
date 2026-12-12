@@ -275,7 +275,7 @@ export function buildReviewIssues(
       FROM_UNREAD_LINES.includes(e.code)
     );
     out.rootCause = {
-      title: "We read the total but not the line items",
+      title: "The total was read, but not the line items",
       detail:
         symptoms.length > 1
           ? "So taxable value and GST don't match the printed figures. Add the items and these clear."

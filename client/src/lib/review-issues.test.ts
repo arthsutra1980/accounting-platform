@@ -16,7 +16,7 @@ describe("buildReviewIssues", () => {
   it("turns the UTKAL AUTO set into a note, 2 fixes, 1 check, 1 optional", () => {
     const m = buildReviewIssues(utkalExceptions);
     expect(m.rootCause?.title).toBe(
-      "We read the total but not the line items"
+      "The total was read, but not the line items"
     );
     expect(m.rootCause?.codes).toEqual([
       "NO_LINE_ITEMS",
