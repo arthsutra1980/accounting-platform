@@ -91,6 +91,56 @@ afterEach(() => {
 });
 
 describe("OcrEditor", () => {
+  const select = (name: string, value: string) => {
+    const el = host.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+    act(() => {
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  const sent = () => vi.mocked(api.putExtraction).mock.calls[0][1];
+
+  it("sends a changed place of supply by its code only", async () => {
+    vi.mocked(api.putExtraction).mockResolvedValue(extracted);
+    mount(extracted);
+    select("place_of_supply_code", "21");
+    await click("Save corrections");
+    expect(sent()).toEqual([{ place_of_supply_code: "21" }]);
+  });
+
+  it("sends a party state with its name, and a pincode as typed", async () => {
+    vi.mocked(api.putExtraction).mockResolvedValue(extracted);
+    mount(extracted);
+    select("party_state_code", "21");
+    type("party_pincode", "751010");
+    await click("Save corrections");
+    expect(sent()).toEqual([
+      { party_state_code: "21", party_state: "Odisha", party_pincode: "751010" },
+    ]);
+  });
+
+  it("flags a short pincode and saves nothing", async () => {
+    mount(extracted);
+    type("party_pincode", "7510");
+    await click("Save corrections");
+    expect(host.textContent).toContain("A pincode has 6 digits");
+    expect(api.putExtraction).not.toHaveBeenCalled();
+  });
+
+  it("shows a misread state code as itself", () => {
+    mount(
+      documentDetail({
+        extraction: {
+          invoices: [storedInvoice({ place_of_supply_code: "55" })],
+        },
+      })
+    );
+    const el = host.querySelector<HTMLSelectElement>(
+      '[name="place_of_supply_code"]'
+    )!;
+    expect(el.value).toBe("55");
+  });
+
   it("shows every field, filled from the reading, with a way back", () => {
     mount(extracted);
     const labels = [...host.querySelectorAll("form label")].map(
@@ -101,6 +151,9 @@ describe("OcrEditor", () => {
       "Invoice no",
       "Party",
       "GSTIN",
+      "Party state",
+      "Party pincode",
+      "Place of supply",
       "Date",
       "HSN / SAC",
       "Item",
@@ -306,5 +359,76 @@ describe("Fix & re-check", () => {
       "Enter the supplier GSTIN and invoice number to re-check this document.",
     ]);
     expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe("OcrEditor lines (plan 0019 RL2)", () => {
+  const save = async () => {
+    vi.mocked(api.putExtraction).mockResolvedValue(extracted);
+    await click("Save corrections");
+  };
+  const sentItems = () =>
+    vi.mocked(api.putExtraction).mock.calls[0][1][0].items!;
+  const removes = () =>
+    [...host.querySelectorAll("button")].filter((b) =>
+      b.textContent?.startsWith("Remove line")
+    );
+
+  it("adds two lines, focusing each, and saves three", async () => {
+    mount(extracted);
+    expect(removes()).toHaveLength(0);
+    await click("+ Add line");
+    expect(document.activeElement).toBe(input("hsn-1"));
+    expect(api.putExtraction).not.toHaveBeenCalled(); // Add never submits
+    expect(input("taxable-0").value).toBe("1000");
+    type("item-1", "Rope");
+    await click("+ Add line");
+    expect(document.activeElement).toBe(input("hsn-2"));
+    type("item-2", "Twine");
+    await save();
+    expect(sentItems().map((i) => i.description)).toEqual([
+      "Steel rod",
+      "Rope",
+      "Twine",
+    ]);
+  });
+
+  it("removes a line and saves the rest", async () => {
+    mount(extracted);
+    await click("+ Add line");
+    type("item-1", "Rope");
+    type("taxable-1", "200");
+    expect(removes()).toHaveLength(2);
+    await act(async () => removes()[0].click());
+    expect(removes()).toHaveLength(0);
+    expect(input("taxable").value).toBe("200.00");
+    await save();
+    expect(sentItems().map((i) => [i.description, i.taxable_value])).toEqual([
+      ["Rope", 200],
+    ]);
+  });
+
+  it("previews tax again after a removal", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.recompute).mockResolvedValue([storedInvoice()]);
+    mount(extracted);
+    await click("+ Add line");
+    await act(async () => removes()[1].click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS);
+    });
+    expect(api.recompute).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears field errors when the lines change", async () => {
+    mount(extracted);
+    type("quantity-0", "ten");
+    await click("Save corrections");
+    expect(host.textContent).toContain("Enter a number, like 10 or 2.5");
+    await click("+ Add line");
+    expect(host.textContent).not.toContain("Enter a number, like 10 or 2.5");
+    await click("Save corrections");
+    expect(host.textContent).toContain("Enter a number, like 10 or 2.5");
+    expect(api.putExtraction).not.toHaveBeenCalled();
   });
 });

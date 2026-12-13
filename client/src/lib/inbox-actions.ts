@@ -34,7 +34,7 @@ export interface ActionPlan {
 export const STUCK_HINT = "Stuck for over 30 min";
 
 export const ERRORS_BLOCK_NOTE =
-  "Approve & post is blocked until the errors below are resolved.";
+  "Fix the items below to post this invoice.";
 
 /** The server won't bridge an invoice holding an error (`_require_bridgeable`). */
 const hasError = (invoice: Invoice) =>

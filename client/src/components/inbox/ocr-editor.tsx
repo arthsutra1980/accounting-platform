@@ -16,12 +16,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as api from "@/lib/api";
 import type { DocumentDetail, Invoice } from "@/lib/api/types";
 import {
+  addLine,
   applyQtyRate,
   canPreviewTax,
   formFromInvoice,
   invoiceForRecompute,
   isDirty,
   isFixAndRecheck,
+  removeLine,
   reviewedInvoice,
   saveFailure,
   validateForm,
@@ -30,6 +32,8 @@ import {
   type EditLine,
   type FieldErrors,
 } from "@/lib/ocr-edit";
+import type { EditField } from "@/lib/review-issues";
+import { STATE_CODES, STATE_SELECT_OPTIONS } from "@/lib/states";
 import { confirmDiscard } from "@/lib/unsaved-changes";
 import { cn } from "@/lib/utils";
 
@@ -96,6 +100,8 @@ export function OcrEditor({
   onSaved,
   onDirtyChange,
   onOpenDocument,
+  focusField,
+  focusInvoice = 0,
 }: {
   /** a snapshot: polls landing mid-edit must not change it */
   detail: DocumentDetail;
@@ -106,12 +112,27 @@ export function OcrEditor({
   onDirtyChange?: (dirty: boolean) => void;
   /** show another document (the original of a duplicate) */
   onOpenDocument?: (id: string) => void;
+  /** open scrolled to, and focused on, this input */
+  focusField?: EditField;
+  /** which invoice of the file to open on */
+  focusInvoice?: number;
 }) {
   const stored: Invoice[] = detail.extraction?.invoices ?? [];
   const recheck = isFixAndRecheck(detail);
   const [initial] = useState(() => stored.map(formFromInvoice));
   const [forms, setForms] = useState(initial);
-  const [current, setCurrent] = useState(0);
+  const [current, setCurrent] = useState(focusInvoice);
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!focusField) return;
+    const el = formRef.current?.querySelector<HTMLElement>(
+      `[name="${focusField}"]`
+    );
+    el?.scrollIntoView?.({ block: "center" });
+    el?.focus();
+  }, [focusField]);
+  /** the input of a just-added line, to focus once it is there */
+  const focusNext = useRef<string | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [duplicateOf, setDuplicateOf] = useState<{
@@ -137,6 +158,13 @@ export function OcrEditor({
   );
 
   const form = forms[current];
+  useEffect(() => {
+    if (!focusNext.current) return;
+    formRef.current
+      ?.querySelector<HTMLElement>(`[name="${focusNext.current}"]`)
+      ?.focus();
+    focusNext.current = null;
+  }, [form.lines.length]);
   const putForm = (index: number, next: EditForm) =>
     setForms((all) => all.map((f, i) => (i === index ? next : f)));
 
@@ -173,9 +201,15 @@ export function OcrEditor({
   // (key, value) setters, called only from event handlers
   const set = (key: keyof EditForm, value: string, recalc?: Recalc) =>
     edit({ ...form, [key]: value } as EditForm, recalc);
+  /** errors are keyed by line number, which adding or removing shifts */
+  function changeLines(next: EditForm) {
+    setErrors({});
+    setProblem(null);
+    edit(next, "tax");
+  }
   const setLine = (
     n: number,
-    key: keyof EditLine,
+    key: Exclude<keyof EditLine, "src">,
     value: string,
     recalc?: Recalc
   ) =>
@@ -308,6 +342,33 @@ export function OcrEditor({
       )}
     />
   );
+  const stateSelect = (
+    id: "place_of_supply_code" | "party_state_code",
+    label: string,
+    recalc?: Recalc
+  ) =>
+    field(
+      id,
+      label,
+      <select
+        id={`ocr-${id}`}
+        name={id}
+        value={form[id]}
+        onChange={(e) => set(id, e.target.value, recalc)}
+        className={FIELD}
+      >
+        <option value="">Not set</option>
+        {/* a misread code still has to show as itself */}
+        {form[id] && !(form[id] in STATE_CODES) && (
+          <option value={form[id]}>{form[id]} · unknown code</option>
+        )}
+        {STATE_SELECT_OPTIONS.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    );
   const decimal = { inputMode: "decimal" as const, autoComplete: "off" };
   /** CGST / SGST / IGST: shown, never typed */
   const lockedTax = (id: "cgst" | "sgst" | "igst", label: string) =>
@@ -400,6 +461,7 @@ export function OcrEditor({
       </div>
 
       <form
+        ref={formRef}
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
@@ -468,6 +530,18 @@ export function OcrEditor({
               { maxLength: 15, className: "font-mono uppercase" }
             )
           )}
+          {stateSelect("party_state_code", "Party state", "tax")}
+          {field(
+            "party_pincode",
+            "Party pincode",
+            textInput(
+              "party_pincode",
+              form.party_pincode,
+              (v) => set("party_pincode", v.replace(/\s/g, "")),
+              { maxLength: 6, inputMode: "numeric", className: "font-mono" }
+            )
+          )}
+          {stateSelect("place_of_supply_code", "Place of supply", "tax")}
           {field(
             "invoice_date",
             "Date",
@@ -475,7 +549,34 @@ export function OcrEditor({
               type: "date",
             })
           )}
-          {form.lines.flatMap(lineFields)}
+          {form.lines.flatMap((line, n) => [
+            ...lineFields(line, n),
+            ...(single
+              ? []
+              : [
+                  <div key={`remove-${n}`} className="flex items-end justify-end">
+                    <button
+                      type="button"
+                      onClick={() => changeLines(removeLine(form, n))}
+                      className="py-[7px] text-[12.5px] font-semibold text-muted hover:text-danger-fg hover:underline"
+                    >
+                      Remove line {n + 1}
+                    </button>
+                  </div>,
+                ]),
+          ])}
+          <div className="sm:col-span-2">
+            <button
+              type="button"
+              onClick={() => {
+                focusNext.current = `hsn-${form.lines.length}`;
+                changeLines(addLine(form));
+              }}
+              className="text-[12.5px] font-semibold text-brand hover:underline"
+            >
+              + Add line
+            </button>
+          </div>
           {field(
             "taxable",
             "Taxable (₹)",
@@ -491,7 +592,13 @@ export function OcrEditor({
           {field(
             "total",
             "Total (₹)",
-            textInput("total", form.total, (v) => set("total", v), decimal)
+            textInput(
+              "total",
+              form.total,
+              // typed: from now on the total the round-off is derived from
+              (v) => edit({ ...form, total: v, printed_total: v }),
+              decimal
+            )
           )}
         </div>
         <p id={taxHintId} className="mt-2 flex items-start gap-1 text-[12px] text-muted">
