@@ -56,6 +56,16 @@ export interface ReviewContext {
   companyGstin?: string;
   /** plan 0015: another company of the org whose GSTIN is on the invoice */
   matchingCompany?: { name: string } | null;
+  /**
+   * The reading's own fields, so TAXABILITY_UNDETERMINED can name the input
+   * that is actually missing (the server raises it for any of the three).
+   * Left out, the row falls back to place of supply.
+   */
+  reading?: {
+    direction: string;
+    place_of_supply_code: string;
+    party_state_code: string;
+  };
 }
 
 type Copy = Pick<Row, "title" | "detail"> & { actions?: Action[] };
@@ -73,6 +83,37 @@ const PLACE_OF_SUPPLY: Copy = {
   detail: "Needed to choose CGST + SGST or IGST.",
   actions: [edit("place_of_supply_code", "Set place of supply")],
 };
+const DIRECTION_UNSET: Copy = {
+  title: "Sale or purchase isn't set",
+  detail: "Needed to choose CGST + SGST or IGST.",
+  actions: [edit("direction", "Set sale or purchase")],
+};
+const PARTY_STATE_MISSING: Copy = {
+  title: "Party state is missing",
+  detail: "Needed to choose CGST + SGST or IGST.",
+  actions: [edit("party_state_code", "Set party state")],
+};
+
+/**
+ * Why the server couldn't tell intra- from inter-state (classify.py
+ * `_determine_nature`): no direction, else neither party state nor place of
+ * supply to compare with the company's state.
+ */
+type TaxabilityCause = "direction" | "place_of_supply" | "party_state";
+function taxabilityCause(
+  exceptions: Exception_[],
+  ctx: ReviewContext
+): TaxabilityCause {
+  const r = ctx.reading;
+  if (!r) return "place_of_supply";
+  if (r.direction !== "sale" && r.direction !== "purchase") return "direction";
+  if (
+    !r.place_of_supply_code ||
+    exceptions.some((e) => e.code === "INVALID_PLACE_OF_SUPPLY")
+  )
+    return "place_of_supply";
+  return "party_state";
+}
 
 function companyNotOnInvoice(e: Exception_, ctx: ReviewContext): Copy {
   const other = ctx.matchingCompany?.name;
@@ -151,7 +192,12 @@ const COPY: Record<string, (e: Exception_, ctx: ReviewContext) => Copy> = {
           actions: [edit("party_gstin", "Add GSTIN")],
         },
   INVALID_PLACE_OF_SUPPLY: () => PLACE_OF_SUPPLY,
-  TAXABILITY_UNDETERMINED: () => PLACE_OF_SUPPLY,
+  TAXABILITY_UNDETERMINED: (_e, ctx) =>
+    ({
+      direction: DIRECTION_UNSET,
+      place_of_supply: PLACE_OF_SUPPLY,
+      party_state: PARTY_STATE_MISSING,
+    })[taxabilityCause([], ctx)], // alone in its row: no INVALID_PLACE_OF_SUPPLY
   MISSING_INVOICE_NUMBER: () => ({
     title: "Invoice number is missing",
     detail: "Type it as printed on the bill.",
@@ -257,9 +303,24 @@ const COPY: Record<string, (e: Exception_, ctx: ReviewContext) => Copy> = {
 
 /** Symptoms that unread line items explain. */
 const FROM_UNREAD_LINES = ["NO_LINE_ITEMS", "TOTAL_MISMATCH", "GST_MISMATCH"];
-const MERGED_WITH: Record<string, string> = {
-  TAXABILITY_UNDETERMINED: "INVALID_PLACE_OF_SUPPLY",
-};
+/**
+ * The row a TAXABILITY_UNDETERMINED joins: with no direction it belongs to the
+ * wrong-company row when there is one (its "It's mine, set sale or purchase"
+ * is the fix), else it stands alone; with no place of supply it joins that row.
+ */
+function taxabilityGroup(
+  exceptions: Exception_[],
+  ctx: ReviewContext
+): string {
+  const has = (code: string) => exceptions.some((e) => e.code === code);
+  const cause = taxabilityCause(exceptions, ctx);
+  if (cause === "direction")
+    return has("COMPANY_NOT_ON_INVOICE")
+      ? "COMPANY_NOT_ON_INVOICE"
+      : "TAXABILITY_UNDETERMINED";
+  if (cause === "place_of_supply") return "INVALID_PLACE_OF_SUPPLY";
+  return "TAXABILITY_UNDETERMINED";
+}
 const RANK: Record<Severity, number> = { error: 2, warning: 1, info: 0 };
 
 export function buildReviewIssues(
@@ -294,14 +355,22 @@ export function buildReviewIssues(
   const groups = new Map<string, Exception_[]>();
   rest.forEach((e, i) => {
     // unknown codes are never folded together: each message is its own news
-    const key = COPY[e.code] ? (MERGED_WITH[e.code] ?? e.code) : `${e.code}-${i}`;
+    const key = !COPY[e.code]
+      ? `${e.code}-${i}`
+      : e.code === "TAXABILITY_UNDETERMINED"
+        ? taxabilityGroup(rest, ctx)
+        : e.code;
     groups.set(key, [...(groups.get(key) ?? []), e]);
   });
 
   for (const [key, group] of groups) {
-    const main = group.reduce((a, b) =>
+    // the row's own code speaks for it (a merged-in symptom never retitles it)
+    const main =
+      group.find((e) => e.code === key) ??
+      group.reduce((a, b) => (RANK[b.severity] > RANK[a.severity] ? b : a));
+    const worst = group.reduce((a, b) =>
       RANK[b.severity] > RANK[a.severity] ? b : a
-    );
+    ).severity;
     const copy = COPY[main.code]?.(main, ctx) ?? {
       title: "Check this invoice",
       detail: main.message,
@@ -311,12 +380,13 @@ export function buildReviewIssues(
       title: copy.title,
       detail: copy.detail,
       codes: [...new Set(group.map((e) => e.code))],
-      severity: main.severity,
+      severity: worst,
       actions: copy.actions ?? [],
     };
-    if (main.code === "INCOMPLETE_GSTR_PARTY_DETAILS") out.optional.push(row);
-    else if (main.severity === "error") out.fix.push(row);
-    else if (main.severity === "warning") out.check.push(row);
+    if (worst !== "error" && main.code === "INCOMPLETE_GSTR_PARTY_DETAILS")
+      out.optional.push(row);
+    else if (worst === "error") out.fix.push(row);
+    else if (worst === "warning") out.check.push(row);
     else out.optional.push(row);
   }
   return out;
