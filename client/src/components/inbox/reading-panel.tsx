@@ -104,6 +104,7 @@ function InvoiceIssues({
   const issues = buildReviewIssues(reading?.exceptions ?? [], {
     companyGstin,
     matchingCompany: invoice.matching_company,
+    reading,
   });
   return (
     <ReviewIssues
