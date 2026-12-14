@@ -1,5 +1,7 @@
 "use client";
 
+import { toast } from "sonner";
+
 import { useAuth } from "@/lib/auth/auth-context";
 import { useUI } from "@/lib/store/ui";
 
@@ -20,9 +22,10 @@ export function AddCompanyHost() {
     <AddCompanyDialog
       orgId={activeOrg.id}
       onClose={() => setOpen(false)}
-      onCreated={async () => {
+      // the server already moved the session to the new company
+      onCreated={async (_, name) => {
         await refetchMe();
-        setOpen(false);
+        toast.success(`Switched to ${name}`);
       }}
     />
   );

@@ -1,14 +1,16 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import type { CreateCompanyResult } from "@/lib/api/auth-types";
 
 import { AddCompanyForm } from "./add-company-form";
+import { BooksReady } from "./books-ready";
 
 /**
  * The Add company modal. Its own backdrop rather than settings' `Dialog`, which
- * is itself a form (forms can't nest). It stays open while a create is running.
+ * is itself a form (forms can't nest). It stays open while a create is running,
+ * then shows what was set up.
  */
 export function AddCompanyDialog({
   orgId,
@@ -20,6 +22,7 @@ export function AddCompanyDialog({
   onCreated: (result: CreateCompanyResult, name: string) => unknown;
 }) {
   const busy = useRef(false);
+  const [created, setCreated] = useState<CreateCompanyResult | null>(null);
   const close = () => {
     if (!busy.current) onClose();
   };
@@ -37,14 +40,31 @@ export function AddCompanyDialog({
         onMouseDown={(e) => e.stopPropagation()}
         className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-[16px] border border-border bg-surface p-5 shadow-2xl"
       >
-        <h2 className="font-display text-[17px] font-semibold">Add company</h2>
-        <AddCompanyForm
-          orgId={orgId}
-          submitLabel="Create company"
-          onCancel={close}
-          onBusyChange={(next) => (busy.current = next)}
-          onCreated={onCreated}
-        />
+        {created ? (
+          <BooksReady
+            year={created.financial_year}
+            linkLabel="Set opening balances"
+            continueLabel="Done"
+            onLink={onClose}
+            onContinue={onClose}
+          />
+        ) : (
+          <>
+            <h2 className="font-display text-[17px] font-semibold">
+              Add company
+            </h2>
+            <AddCompanyForm
+              orgId={orgId}
+              submitLabel="Create company"
+              onCancel={close}
+              onBusyChange={(next) => (busy.current = next)}
+              onCreated={async (result, name) => {
+                await onCreated(result, name);
+                setCreated(result);
+              }}
+            />
+          </>
+        )}
       </div>
     </div>
   );

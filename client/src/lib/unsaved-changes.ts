@@ -47,11 +47,18 @@ export function useLeaveGuard(dirty: boolean) {
 
 /**
  * The inbox's selected document, behind the guard: while the editor has
- * unsaved changes, picking another document asks first.
+ * unsaved changes, picking another document asks first. A change of `scope`
+ * (the active company) drops the selection (D-013).
  */
-export function useGuardedSelection() {
+export function useGuardedSelection(scope: string | null = null) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [selectedIn, setSelectedIn] = useState(scope);
+  if (selectedIn !== scope) {
+    setSelectedIn(scope);
+    setSelectedId(null);
+    setDirty(false);
+  }
   useLeaveGuard(dirty);
 
   const select = useCallback(

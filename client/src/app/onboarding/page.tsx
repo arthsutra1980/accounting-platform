@@ -6,7 +6,7 @@ import { Building2, Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { AddCompanyForm } from "@/components/company/add-company-form";
-import { BooksReady } from "@/components/settings/books-hints";
+import { BooksReady } from "@/components/company/books-ready";
 import * as auth from "@/lib/api/auth";
 import type { CreateCompanyResult, OrgType } from "@/lib/api/auth-types";
 import type { CreatedFinancialYear } from "@/lib/api/types";
