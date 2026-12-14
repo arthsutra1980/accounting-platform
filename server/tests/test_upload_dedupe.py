@@ -149,7 +149,7 @@ def test_two_orgs_get_independent_documents(client):
     other = _new_client(client)
     _signin(other, "other", "other@x.com")
     org = other.post("/api/v1/orgs", json={"name": "Rival"}).json()["org"]["id"]
-    other.post(f"/api/v1/orgs/{org}/companies", json={"name": "Rival Co"})
+    other.post(f"/api/v1/orgs/{org}/companies", json={"name": "Rival Co", "state_code": "27"})
     [theirs] = _send(other, ("inv.pdf", PDF))
 
     assert theirs["duplicate"] is False and theirs["id"] != mine["id"]

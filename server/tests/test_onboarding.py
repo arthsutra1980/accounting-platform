@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.ports.identity_provider import ExternalIdentity
 
-GSTIN = "27AAAAA0000A1Z5"
+GSTIN = "27AAAAA0000A1Z2"
 
 
 def _new_client(primary):
@@ -167,7 +167,7 @@ def test_switch_active_company_and_org(client):
     a = client.post(f"/api/v1/orgs/{org_id}/companies",
                     json={"name": "A", "gstin": GSTIN}).json()["company"]["id"]
     b = client.post(f"/api/v1/orgs/{org_id}/companies",
-                    json={"name": "B", "gstin": "29BBBBB0000B1Z5"}).json()["company"]["id"]
+                    json={"name": "B", "gstin": "29BBBBB0000B1ZP"}).json()["company"]["id"]
 
     r = client.post("/api/v1/session/active-company", json={"company_id": a})
     assert r.status_code == 200 and r.json()["active_company_id"] == a
@@ -191,7 +191,7 @@ def test_worker_without_permission_is_forbidden(client):
 
     # accountant cannot create companies or invite (needs org-scoped admin)
     assert worker.post(f"/api/v1/orgs/{org_id}/companies",
-                       json={"name": "X", "gstin": "29CCCCC0000C1Z5"}).status_code == 403
+                       json={"name": "X", "gstin": "29CCCCC0000C1ZG"}).status_code == 403
     assert worker.post(f"/api/v1/orgs/{org_id}/invitations",
                        json={"email": "z@x.com",
                              "grants": [{"company_id": company_id,

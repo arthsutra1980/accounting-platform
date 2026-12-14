@@ -1,4 +1,5 @@
-"""Company profile read + edit (plan 0010 BE4, contract K1 + K2, ADR-0028).
+"""Company profile read + edit (plan 0010 BE4, contract K1 + K2, ADR-0028) and
+the rules for a new company (plan 0020 AC1, ADR-0041).
 
 ORM-free (P3): orchestrates the repository ports inside the request's RLS-scoped
 transaction. ``books_status`` answers K1's ``books`` block; ``update_company``
@@ -28,6 +29,9 @@ CHOICE_FIELDS = {"gst_filing_frequency": ("monthly", "quarterly")}
 EDITABLE_FIELDS = TEXT_FIELDS + BOOL_FIELDS + tuple(CHOICE_FIELDS)
 REGISTRATION_TYPES = pf.REGISTRATION_TYPES
 MAX_NAME_LEN = 200
+# plan 0020 AC1: a new company also picks its first FY
+CREATE_FIELDS = EDITABLE_FIELDS + ("fy_start",)
+MAX_ADDRESS_LEN = 500
 
 
 class CompanyInputError(ValueError):
@@ -104,6 +108,58 @@ def _clean(body: Dict[str, Any]) -> Dict[str, Any]:
             out["pincode"] = pf.clean_pincode(out["pincode"])
     except pf.FieldError as exc:
         raise CompanyInputError(str(exc)) from exc
+    return out
+
+
+# --- AC1 create ---------------------------------------------------------------
+def clean_new_company(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate an AC1 create body and apply its defaults. ``fy_start`` comes
+    back as the trimmed string (or None); the caller parses it."""
+    unknown = sorted(set(body) - set(CREATE_FIELDS))
+    if unknown:
+        raise CompanyInputError(
+            f"unknown field(s): {', '.join(unknown)}; accepted fields are "
+            f"{', '.join(CREATE_FIELDS)}")
+    fields = {k: v.strip() if isinstance(v, str) else v
+              for k, v in body.items()}
+    fy_start = fields.pop("fy_start", None)
+    if fy_start is not None and not isinstance(fy_start, str):
+        raise CompanyInputError("fy_start must be a string")
+    # blank/absent registration type = "use the default", not an invalid value
+    if fields.get("registration_type") in (None, ""):
+        fields.pop("registration_type", None)
+    out = _clean({"name": "", "gstin": "", "state_code": "", "pan": "",
+                  "address": "", "pincode": "", "stock_enabled": True,
+                  "gst_filing_frequency": "monthly", **fields})
+    if len(out["address"]) > MAX_ADDRESS_LEN:
+        raise CompanyInputError(
+            f"address must be at most {MAX_ADDRESS_LEN} characters")
+
+    gstin = out["gstin"]
+    if gstin:
+        derived = pf.gstin_state(gstin)
+        if out["state_code"] not in ("", derived):
+            raise CompanyInputError(str(pf.gstin_state_conflict(
+                out["state_code"], gstin)))
+        out["state_code"] = derived
+        if out["pan"] and out["pan"] != gstin[2:12]:
+            raise CompanyInputError(
+                "PAN does not match the GSTIN (characters 3–12).")
+        out["pan"] = gstin[2:12]
+    elif not out["state_code"]:
+        raise CompanyInputError(
+            "Choose the company's state — there is no GSTIN to read it from.")
+
+    rt = out.setdefault("registration_type",
+                        "Regular" if gstin else "Unregistered")
+    if gstin and rt == "Unregistered":
+        raise CompanyInputError(
+            "An Unregistered company has no GSTIN — clear it or pick "
+            "Regular/Composition.")
+    if not gstin and rt != "Unregistered":
+        raise CompanyInputError(
+            "A Regular or Composition registration needs a GSTIN.")
+    out["fy_start"] = fy_start
     return out
 
 

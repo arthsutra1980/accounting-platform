@@ -34,7 +34,8 @@ def _counts(org_id, company_id):
 def test_create_company_yields_fy_periods_and_coa(client):
     org_id = _org(client)
     r = client.post(f"/api/v1/orgs/{org_id}/companies",
-                    json={"name": "Sunrise", "fy_start": "2025-04-01"})
+                    json={"name": "Sunrise", "state_code": "27",
+                          "fy_start": "2025-04-01"})
     assert r.status_code == 201, r.text
     body = r.json()
     assert set(body) == {"company", "active_company_id", "financial_year"}
@@ -57,7 +58,7 @@ def test_create_company_yields_fy_periods_and_coa(client):
 
 def test_default_fy_is_the_current_indian_fy(client):
     org_id = _org(client)                         # test clock = 2026-12-01
-    r = client.post(f"/api/v1/orgs/{org_id}/companies", json={"name": "Co"})
+    r = client.post(f"/api/v1/orgs/{org_id}/companies", json={"name": "Co", "state_code": "27"})
     fy = r.json()["financial_year"]
     assert (fy["start_date"], fy["end_date"], fy["label"]) == (
         "2026-04-01", "2027-03-31", "FY 2026-27")
@@ -81,7 +82,8 @@ def test_fy_end_and_label_for_a_january_start():
 def test_fy_start_not_first_of_month_is_422_and_writes_nothing(client, fy_start):
     org_id = _org(client)
     r = client.post(f"/api/v1/orgs/{org_id}/companies",
-                    json={"name": "Co", "fy_start": fy_start})
+                    json={"name": "Co", "state_code": "27",
+                          "fy_start": fy_start})
     assert r.status_code == 422, r.text
     assert isinstance(r.json()["detail"], str)
     from app import deps
@@ -96,7 +98,7 @@ def test_failure_rolls_back_the_company(client, monkeypatch):
         raise RuntimeError("seed failed")
     monkeypatch.setattr(company_setup.masters_seed, "seed_company_masters", boom)
     with pytest.raises(RuntimeError):
-        client.post(f"/api/v1/orgs/{org_id}/companies", json={"name": "Co"})
+        client.post(f"/api/v1/orgs/{org_id}/companies", json={"name": "Co", "state_code": "27"})
     from app import deps
     with deps.get_engine().connect() as c:
         assert c.execute(text("SELECT count(*) FROM companies")).scalar() == 0
@@ -104,7 +106,7 @@ def test_failure_rolls_back_the_company(client, monkeypatch):
 
 def test_fy_create_must_be_contiguous(client):
     org_id = _org(client)
-    client.post(f"/api/v1/orgs/{org_id}/companies", json={"name": "Co"})
+    client.post(f"/api/v1/orgs/{org_id}/companies", json={"name": "Co", "state_code": "27"})
 
     def post(start, end, label):
         return client.post("/api/v1/financial-years", json={

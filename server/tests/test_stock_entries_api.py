@@ -192,7 +192,7 @@ def test_item_422s(books, items, extra, msg):
 
 def test_other_company_item_is_404(books):
     client, fy, ids = books
-    _org_company(client, gstin="29BBBBB0000B1Z5")
+    _org_company(client, gstin="29BBBBB0000B1ZP")
     fy_b = _create_fy(client)
     cust = _ledger(client, {"kind": "customer", "name": "B cust",
                             "state_code": "29"})

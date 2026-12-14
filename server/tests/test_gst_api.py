@@ -32,7 +32,7 @@ from test_accounting_api import (_create_fy, _new_client,  # noqa: F401
 from test_credit_notes_api import _create, _entry, _post
 from test_entries_api import _ledger
 
-GSTIN_CO = "27AAAAA0000A1Z5"
+GSTIN_CO = "27AAAAA0000A1Z2"
 REG_INTRA = "27CCCCC3333C1Z2"
 REG_INTER = "29DDDDD4444D1ZJ"
 REG_SUPPLIER = "29BBBBB0000B1ZP"
@@ -357,7 +357,7 @@ def test_another_company_sees_nothing(books):
     client, _, _, _ = books
     org = client.get("/api/v1/company").json()["company"]["org_id"]
     r = client.post(f"/api/v1/orgs/{org}/companies",
-                    json={"name": "Co B", "gstin": "29AAAAA0000A1Z9"})
+                    json={"name": "Co B", "gstin": "29AAAAA0000A1ZY"})
     assert r.status_code == 201, r.text        # active company is now B
     g = _ok(client, "gstr1", period=MAY)
     assert all(rows == [] for name, rows in g["sections"].items()
