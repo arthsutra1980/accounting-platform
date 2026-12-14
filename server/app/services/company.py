@@ -19,6 +19,7 @@ from app.ports.company_repo import CompanyRepo, DuplicateGSTIN
 
 ENTITY_COMPANY = "company"
 ACTION_COMPANY_UPDATE = "company.update"
+ACTION_COMPANY_CREATE = "company.create"
 
 TEXT_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
                "address", "pincode")
@@ -39,7 +40,8 @@ class CompanyInputError(ValueError):
 
 
 class CompanyConflict(ValueError):
-    """Duplicate GSTIN in the org, or a state change after posting (→ 409)."""
+    """Duplicate GSTIN or name in the org, or a state change after posting
+    (→ 409)."""
 
 
 # --- K1 books status ---------------------------------------------------------
@@ -111,6 +113,17 @@ def _clean(body: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+# --- duplicate name (plan 0020, ADR-0041) -------------------------------------
+def check_name_free(companies: CompanyRepo, org_id: uuid.UUID, name: str,
+                    *, exclude_id: Optional[uuid.UUID] = None) -> None:
+    """Company names are unique per org, trimmed + case-insensitive. An app
+    check, not an index: orgs hold few companies and old data may repeat."""
+    if any(c.id != exclude_id and pf.same_name(c.name, name)
+           for c in companies.list_for_org(org_id)):
+        raise CompanyConflict(
+            f'A company named "{name}" already exists in this organization.')
+
+
 # --- AC1 create ---------------------------------------------------------------
 def clean_new_company(body: Dict[str, Any]) -> Dict[str, Any]:
     """Validate an AC1 create body and apply its defaults. ``fy_start`` comes
@@ -163,6 +176,17 @@ def clean_new_company(body: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def record_created(company: dto.Company, *, audit_repo: AuditLogRepo,
+                   actor_user_id: Optional[uuid.UUID]) -> None:
+    """The ``company.create`` audit row. The caller has set the NEW company's
+    RLS context."""
+    audit_repo.record(
+        org_id=company.org_id, company_id=company.id,
+        actor_user_id=actor_user_id, entity_type=ENTITY_COMPANY,
+        entity_id=company.id, action=ACTION_COMPANY_CREATE,
+        before=None, after=_snapshot(company))
+
+
 def update_company(company: dto.Company, body: Dict[str, Any], *,
                    companies: CompanyRepo, has_posted_vouchers: bool,
                    audit_repo: AuditLogRepo,
@@ -185,6 +209,9 @@ def update_company(company: dto.Company, body: Dict[str, Any], *,
     if not changes:
         return company
 
+    if "name" in changes:
+        check_name_free(companies, company.org_id, changes["name"],
+                        exclude_id=company.id)
     if "gstin" in changes and changes["gstin"]:
         other = companies.find_by_gstin(company.org_id, changes["gstin"])
         if other is not None and other.id != company.id:

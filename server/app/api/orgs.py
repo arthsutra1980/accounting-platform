@@ -13,7 +13,8 @@ from typing import Annotated, Any, Dict
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from app.adapters.persistence.db import set_rls_context
-from app.deps import (get_account_group_repo, get_company_repo, get_db,
+from app.deps import (get_account_group_repo, get_audit_log_repo,
+                      get_company_repo, get_db,
                       get_email_sender, get_financial_period_repo,
                       get_financial_year_repo, get_invitation_repo,
                       get_ledger_repo, get_membership_repo, get_org_repo,
@@ -101,7 +102,8 @@ def create_company(org_id: uuid.UUID, session: Session,
                    ledger_repo=Depends(get_ledger_repo),
                    voucher_type_repo=Depends(get_voucher_type_repo),
                    fy_repo=Depends(get_financial_year_repo),
-                   period_repo=Depends(get_financial_period_repo)):
+                   period_repo=Depends(get_financial_period_repo),
+                   audit_repo=Depends(get_audit_log_repo)):
     """Create a company under an org the caller may add to; the session's active
     company switches to it. In the same transaction (plan 0010 K3, ADR-0028) the
     company's chart of accounts is seeded and its first financial year created
@@ -121,8 +123,9 @@ def create_company(org_id: uuid.UUID, session: Session,
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     data["fy_start"] = start.isoformat()
     try:
+        company_service.check_name_free(companies, org_id, data["name"])
         company = companies.create(org_id, data)
-    except DuplicateGSTIN as exc:
+    except (company_service.CompanyConflict, DuplicateGSTIN) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     # Tenant-data writes below run under the NEW company's RLS context (the
     # same GUC seam ``tenant_context`` uses), inside this request's transaction.
@@ -131,6 +134,8 @@ def create_company(org_id: uuid.UUID, session: Session,
         org_id=org_id, company_id=company.id, start=start, groups=group_repo,
         ledgers=ledger_repo, voucher_types=voucher_type_repo, fy_repo=fy_repo,
         period_repo=period_repo)
+    company_service.record_created(company, audit_repo=audit_repo,
+                                   actor_user_id=session.user_id)
     store.set_active(session.session_id, active_org_id=org_id,
                      active_company_id=company.id)
     return {"company": company_dict(company), "active_company_id": str(company.id),
