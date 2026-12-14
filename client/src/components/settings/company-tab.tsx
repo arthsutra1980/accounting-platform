@@ -12,6 +12,7 @@ import { useCompany, useUpdateCompany } from "@/lib/books-queries";
 import {
   companyForm,
   companyPatch,
+  FILING_FREQUENCIES,
   REGISTRATION_TYPES,
   type CompanyForm,
 } from "@/lib/settings";
@@ -76,11 +77,6 @@ export function CompanyTab() {
   );
 }
 
-const FREQUENCIES = [
-  { value: "monthly", label: "Monthly" },
-  { value: "quarterly", label: "Quarterly (QRMP)" },
-] as const;
-
 /**
  * Plan 0018 C-C1: how the GST page offers periods. Only the picker changes —
  * no data does. Editable with `org:manage`, as the other company fields.
@@ -91,7 +87,7 @@ export function GstFrequency({ company }: { company: CompanyProfile }) {
   const [error, setError] = useState<string | null>(null);
   // companies from before the setting read as monthly
   const current = company.gst_filing_frequency ?? "monthly";
-  const label = FREQUENCIES.find((f) => f.value === current)?.label ?? current;
+  const label = FILING_FREQUENCIES.find((f) => f.value === current)?.label ?? current;
 
   function change(value: string) {
     if (value === current) return;
@@ -112,7 +108,7 @@ export function GstFrequency({ company }: { company: CompanyProfile }) {
             name="gst_filing_frequency"
             value={current}
             onChange={change}
-            options={FREQUENCIES.map((f) => ({ value: f.value, label: f.label }))}
+            options={FILING_FREQUENCIES}
             disabled={update.isPending}
           />
         </Field>
