@@ -52,7 +52,18 @@ def _org_dict(o) -> dict:
 
 def _company_dict(c) -> dict:
     return {"id": str(c.id), "org_id": str(c.org_id), "name": c.name,
-            "gstin": c.gstin, "state_code": c.state_code}
+            "gstin": c.gstin, "state_code": c.state_code,
+            "registration_type": c.registration_type,
+            "gst_filing_frequency": c.gst_filing_frequency}
+
+
+def _openable(companies: list, org_mems: list) -> list:
+    """The companies the caller can open (plan 0020 AC3): every one with an
+    active org-wide membership, else only those granted individually."""
+    granted = {m.company_id for m in org_mems if m.status == "active"}
+    if None in granted:
+        return companies
+    return [c for c in companies if c.id in granted]
 
 
 @router.get("/login")
@@ -161,7 +172,8 @@ def me(session: Annotated[SessionData, Depends(get_current_session)],
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
     mems = memberships.list_for_user(user.id)
     user_orgs = orgs.list_for_user(user.id)
-    comps = (companies.list_for_org(session.active_org_id)
+    org_mems = [m for m in mems if m.org_id == session.active_org_id]
+    comps = (_openable(companies.list_for_org(session.active_org_id), org_mems)
              if session.active_org_id else [])
     return {
         "user": _user_dict(user),
@@ -174,6 +186,6 @@ def me(session: Annotated[SessionData, Depends(get_current_session)],
         else str(session.active_company_id),
         # Plan 0011 M10 (additive): the permissions held in the active context.
         "permissions": sorted(permissions_for(
-            [m for m in mems if m.org_id == session.active_org_id],
-            session.active_company_id)) if session.active_org_id else [],
+            org_mems, session.active_company_id))
+        if session.active_org_id else [],
     }
