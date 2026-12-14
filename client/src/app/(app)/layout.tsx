@@ -3,6 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 
+import { AddCompanyHost } from "@/components/company/add-company-host";
 import { QuickVoucherModal } from "@/components/entry/quick-voucher";
 import { CommandPalette } from "@/components/shell/command-palette";
 import { Sidebar } from "@/components/shell/sidebar";
@@ -62,6 +63,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </div>
       <CommandPalette />
       <QuickVoucherModal />
+      <AddCompanyHost />
     </div>
   );
 }
