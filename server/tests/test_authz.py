@@ -83,3 +83,10 @@ def test_auditor_reads_vouchers_and_reports_only():
     assert authz.VOUCHERS_READ in perms and authz.REPORTS_READ in perms
     assert authz.VOUCHERS_WRITE not in perms
     assert authz.VOUCHERS_POST not in perms
+
+
+def test_companies_create_is_held_by_admins_and_owners_only():
+    """Plan 0020 BE1 (ADR-0041)."""
+    holders = {role for role, perms in authz.ROLE_PERMISSIONS.items()
+               if authz.COMPANIES_CREATE in perms}
+    assert holders == {"platform_admin", "org_admin", "business_owner"}

@@ -20,7 +20,10 @@ DOCUMENTS_READ = "documents:read"
 DOCUMENTS_WRITE = "documents:write"
 COMPANY_READ = "company:read"
 USERS_MANAGE = "users:manage"      # invite / assign / revoke (Users & access)
-ORG_MANAGE = "org:manage"          # create companies, manage the org
+ORG_MANAGE = "org:manage"          # manage the org, edit a company profile
+# Add a company to the org (plan 0020, ADR-0041). Checked without an active
+# company, so only org-wide memberships count.
+COMPANIES_CREATE = "companies:create"
 
 # Accounting engine (Module 6, Phase C4.4). Maker-checker (SRS §6, ADR-0016):
 # the *maker* creates/edits drafts; the *checker* posts/corrects and controls
@@ -44,7 +47,7 @@ _ENGINE_ALL = {VOUCHERS_READ, VOUCHERS_WRITE, VOUCHERS_POST, PERIODS_MANAGE,
                REPORTS_READ, FY_FINALIZE, MASTERS_WRITE, STOCK_WRITE}
 
 _ALL = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ, USERS_MANAGE,
-        ORG_MANAGE} | _ENGINE_ALL
+        ORG_MANAGE, COMPANIES_CREATE} | _ENGINE_ALL
 _BOOKKEEPER = {DOCUMENTS_READ, DOCUMENTS_WRITE, COMPANY_READ}
 # Maker: capture + edit drafts and read; cannot post/correct or lock periods.
 _MAKER = _BOOKKEEPER | {VOUCHERS_READ, VOUCHERS_WRITE, REPORTS_READ}
@@ -62,7 +65,7 @@ ROLE_PERMISSIONS: dict[str, Set[str]] = {
     # the data-entry operator stays a plain maker (read-only masters) but may
     # write stock (plan 0012b).
     "accountant": _MAKER | {MASTERS_WRITE, STOCK_WRITE},
-    "business_owner": set(_CHECKER),
+    "business_owner": _CHECKER | {COMPANIES_CREATE},
     "finance_manager": set(_CHECKER),
     "data_entry_operator": _MAKER | {STOCK_WRITE},
     # Read-only: can view vouchers + reports, but change nothing.

@@ -3,7 +3,7 @@
 These are **identity-plane** routes (ADR-0018): they manage who-can-see-what and
 run under application checks, not tenant RLS, so they do not use
 ``tenant_context``. Authorization is per-org via ``assert_org_permission``
-(``org:manage`` to create companies, ``users:manage`` for invites/user admin).
+(``companies:create`` to add companies, ``users:manage`` for invites/user admin).
 """
 from __future__ import annotations
 
@@ -100,13 +100,13 @@ def create_company(org_id: uuid.UUID, body: CompanyCreateIn, session: Session,
                    voucher_type_repo=Depends(get_voucher_type_repo),
                    fy_repo=Depends(get_financial_year_repo),
                    period_repo=Depends(get_financial_period_repo)):
-    """Create a company under an org the caller administers; the session's active
+    """Create a company under an org the caller may add to; the session's active
     company switches to it. In the same transaction (plan 0010 K3, ADR-0028) the
     company's chart of accounts is seeded and its first financial year created
     (from ``fy_start``, else 1 April of the current Indian FY) — any failure
     rolls the company back too."""
     assert_org_permission(memberships=memberships, session=session, org_id=org_id,
-                          permission=authz.ORG_MANAGE)
+                          permission=authz.COMPANIES_CREATE)
     try:
         start = (company_setup.parse_fy_start(body.fy_start)
                  or company_setup.default_fy_start(company_setup.today()))
