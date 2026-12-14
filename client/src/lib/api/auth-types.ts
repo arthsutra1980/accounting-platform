@@ -6,7 +6,11 @@
  * Full contract (incl. the dev mock) is recorded in the shared session notes:
  * side-session-notes/.../frontend-auth-contract.md
  */
-import type { CreatedFinancialYear } from "./types";
+import type {
+  CreatedFinancialYear,
+  GstFilingFrequency,
+  RegistrationType,
+} from "./types";
 
 /** The 8 SRS roles, slugged. `null` membership role = plain member. */
 export type Role =
@@ -35,6 +39,8 @@ export interface CompanyRef {
   name: string;
   gstin?: string;
   state_code?: string;
+  registration_type?: RegistrationType;
+  gst_filing_frequency?: GstFilingFrequency;
   /** caller's role in this company (admins see an effective role) */
   role: Role | null;
 }
@@ -68,7 +74,6 @@ export interface CreateOrgResult {
 
 /** K3: the onboarding result — the refreshed session and the first FY. */
 export interface CreateCompanyResult {
-  me: AuthMe;
   /** null only from an older backend that doesn't create it */
   financial_year: CreatedFinancialYear | null;
 }
@@ -78,6 +83,14 @@ export interface CreateCompanyInput {
   gstin: string;
   pan: string;
   fy_start: string; // ISO date, e.g. "2026-04-01"
+  // plan 0020 AC1: all optional, the server has the defaults
+  /** read from the GSTIN when there is one; required without */
+  state_code?: string;
+  registration_type?: RegistrationType;
+  gst_filing_frequency?: GstFilingFrequency;
+  stock_enabled?: boolean;
+  address?: string;
+  pincode?: string;
 }
 
 export interface Member {
