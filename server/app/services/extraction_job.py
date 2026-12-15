@@ -29,9 +29,10 @@ from app.ports.blob_storage import BlobStorage
 from app.ports.company_repo import CompanyRepo
 from app.ports.document_repo import DocumentRepo
 from app.ports.invoice_extractor import InvoiceExtractor
+from app.ports.retention_repo import RetentionRepo
 from app.ports.task_queue import (EXTRACT_DOCUMENT_JOB, MAX_RETRIES,
                                   ExtractDocumentPayload, TaskQueue)
-from app.services import document_storage
+from app.services import document_retention, document_storage
 from app.services.extraction import (document_identity, extraction_payload,
                                      flag_duplicates, flag_stock_conflicts,
                                      process_file)
@@ -52,6 +53,7 @@ _FAILED_MESSAGE = ("Could not process this file. Upload it again; if it keeps "
 class JobRepos:
     docs: DocumentRepo
     companies: CompanyRepo
+    retention: RetentionRepo
 
 
 # Opens ONE transaction scoped (RLS) to the given org + company, commits on exit.
@@ -152,7 +154,12 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
 
     def _settle(status: str, reading: dict | None = None) -> bool:
         with work(org_id, company_id) as repos:
-            return _write(repos.docs, status, reading)
+            owned = _write(repos.docs, status, reading)
+            if owned and status == document_status.FAILED:
+                # a failed upload's original is kept 30 days (plan 0021)
+                document_retention.restamp(repos.retention, company_id,
+                                           document_id)
+            return owned
 
     def _settle_read(invoices: List[Invoice]) -> None:
         identity = document_identity(document.kind, invoices)
@@ -171,7 +178,11 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
                     message=f"Invoice '{invoices[0].invoice_number}' from "
                             f"GSTIN {identity[0]} was already uploaded as "
                             f"'{original.filename}'."))
-            _write(repos.docs, status, extraction_payload(invoices), identity)
+            if (_write(repos.docs, status, extraction_payload(invoices),
+                       identity)
+                    and status == document_status.REJECTED_DUPLICATE):
+                document_retention.restamp(repos.retention, company_id,
+                                           document_id)
 
     document = None
     try:
@@ -227,6 +238,8 @@ def requeue_stale_extractions(*, work: UnitOfWork,
                         document.id, status=document_status.FAILED,
                         extraction_json=_failure_payload(
                             document, "EXTRACTION_FAILED", _FAILED_MESSAGE))
+                    document_retention.restamp(repos.retention, company.id,
+                                               document.id)
                 else:
                     repos.docs.reset_extraction(
                         document.id, status=document_status.QUEUED)

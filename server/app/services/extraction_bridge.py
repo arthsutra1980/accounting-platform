@@ -56,12 +56,13 @@ from app.ports.financial_period_repo import FinancialPeriodRepo
 from app.ports.financial_year_repo import FinancialYearRepo
 from app.ports.ledger_repo import LedgerRepo
 from app.ports.party_repo import PartyRepo
+from app.ports.retention_repo import RetentionRepo
 from app.ports.stock_repo import ItemLineInput, StockRepo
 from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
                                      VoucherRepo)
 from app.ports.voucher_type_repo import VoucherTypeRepo
-from app.services import (fy_resolver, masters_seed, posting, stock_inbox,
-                          voucher_gst, vouchers)
+from app.services import (document_retention, fy_resolver, masters_seed,
+                          posting, stock_inbox, voucher_gst, vouchers)
 from app.services.extraction import recompute
 from shared.models import Invoice
 
@@ -374,6 +375,9 @@ class BridgePorts:
     stock_repo: Optional[StockRepo] = None
     mapping_repo: Optional[object] = None
     company_repo: Optional[object] = None
+    # Plan 0021 — when given, the document's retention stamp is refreshed once
+    # its vouchers exist.
+    retention_repo: Optional[RetentionRepo] = None
 
 
 @dataclass(frozen=True)
@@ -669,4 +673,7 @@ def bridge_document(document: dto.Document, ports: BridgePorts, *,
     ports.document_repo.transition_status(
         locked.id, status=target,
         allowed_from=document_status.sources_of(target))
+    if ports.retention_repo is not None:
+        document_retention.restamp(ports.retention_repo, locked.company_id,
+                                   locked.id)
     return results

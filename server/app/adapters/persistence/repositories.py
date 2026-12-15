@@ -15,7 +15,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import EllipsisType
-from typing import Collection, Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import and_, case, func, null, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.domain import document_status, gst_detail
+from app.domain import retention as retention_rules
 from app.domain.clients import fill_state_code
 from app.domain.coa import CODE_OPENING_BALANCE
 from app.domain.numbering import format_voucher_number
@@ -35,6 +36,7 @@ from app.ports.ledger_entry_repo import (DayBookRow, LedgerBalance,
                                          StatementLine)
 from app.ports.ledger_repo import DuplicateLedgerName, LedgerInUse, LedgerUsage
 from app.ports.party_repo import DuplicatePartyGstin, DuplicatePartyName
+from app.ports.retention_repo import RetentionContext, StampedDocument
 from app.ports.stock_group_repo import DuplicateStockGroupName, StockGroupInUse
 from app.ports.stock_mapping_repo import UpsertResult
 from app.ports.stock_repo import (DuplicateStockItemName, ItemLineInput,
@@ -2268,3 +2270,108 @@ class SqlStockRepo:
                             is_contra=bool(contra))
                 for d, vid, num, tname, pname, q, val, contra
                 in self._s.execute(stmt)]
+
+
+# ---------------------------------------------------------------------------
+# Retention of stored originals (plan 0021, ADR-0043)
+# ---------------------------------------------------------------------------
+class SqlRetentionRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def context(self, company_id: uuid.UUID
+                ) -> Optional[RetentionContext]:
+        row = self._s.execute(
+            select(m.Company.org_id, m.Company.document_retention_years,
+                   m.Company.fy_start,
+                   m.Organization.document_retention_years)
+            .join(m.Organization, m.Organization.id == m.Company.org_id)
+            .where(m.Company.id == company_id)).one_or_none()
+        if row is None:
+            return None
+        org_id, company_years, fy_start, org_years = row
+        fys = self._s.execute(
+            select(m.FinancialYear.start_date, m.FinancialYear.end_date)
+            .where(m.FinancialYear.company_id == company_id)
+            .order_by(m.FinancialYear.start_date)).all()
+        return RetentionContext(
+            org_id=org_id, company_id=company_id,
+            company_years=company_years, org_years=org_years,
+            fy_start=fy_start, fy_rows=tuple((s, e) for s, e in fys))
+
+    def _stamped(self, *where, books_only: bool = False,
+                 limit: Optional[int] = None) -> List[StampedDocument]:
+        last = (select(m.Voucher.source_document_id.label("doc_id"),
+                       func.max(m.Voucher.date).label("last_date"))
+                .where(m.Voucher.source_document_id.is_not(None))
+                .group_by(m.Voucher.source_document_id).subquery())
+        d = m.Document
+        stmt = (select(d.id, d.storage_ref, d.original_deleted_at, d.status,
+                       d.discarded_at, d.updated_at, d.retain_until,
+                       d.retention_class, last.c.last_date)
+                .select_from(d)
+                .join(last, last.c.doc_id == d.id, isouter=not books_only)
+                .where(*where).order_by(d.created_at, d.id))
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        out: List[StampedDocument] = []
+        for (doc_id, ref, deleted_at, status, discarded_at, updated_at,
+             until, klass, last_date) in self._s.execute(stmt):
+            out.append(StampedDocument(
+                document_id=doc_id,
+                facts=retention_rules.Facts(
+                    has_original=ref is not None and deleted_at is None,
+                    status=status,
+                    discarded_on=(retention_rules.ist_date(discarded_at)
+                                  if discarded_at else None),
+                    status_changed_on=(retention_rules.ist_date(updated_at)
+                                       if updated_at else None),
+                    last_voucher_date=last_date),
+                retain_until=until, retention_class=klass))
+        return out
+
+    def documents(self, document_ids: Sequence[uuid.UUID]
+                  ) -> List[StampedDocument]:
+        if not document_ids:
+            return []
+        return self._stamped(m.Document.id.in_(list(document_ids)))
+
+    def company_documents(self, company_id: uuid.UUID, *,
+                          books_only: bool = False,
+                          unstamped_only: bool = False,
+                          limit: Optional[int] = None
+                          ) -> List[StampedDocument]:
+        where = [m.Document.company_id == company_id,
+                 m.Document.storage_ref.is_not(None),
+                 m.Document.original_deleted_at.is_(None)]
+        if unstamped_only:
+            where.append(m.Document.retain_until.is_(None))
+        return self._stamped(*where, books_only=books_only, limit=limit)
+
+    def stamp(self, document_id: uuid.UUID, *, retain_until: Optional[date],
+              retention_class: Optional[str]) -> None:
+        # updated_at is named so the column's onupdate does not fire: it is the
+        # status-change clock of failed / duplicate uploads.
+        self._s.execute(
+            update(m.Document).where(m.Document.id == document_id)
+            .values(retain_until=retain_until,
+                    retention_class=retention_class,
+                    updated_at=m.Document.updated_at)
+            .execution_options(synchronize_session="fetch"))
+
+    def set_company_years(self, company_id: uuid.UUID,
+                          years: Optional[int]) -> None:
+        self._s.execute(update(m.Company).where(m.Company.id == company_id)
+                        .values(document_retention_years=years))
+
+    def set_org_years(self, org_id: uuid.UUID, years: int) -> None:
+        self._s.execute(update(m.Organization)
+                        .where(m.Organization.id == org_id)
+                        .values(document_retention_years=years))
+
+    def following_company_ids(self, org_id: uuid.UUID) -> List[uuid.UUID]:
+        return list(self._s.scalars(
+            select(m.Company.id).where(
+                m.Company.org_id == org_id,
+                m.Company.document_retention_years.is_(None))
+            .order_by(m.Company.id)))

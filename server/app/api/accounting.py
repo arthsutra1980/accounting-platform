@@ -30,14 +30,15 @@ from app.deps import (get_account_group_repo, get_audit_log_repo,
                       get_company_repo, get_document_repo, get_party_repo,
                       get_financial_period_repo, get_financial_year_repo,
                       get_ledger_entry_repo, get_ledger_repo,
-                      get_numbering_repo, get_stock_repo, get_voucher_repo,
-                      get_voucher_type_repo)
+                      get_numbering_repo, get_retention_repo, get_stock_repo,
+                      get_voucher_repo, get_voucher_type_repo)
 from app.domain import coa, ledger_kind
 from app.domain import periods as domain_periods
 from app.domain.money import to_decimal
 from app.ports.session_store import SessionData
 from app.ports.voucher_repo import (DraftLineInput, DuplicateVoucherSource,
                                     GstDetailInput)
+from app.services import document_retention
 from app.services import (account_groups, authz, company_setup, corrections,
                           fy_close)
 from app.services import ledgers as ledger_service
@@ -232,7 +233,8 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
                    ledger_repo=Depends(get_ledger_repo),
                    financial_year_repo=Depends(get_financial_year_repo),
                    voucher_type_repo=Depends(get_voucher_type_repo),
-                   document_repo=Depends(get_document_repo)):
+                   document_repo=Depends(get_document_repo),
+                   retention=Depends(get_retention_repo)):
     """Create a draft voucher (no ledger impact until POST). A Sales/Purchase
     draft starts ``gst_detail_status='incomplete'`` — its GST lines are derived
     when it is posted (plan 0018 A-C3)."""
@@ -264,6 +266,7 @@ def create_voucher(body: VoucherDraftIn, session: WriteCtx,
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except DuplicateVoucherSource as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    document_retention.restamp_for_voucher(retention, v)
     return {"voucher": voucher_dict(v)}
 
 
@@ -314,7 +317,8 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
                  voucher_type_repo=Depends(get_voucher_type_repo),
                  party_repo=Depends(get_party_repo),
                  company_repo=Depends(get_company_repo),
-                 stock_repo=Depends(get_stock_repo)):
+                 stock_repo=Depends(get_stock_repo),
+                 retention=Depends(get_retention_repo)):
     """Edit a draft's header, invoice fields and/or replace its lines (drafts
     only)."""
     if voucher_repo.get(voucher_id) is None:
@@ -346,20 +350,24 @@ def edit_voucher(voucher_id: uuid.UUID, body: VoucherDraftEditIn,
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     except vouchers.VoucherNotDraft as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    document_retention.restamp_for_voucher(retention, v)   # a re-dated draft
     return {"voucher": voucher_dict(v)}
 
 
 @router.delete("/vouchers/{voucher_id}")
 def delete_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                    _perm=Depends(require_permission(authz.VOUCHERS_WRITE)),
-                   voucher_repo=Depends(get_voucher_repo)):
+                   voucher_repo=Depends(get_voucher_repo),
+                   retention=Depends(get_retention_repo)):
     """Delete a draft (its lines cascade). A posted voucher cannot be deleted."""
-    if voucher_repo.get(voucher_id) is None:
+    existing = voucher_repo.get(voucher_id)
+    if existing is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Voucher not found")
     try:
         vouchers.delete_draft(voucher_repo, voucher_id)
     except vouchers.VoucherNotDraft as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    document_retention.restamp_for_voucher(retention, existing)
     return {"deleted": True}
 
 
@@ -380,7 +388,8 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
                  group_repo=Depends(get_account_group_repo),
                  audit_repo=Depends(get_audit_log_repo),
                  party_repo=Depends(get_party_repo),
-                 company_repo=Depends(get_company_repo)):
+                 company_repo=Depends(get_company_repo),
+                 retention=Depends(get_retention_repo)):
     """Post a draft into the immutable journal (idempotent, balanced, numbered,
     period-checked, no negative cash — plan 0010 K10). Audited as
     ``voucher.post``."""
@@ -401,6 +410,7 @@ def post_voucher(voucher_id: uuid.UUID, session: WriteCtx,
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except posting.PostingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    document_retention.restamp_for_voucher(retention, v)
     return {"voucher": voucher_dict(v)}
 
 

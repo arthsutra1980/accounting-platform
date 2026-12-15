@@ -58,6 +58,7 @@ from .ports.numbering_repo import NumberingRepo
 from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
+from .ports.retention_repo import RetentionRepo
 from .ports.session_store import SessionStore
 from .ports.stock_group_repo import StockGroupRepo
 from .ports.stock_mapping_repo import StockMappingRepo
@@ -183,6 +184,11 @@ def get_invitation_repo(db=Depends(get_db)) -> InvitationRepo:
 
 def get_document_repo(db=Depends(get_db)) -> DocumentRepo:
     return repo.SqlDocumentRepo(db)
+
+
+def get_retention_repo(db=Depends(get_db)) -> RetentionRepo:
+    """Retention stamps + settings of stored originals (plan 0021)."""
+    return repo.SqlRetentionRepo(db)
 
 
 # Accounting engine masters-lite repos (Module 6, Phase C0). Tenant-data — each
@@ -345,7 +351,8 @@ def extraction_unit_of_work(
     with get_session_factory()() as session, session.begin():
         set_rls_context(session, org_id, company_id)
         yield extraction_job.JobRepos(repo.SqlDocumentRepo(session),
-                                      repo.SqlCompanyRepo(session))
+                                      repo.SqlCompanyRepo(session),
+                                      repo.SqlRetentionRepo(session))
 
 
 def get_job_extractor() -> InvoiceExtractor:
