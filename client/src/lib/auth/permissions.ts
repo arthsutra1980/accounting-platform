@@ -12,6 +12,8 @@ export type EngineAction =
   | "periods:manage"
   | "fy:finalize"
   | "org:manage"
+  // plan 0020: add a company to the organization (org-wide memberships only)
+  | "companies:create"
   | "masters:write"
   // plan 0014: Day Book, Profit & Loss, Balance Sheet
   | "reports:read"
@@ -34,13 +36,18 @@ const CHECKER: EngineAction[] = [
   "stock:write",
 ];
 // fy:finalize sits outside CHECKER (ADR-0025 #6: CA/Admin only)
-const ADMIN: EngineAction[] = [...CHECKER, "fy:finalize", "org:manage"];
+const ADMIN: EngineAction[] = [
+  ...CHECKER,
+  "fy:finalize",
+  "org:manage",
+  "companies:create",
+];
 
 const ALLOWED: Record<Role, EngineAction[]> = {
   platform_admin: ADMIN,
   org_admin: ADMIN,
   ca_professional: [...CHECKER, "fy:finalize"],
-  business_owner: CHECKER,
+  business_owner: [...CHECKER, "companies:create"],
   finance_manager: CHECKER,
   accountant: [...MAKER, "masters:write", "stock:write"],
   data_entry_operator: [...MAKER, "stock:write"],
@@ -49,4 +56,15 @@ const ALLOWED: Record<Role, EngineAction[]> = {
 
 export function can(role: Role | null | undefined, action: EngineAction) {
   return !role || (ALLOWED[role]?.includes(action) ?? true);
+}
+
+/**
+ * Whether to offer "Add company". Only an org-wide membership counts, so a null
+ * org role (someone granted single companies) is a no — never bare `can()`,
+ * which lets an unknown role through.
+ */
+export function canAddCompany(
+  activeOrg: { role: Role | null } | null | undefined
+) {
+  return activeOrg?.role != null && can(activeOrg.role, "companies:create");
 }

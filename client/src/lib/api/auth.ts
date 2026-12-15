@@ -28,7 +28,11 @@ import type {
   Role,
   SessionUser,
 } from "./auth-types";
-import type { CreatedFinancialYear } from "./types";
+import type {
+  CreatedFinancialYear,
+  GstFilingFrequency,
+  RegistrationType,
+} from "./types";
 
 /**
  * Mock is on when NEXT_PUBLIC_AUTH_MOCK=1, or in development unless it is "0".
@@ -55,7 +59,14 @@ interface WireMe {
   user: SessionUser;
   memberships: WireMembership[];
   orgs: { id: string; name: string; org_type?: OrgType }[];
-  companies: { id: string; name: string; gstin?: string; state_code?: string }[];
+  companies: {
+    id: string;
+    name: string;
+    gstin?: string;
+    state_code?: string;
+    registration_type?: RegistrationType;
+    gst_filing_frequency?: GstFilingFrequency;
+  }[];
   active_org_id: string | null;
   active_company_id: string | null;
 }
@@ -79,6 +90,8 @@ function mapMe(w: WireMe): AuthMe {
             name: c.name,
             gstin: c.gstin,
             state_code: c.state_code,
+            registration_type: c.registration_type,
+            gst_filing_frequency: c.gst_filing_frequency,
             role: companyRole(o.id, c.id),
           }))
         : [];
@@ -172,26 +185,28 @@ function mockFirstYear(fyStart: string): CreatedFinancialYear {
   };
 }
 
+/**
+ * AC1. The session moves to the new company on the server; the caller refetches
+ * /me (separately, so a failed refetch never reads as a failed create).
+ */
 export async function createCompany(
   orgId: string,
   input: CreateCompanyInput
 ): Promise<CreateCompanyResult> {
-  if (authMockEnabled())
-    return {
-      me: await authMock.createCompany(orgId, input),
-      financial_year: mockFirstYear(input.fy_start),
-    };
-  // K3 returns {company, active_company_id, financial_year}; refetch /me for
-  // the full session model
+  if (authMockEnabled()) {
+    await authMock.createCompany(orgId, input);
+    return { financial_year: mockFirstYear(input.fy_start) };
+  }
   const res = await apiFetch<{ financial_year?: CreatedFinancialYear }>(
     `/api/v1/orgs/${orgId}/companies`,
     {
       method: "POST",
       headers: JSON_HEADERS,
       body: JSON.stringify(input),
-    }
+    },
+    [409, 422] // shown on the form
   );
-  return { me: await getMe(), financial_year: res.financial_year ?? null };
+  return { financial_year: res.financial_year ?? null };
 }
 
 export function listMembers(orgId: string): Promise<Member[]> {

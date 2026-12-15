@@ -694,6 +694,7 @@ export interface FinancialPeriod {
 // ——— plan 0010 contract (contract_version 1) — copied field-for-field ———
 
 export type RegistrationType = "Regular" | "Composition" | "Unregistered";
+export type GstFilingFrequency = "monthly" | "quarterly";
 
 /** K1 `company`. */
 export interface CompanyProfile {
@@ -708,7 +709,7 @@ export interface CompanyProfile {
   pincode: string;
   stock_enabled: boolean;
   /** plan 0018 C-C1: how the GST page offers periods */
-  gst_filing_frequency: "monthly" | "quarterly";
+  gst_filing_frequency: GstFilingFrequency;
   fy_start: string;
   has_posted_vouchers: boolean;
 }

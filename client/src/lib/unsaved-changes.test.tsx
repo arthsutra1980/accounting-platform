@@ -11,8 +11,8 @@ let root: Root;
 let host: HTMLDivElement;
 const probe: { api?: ReturnType<typeof useGuardedSelection> } = {};
 
-function Probe() {
-  const api = useGuardedSelection();
+function Probe({ company = "c1" }: { company?: string }) {
+  const api = useGuardedSelection(company);
   useEffect(() => {
     probe.api = api;
   });
@@ -59,6 +59,14 @@ describe("useGuardedSelection", () => {
     confirm.mockReturnValue(true);
     act(() => api.select("b"));
     expect(api.selectedId).toBe("b");
+    expect(api.dirty).toBe(false);
+  });
+
+  it("drops the selection when the company changes (D-013)", () => {
+    act(() => api.select("a"));
+    act(() => api.setDirty(true));
+    act(() => root.render(<Probe company="c2" />));
+    expect(api.selectedId).toBeNull();
     expect(api.dirty).toBe(false);
   });
 

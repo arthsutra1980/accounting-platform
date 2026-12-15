@@ -4,6 +4,7 @@ import { BooksHeader, Card, NoCompany } from "@/components/books/page-parts";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils";
 
+import { CompaniesTab } from "./companies-tab";
 import { CompanyTab } from "./company-tab";
 import { OpeningTab } from "./opening-tab";
 import { YearsTab } from "./years-tab";
@@ -12,6 +13,7 @@ export const SETTINGS_TABS = [
   { id: "company", label: "Company" },
   { id: "financial-years", label: "Financial years" },
   { id: "opening-balances", label: "Opening balances" },
+  { id: "companies", label: "Companies" },
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
@@ -20,9 +22,10 @@ export const toSettingsTab = (raw: string | null | undefined): SettingsTab =>
   SETTINGS_TABS.find((t) => t.id === raw)?.id ?? "company";
 
 /**
- * Settings → Company · Financial years · Opening balances (plan 0010). Every
- * role can read; each tab hides its edit controls by permission (the server
- * enforces them).
+ * Settings → Company · Financial years · Opening balances (plan 0010) ·
+ * Companies (plan 0020: the organization's, so it needs no active company).
+ * Every role can read; each tab hides its edit controls by permission (the
+ * server enforces them).
  */
 export function SettingsView({
   tab,
@@ -66,7 +69,9 @@ export function SettingsView({
       </div>
 
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {!activeCompany ? (
+        {tab === "companies" ? (
+          <CompaniesTab />
+        ) : !activeCompany ? (
           <Card>
             <NoCompany />
           </Card>

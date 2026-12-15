@@ -87,20 +87,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     qc.removeQueries({ queryKey: ["books"] });
   }, [qc]);
 
+  // Mark the inbox queries stale without refetching: the screen still shows the
+  // old company at this point, and asking for its document now 404s (D-013).
+  // The new company's queries fetch when the screen moves to them.
+  const staleDocuments = useCallback(
+    () =>
+      qc.invalidateQueries({ queryKey: ["documents"], refetchType: "none" }),
+    [qc]
+  );
+
   const switchOrg = useCallback(
     async (orgId: string) => {
       setMe(await auth.setActiveOrg(orgId));
-      await qc.invalidateQueries({ queryKey: ["documents"] });
+      await staleDocuments();
     },
-    [qc, setMe]
+    [staleDocuments, setMe]
   );
 
   const switchCompany = useCallback(
     async (companyId: string) => {
       setMe(await auth.setActiveCompany(companyId));
-      await qc.invalidateQueries({ queryKey: ["documents"] });
+      await staleDocuments();
     },
-    [qc, setMe]
+    [staleDocuments, setMe]
   );
 
   const value = useMemo<AuthContextValue>(() => {

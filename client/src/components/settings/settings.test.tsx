@@ -72,13 +72,14 @@ const tabs = () =>
   ]);
 
 describe("Settings shell (FE2)", () => {
-  it("renders the three tabs and switches through onTab", async () => {
+  it("renders the four tabs and switches through onTab", async () => {
     const onTab = vi.fn();
     await mount(<SettingsView tab="company" onTab={onTab} />);
     expect(tabs()).toEqual([
       ["Company", "true"],
       ["Financial years", "false"],
       ["Opening balances", "false"],
+      ["Companies", "false"],
     ]);
     await click(button("Financial years"));
     expect(onTab).toHaveBeenCalledWith("financial-years");

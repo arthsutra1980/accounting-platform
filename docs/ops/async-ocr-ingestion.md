@@ -189,7 +189,7 @@ docker run -p 8100:8000 -e OCR_SERVICE_SECRET -e GOOGLE_APPLICATION_CREDENTIALS=
 | `OCR_SERVICE_SECRET` | Required. With none set, every request except `/healthz` is refused |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Key file path. Leave unset on Cloud Run and use the runtime service account |
 | `GOOGLE_CLOUD_PROJECT` | Google Cloud project |
-| `LEDGERFLOW_LLM_MODEL` | **Set this to a model that is currently available.** The default on this branch is `gemini-2.5-flash`, which the project has recorded as retired |
+| `LEDGERFLOW_LLM_MODEL` | **Set this to a model that is currently available.** The default is `gemini-3.8-flash` (`gemini-2.5-flash` is retired) |
 | `LEDGERFLOW_LLM_LOCATION` | Default `global` |
 | `LEDGERFLOW_LLM` | `0` turns Gemini off (parser only) |
 

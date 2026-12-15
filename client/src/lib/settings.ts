@@ -5,6 +5,7 @@
 import type {
   CompanyPatch,
   CompanyProfile,
+  GstFilingFrequency,
   Ledger,
   OpeningBalances,
   OpeningBalancesInput,
@@ -16,6 +17,14 @@ export const REGISTRATION_TYPES: RegistrationType[] = [
   "Regular",
   "Composition",
   "Unregistered",
+];
+
+export const FILING_FREQUENCIES: {
+  value: GstFilingFrequency;
+  label: string;
+}[] = [
+  { value: "monthly", label: "Monthly" },
+  { value: "quarterly", label: "Quarterly (QRMP)" },
 ];
 
 /** The editable K2 fields, as the form holds them. */

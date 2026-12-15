@@ -33,7 +33,7 @@ export default function DocumentInboxPage() {
   const companyId = activeCompany?.id ?? null;
   // the in-panel OCR editor guards picking another document while unsaved
   const { selectedId, setSelectedId, select, dirty, setDirty } =
-    useGuardedSelection();
+    useGuardedSelection(companyId);
 
   return (
     <div className="space-y-6">

@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 
 _GSTIN_SHAPE = re.compile(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]")
 
-_MODEL = os.environ.get("LEDGERFLOW_LLM_MODEL", "gemini-2.5-flash")
+_MODEL = os.environ.get("LEDGERFLOW_LLM_MODEL", "gemini-3.8-flash")
 _LOCATION = os.environ.get("LEDGERFLOW_LLM_LOCATION", "global")
 _PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "")
 # The reader is on by default; set 0/false to force the parser-only path (the
@@ -287,8 +287,18 @@ def _clean(value: str) -> str:
 # so these are retried rather than taken as "the reader does not work here".
 # Everything else (no SDK, API not enabled, service account without
 # roles/aiplatform.user, a bad model name) fails identically every time.
+#
+# The billing-eligibility 403 belongs here too, although it reads as a
+# permission error. On a project without a paid billing account Vertex grants
+# some identical calls and refuses others with it (probed 2026-12-15: fail, OK,
+# fail, fail at 30 s intervals). Disabling on it turned the reader off for the
+# whole process on one unlucky call, silently: every later invoice went to the
+# parser with no LLM_READ_UNAVAILABLE note. Retried, an invoice that still
+# misses out is flagged, and the circuit breaker bounds a project that never
+# gets through.
 _TRANSIENT = ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "504",
-              "DEADLINE_EXCEEDED", "500", "INTERNAL")
+              "DEADLINE_EXCEEDED", "500", "INTERNAL",
+              "eligible paid billing account")
 # Vertex's shared quota is the binding constraint on a project this size, and a
 # 429 clears in tens of seconds rather than in one -- so a blip is worth
 # waiting out, since falling back costs a wrong reading on an unfamiliar

@@ -5,20 +5,13 @@ import { useEffect, useState } from "react";
 import { Building2, Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
-import { BooksReady } from "@/components/settings/books-hints";
+import { AddCompanyForm } from "@/components/company/add-company-form";
+import { BooksReady } from "@/components/company/books-ready";
 import * as auth from "@/lib/api/auth";
-import { ApiError } from "@/lib/api/errors";
-import type { OrgType } from "@/lib/api/auth-types";
+import type { CreateCompanyResult, OrgType } from "@/lib/api/auth-types";
 import type { CreatedFinancialYear } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils";
-
-/** Current Indian financial year start (Apr 1). */
-function defaultFyStart(): string {
-  const now = new Date();
-  const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-  return `${year}-04-01`;
-}
 
 type Step = "org" | "company" | "done";
 
@@ -32,13 +25,6 @@ export default function OnboardingPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [year, setYear] = useState<CreatedFinancialYear | null>(null);
-
-  const [company, setCompany] = useState({
-    name: "",
-    gstin: "",
-    pan: "",
-    fy_start: defaultFyStart(),
-  });
 
   // guard: not signed in → login; already has an org → into the app (except
   // on the done step, which is shown once this setup has created one)
@@ -64,32 +50,12 @@ export default function OnboardingPage() {
     }
   }
 
-  async function submitCompany(e: React.FormEvent) {
-    e.preventDefault();
-    if (!orgId || !company.name.trim()) return;
-    setBusy(true);
-    try {
-      const res = await auth.createCompany(orgId, {
-        name: company.name.trim(),
-        gstin: company.gstin.trim().toUpperCase(),
-        pan: company.pan.trim().toUpperCase(),
-        fy_start: company.fy_start,
-      });
-      // K3 created the first financial year with the company
-      setYear(res.financial_year);
-      setStep("done");
-      setBusy(false);
-      await refetchMe();
-      toast.success("You're all set up.");
-    } catch (err) {
-      // a curated 409/422 detail (e.g. the FY must start on the 1st) says why
-      toast.error(
-        err instanceof ApiError && typeof err.detail === "string"
-          ? err.detail
-          : "Couldn't create the company. Please check the details."
-      );
-      setBusy(false);
-    }
+  async function companyCreated(res: CreateCompanyResult) {
+    // K3 created the first financial year with the company
+    setYear(res.financial_year);
+    setStep("done");
+    await refetchMe();
+    toast.success("You're all set up.");
   }
 
   if (isLoading || !isAuthenticated || (hasActiveOrg && !done)) {
@@ -182,7 +148,7 @@ export default function OnboardingPage() {
               <SubmitBtn busy={busy} label="Continue" />
             </form>
           ) : (
-            <form onSubmit={submitCompany} className="space-y-4">
+            <div className="space-y-4">
               <div>
                 <h2 className="font-display text-[17px] font-semibold">
                   Add your first company
@@ -192,55 +158,14 @@ export default function OnboardingPage() {
                   balances and stock come later in Masters.
                 </p>
               </div>
-              <Field label="Company / trade name">
-                <input
-                  autoFocus
-                  value={company.name}
-                  onChange={(e) =>
-                    setCompany((c) => ({ ...c, name: e.target.value }))
-                  }
-                  placeholder="Sunrise Electronics Pvt Ltd"
-                  className={inputCls}
-                  required
+              {orgId && (
+                <AddCompanyForm
+                  orgId={orgId}
+                  submitLabel="Finish setup"
+                  onCreated={companyCreated}
                 />
-              </Field>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="GSTIN">
-                  <input
-                    value={company.gstin}
-                    onChange={(e) =>
-                      setCompany((c) => ({ ...c, gstin: e.target.value }))
-                    }
-                    placeholder="27AAAPL1234C1ZV"
-                    maxLength={15}
-                    className={cn(inputCls, "font-mono uppercase")}
-                  />
-                </Field>
-                <Field label="PAN">
-                  <input
-                    value={company.pan}
-                    onChange={(e) =>
-                      setCompany((c) => ({ ...c, pan: e.target.value }))
-                    }
-                    placeholder="AAAPL1234C"
-                    maxLength={10}
-                    className={cn(inputCls, "font-mono uppercase")}
-                  />
-                </Field>
-              </div>
-              <Field label="Financial year starts">
-                <input
-                  type="date"
-                  value={company.fy_start}
-                  onChange={(e) =>
-                    setCompany((c) => ({ ...c, fy_start: e.target.value }))
-                  }
-                  className={inputCls}
-                  required
-                />
-              </Field>
-              <SubmitBtn busy={busy} label="Finish setup" />
-            </form>
+              )}
+            </div>
           )}
         </div>
       </div>

@@ -7,6 +7,9 @@
  * shapes match the documented contract exactly, so screens don't change when
  * the real backend lands — only the mock switch flips off.
  */
+import { canAddCompany } from "@/lib/auth/permissions";
+import { stateFromGstin } from "@/lib/states";
+
 import { ApiError } from "./errors";
 import type {
   AcceptResult,
@@ -88,12 +91,33 @@ function save(s: MockState) {
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 const rid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 8)}`;
 
+/**
+ * AC3: an org-wide member sees every company, anyone else only the ones granted
+ * to them (here: those carrying a role). By name, as the server lists them.
+ */
+function visibleOrg(o: OrgRef): OrgRef {
+  return {
+    ...o,
+    companies: o.companies
+      .filter((c) => o.role !== null || c.role !== null)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
+function refuse(status: number, detail: string): never {
+  throw new ApiError(detail, status, detail);
+}
+
 function meFrom(s: MockState): AuthMe {
   // Return a fresh `active` object (not the shared, in-place-mutated one) so
   // React Query's structural sharing detects a company/org switch and
   // re-renders — the real backend returns a fresh /auth/me payload, so this
   // keeps the mock faithful to it.
-  return { user: s.user, active: { ...s.active }, orgs: s.orgs };
+  return {
+    user: s.user,
+    active: { ...s.active },
+    orgs: s.orgs.map(visibleOrg),
+  };
 }
 
 export const authMock = {
@@ -160,12 +184,29 @@ export const authMock = {
     await delay();
     const s = load();
     const org = s.orgs.find((o) => o.id === orgId);
-    if (!org) throw new ApiError("Organization not found.", 404);
+    // AC1: the same refusal for an org the caller isn't in
+    if (!org || !canAddCompany(org)) refuse(403, "Insufficient permissions");
+    const name = input.name.trim();
+    const gstin = input.gstin.replace(/\s+/g, "").toUpperCase();
+    if (gstin && org.companies.some((c) => c.gstin === gstin))
+      refuse(
+        409,
+        `A company with GSTIN ${gstin} already exists in this organization.`
+      );
+    const key = name.toLowerCase();
+    if (org.companies.some((c) => c.name.trim().toLowerCase() === key))
+      refuse(
+        409,
+        `A company named "${name}" already exists in this organization.`
+      );
     const company = {
       id: rid("c"),
-      name: input.name,
-      gstin: input.gstin,
-      state_code: input.gstin.slice(0, 2),
+      name,
+      gstin,
+      state_code: gstin ? (stateFromGstin(gstin) ?? "") : (input.state_code ?? ""),
+      registration_type:
+        input.registration_type ?? (gstin ? "Regular" : "Unregistered"),
+      gst_filing_frequency: input.gst_filing_frequency ?? "monthly",
       role: "org_admin" as Role,
     };
     org.companies.push(company);

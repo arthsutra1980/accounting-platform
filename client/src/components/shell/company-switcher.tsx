@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronsUpDown } from "lucide-react";
+import { ChevronsUpDown, Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/lib/auth/auth-context";
 import type { CompanyRef } from "@/lib/api/auth-types";
+import { canAddCompany } from "@/lib/auth/permissions";
+import { useUI } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
 /**
@@ -32,6 +34,9 @@ export function autoPickCompanyId(
  * session with no persisted active company (upload 400s). So: a disabled
  * "Select a company…" placeholder when none is active, and — when the org has
  * exactly one company — auto-pick it so there is no needless click.
+ *
+ * Plan 0020: "+ Add company" under it for those allowed to, also when the org
+ * has no company yet (the select is then left out).
  */
 export function CompanySwitcher() {
   const { activeOrg, activeCompany, switchCompany } = useAuth();
@@ -64,9 +69,16 @@ export function CompanySwitcher() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [soleId]);
 
-  if (companies.length === 0) return null;
+  const canAdd = canAddCompany(activeOrg);
+  if (companies.length === 0 && !canAdd) return null;
 
-  return (
+  function openAdd() {
+    // the mobile drawer would sit under the dialog
+    useUI.getState().setSidebarOpen(false);
+    useUI.getState().setAddCompanyOpen(true);
+  }
+
+  const picker = companies.length > 0 && (
     <label className="block">
       <span className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.04em] text-muted-2">
         Active company
@@ -97,5 +109,20 @@ export function CompanySwitcher() {
         <ChevronsUpDown className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 text-muted-2" />
       </div>
     </label>
+  );
+
+  return (
+    <div className="space-y-1">
+      {picker}
+      {canAdd && (
+        <button
+          type="button"
+          onClick={openAdd}
+          className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-brand transition-colors hover:bg-brand-subtle"
+        >
+          <Plus className="size-3.5" /> Add company
+        </button>
+      )}
+    </div>
   );
 }
