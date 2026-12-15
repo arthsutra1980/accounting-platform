@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import uuid
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from functools import lru_cache
 from typing import Any, Callable, Iterator, Mapping
 
@@ -67,7 +67,7 @@ from .ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
 from .ports.voucher_type_repo import VoucherTypeRepo
-from .services import extraction_job
+from .services import extraction_job, original_cleanup
 from .services.document_storage import OnRollback
 from .services.extraction_bridge import Savepoint
 from .settings import Settings
@@ -406,6 +406,53 @@ def requeue_stale_extractions(
     return extraction_job.requeue_stale_extractions(
         work=extraction_unit_of_work, companies=companies,
         queue=get_task_queue(), stale_after=stale_after)
+
+
+# Nightly cleanup of stored originals (plan 0021 BE5, ADR-0043).
+# One run at a time across all instances: a session-level advisory lock held on
+# its own connection for the whole run (fixed key, "LFOC").
+CLEANUP_LOCK_KEY = 0x4C464F43
+
+
+@contextmanager
+def cleanup_unit_of_work(
+        org_id: uuid.UUID,
+        company_id: uuid.UUID) -> Iterator[original_cleanup.CleanupRepos]:
+    """One transaction for the cleanup, under the tenant's RLS context."""
+    with get_session_factory()() as session, session.begin():
+        set_rls_context(session, org_id, company_id)
+        yield original_cleanup.CleanupRepos(
+            repo.SqlDocumentRepo(session), repo.SqlRetentionRepo(session),
+            repo.SqlAuditLogRepo(session))
+
+
+def cleanup_originals(
+        *, as_of: date | None = None, dry_run: bool = False,
+        stamp_only: bool = False, batch: int = original_cleanup.DEFAULT_BATCH,
+        max_documents: int = original_cleanup.DEFAULT_MAX
+) -> original_cleanup.CleanupSummary | None:
+    """Stamp and delete expired originals across all companies
+    (``app.cleanup_originals``). Companies are identity-plane rows, so listing
+    them needs no tenant. None = another run holds the lock (nothing done)."""
+    from sqlalchemy import text
+    from .services import document_retention
+    with get_engine().connect().execution_options(
+            isolation_level="AUTOCOMMIT") as lock:
+        if not lock.execute(text("SELECT pg_try_advisory_lock(:k)"),
+                            {"k": CLEANUP_LOCK_KEY}).scalar():
+            return None
+        try:
+            with get_session_factory()() as session, session.begin():
+                companies = repo.SqlCompanyRepo(session).list_all()
+            return original_cleanup.run_cleanup(
+                companies=companies, work=cleanup_unit_of_work,
+                blobs=get_blob_storage(),
+                as_of=as_of or document_retention.today(), dry_run=dry_run,
+                stamp_only=stamp_only, batch=batch,
+                max_documents=max_documents)
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(:k)"),
+                         {"k": CLEANUP_LOCK_KEY})
 
 
 # Stock core (plan 0012): items master + the append-only stock journal.

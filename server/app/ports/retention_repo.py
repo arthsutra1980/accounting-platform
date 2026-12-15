@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import List, Optional, Protocol, Sequence, Tuple
 
 from app.domain.retention import Facts
@@ -80,4 +80,21 @@ class RetentionRepo(Protocol):
 
     def following_company_ids(self, org_id: uuid.UUID) -> List[uuid.UUID]:
         """The org's companies whose own value is NULL, ordered by id."""
+        ...
+
+    # --- nightly cleanup (BE5) ---------------------------------------------
+    def lock_due(self, company_id: uuid.UUID, *, as_of: date, limit: int,
+                 exclude: Sequence[uuid.UUID] = ()) -> List[uuid.UUID]:
+        """Ids of the company's stored originals stamped ``retain_until <=
+        as_of`` (oldest date first), row-locked until the transaction ends;
+        rows another transaction holds are skipped (``FOR UPDATE SKIP
+        LOCKED``). ``exclude`` leaves out ids this run has already handled."""
+        ...
+
+    def mark_original_deleted(self, document_id: uuid.UUID, *,
+                              at: datetime) -> None:
+        """After the object is gone: clear ``storage_ref`` and set
+        ``original_deleted_at``. ``retain_until`` / ``retention_class`` /
+        ``content_sha256`` stay (duplicate detection keeps working);
+        ``updated_at`` is not moved."""
         ...

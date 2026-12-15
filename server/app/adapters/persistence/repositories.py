@@ -2375,3 +2375,26 @@ class SqlRetentionRepo:
                 m.Company.org_id == org_id,
                 m.Company.document_retention_years.is_(None))
             .order_by(m.Company.id)))
+
+    def lock_due(self, company_id: uuid.UUID, *, as_of: date, limit: int,
+                 exclude: Sequence[uuid.UUID] = ()) -> List[uuid.UUID]:
+        d = m.Document
+        stmt = (select(d.id)
+                .where(d.company_id == company_id,
+                       d.retain_until <= as_of,
+                       d.storage_ref.is_not(None),
+                       d.original_deleted_at.is_(None))
+                .order_by(d.retain_until, d.id).limit(limit)
+                .with_for_update(skip_locked=True))
+        if exclude:
+            stmt = stmt.where(d.id.not_in(list(exclude)))
+        return list(self._s.scalars(stmt))
+
+    def mark_original_deleted(self, document_id: uuid.UUID, *,
+                              at: datetime) -> None:
+        # updated_at is named so the column's onupdate does not fire.
+        self._s.execute(
+            update(m.Document).where(m.Document.id == document_id)
+            .values(storage_ref=None, original_deleted_at=at,
+                    updated_at=m.Document.updated_at)
+            .execution_options(synchronize_session="fetch"))
