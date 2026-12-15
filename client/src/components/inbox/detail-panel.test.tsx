@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DetailPanel } from "./detail-panel";
 import * as api from "@/lib/api";
+import { getOriginalUrl } from "@/lib/api/retention";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import type { DocumentDetail } from "@/lib/api/types";
 import {
@@ -24,6 +25,12 @@ vi.mock("@/lib/api", async (original) => ({
   postVoucher: vi.fn(),
   discardDocument: vi.fn(),
   requeueDocument: vi.fn(),
+}));
+vi.mock("@/lib/api/retention", () => ({
+  getOriginalUrl: vi.fn().mockResolvedValue({
+    kind: "no_original",
+    message: "No original was kept for this document.",
+  }),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/auth/auth-context", () => ({
@@ -398,5 +405,58 @@ describe("DetailPanel actions", () => {
     expect(host.querySelector('[role="alert"]')!.textContent).toContain(
       "hasn't been read and reviewed yet"
     );
+  });
+});
+
+describe("DetailPanel — View original (plan 0021 FE4)", () => {
+  const withOriginal = (state: "stored" | "none" | "deleted") =>
+    documentDetail({
+      extraction: { invoices: [storedInvoice()] },
+      original: {
+        state,
+        content_type: state === "none" ? null : "application/pdf",
+        byte_size: null,
+        retention_class: null,
+        retain_until: null,
+        deleted_at: null,
+      },
+    });
+  const modal = () => host.querySelector('[role="dialog"]');
+
+  it("is hidden when there is no original, and when the payload lacks the field", async () => {
+    await mount(withOriginal("none"));
+    expect(button("View original")).toBeUndefined();
+    await mount(documentDetail({ extraction: { invoices: [storedInvoice()] } }));
+    expect(button("View original")).toBeUndefined();
+  });
+
+  it("opens the viewer for this document, closes on Escape, Close and backdrop", async () => {
+    await mount(withOriginal("stored"));
+    expect(modal()).toBeNull();
+    await act(async () => button("View original")!.click());
+    expect(modal()).not.toBeNull();
+    expect(modal()!.getAttribute("aria-label")).toContain("a-1.pdf");
+    expect(vi.mocked(getOriginalUrl)).toHaveBeenCalledWith("d1");
+    // the modal is a sibling of the document panel, not inside another dialog
+    expect(modal()!.parentElement!.closest('[role="dialog"]')).toBeNull();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(modal()).toBeNull();
+    await act(async () => button("View original")!.click());
+    await act(async () =>
+      host.querySelector<HTMLElement>('[aria-label="Close"]')!.click()
+    );
+    expect(modal()).toBeNull();
+    await act(async () => button("View original")!.click());
+    await act(async () => {
+      modal()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(modal()).toBeNull();
+  });
+
+  it("is offered for a deleted original too (the viewer explains)", async () => {
+    await mount(withOriginal("deleted"));
+    expect(button("View original")).toBeDefined();
   });
 });

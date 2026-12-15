@@ -1,6 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import { FileSearch } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -13,6 +14,7 @@ import {
   PartyMatchNote,
 } from "@/components/inbox/reading-panel";
 import { OcrEditor } from "@/components/inbox/ocr-editor";
+import { OriginalModal } from "@/components/inbox/original-modal";
 import { DocumentPill } from "@/components/inbox/status-pill";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DocumentRow } from "@/lib/api/auth-types";
@@ -154,6 +156,7 @@ export function DetailPanel({
         editable ? (focus) => setEditing({ detail: data, focus }) : undefined
       }
       companyGstin={activeCompany?.gstin}
+      companyId={companyId}
       actions={
         plan && {
           plan,
@@ -223,6 +226,7 @@ export function DetailView({
   onEdit,
   actions,
   companyGstin,
+  companyId = null,
   children,
 }: {
   doc: DocumentRow;
@@ -234,11 +238,16 @@ export function DetailView({
   /** Approve & post / Discard / Re-queue, as the document allows */
   actions?: DetailActions;
   companyGstin?: string;
+  /** for the "View original" modal */
+  companyId?: string | null;
   /** shown under the header: confirmations, the post step, errors */
   children?: React.ReactNode;
 }) {
   const plan = actions?.plan;
   const busy = actions?.busy ?? false;
+  const [viewing, setViewing] = useState(false);
+  const closeViewer = useCallback(() => setViewing(false), []);
+  const hasOriginal = !!detail?.original && detail.original.state !== "none";
   // a masters note only makes sense while something can still be booked
   const stopped =
     detail?.status === "failed" || detail?.status === "rejected_duplicate";
@@ -294,6 +303,15 @@ export function DetailView({
                 {detail && isFixAndRecheck(detail)
                   ? "Fix & re-check"
                   : "✎ Edit OCR"}
+              </button>
+            )}
+            {hasOriginal && (
+              <button
+                type="button"
+                onClick={() => setViewing(true)}
+                className={GHOST}
+              >
+                <FileSearch className="size-3.5" /> View original
               </button>
             )}
             {plan?.requeue === "secondary" && (
@@ -378,6 +396,16 @@ export function DetailView({
           <PartyMatchNote invoices={detail.invoices} />
           <LifecycleStepper stages={deriveLifecycle(detail)} />
         </>
+      )}
+      {/* a sibling of the panel and of any confirm dialog, never inside one */}
+      {viewing && detail && (
+        <OriginalModal
+          companyId={companyId}
+          docId={detail.id}
+          filename={doc.filename}
+          original={detail.original}
+          onClose={closeViewer}
+        />
       )}
     </div>
   );
