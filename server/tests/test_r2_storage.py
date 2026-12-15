@@ -76,3 +76,47 @@ def test_r2_round_trip():
     assert not store.exists(ref, **tenant)
     with pytest.raises(BlobNotFound):
         store.get(ref, **tenant)
+
+
+def test_presigned_url_signs_the_response_headers(tmp_path):
+    """Plan 0021 AC1: ``download_name`` / ``content_type`` reach the signed
+    ``get_object`` Params (checked against a fake S3, then against the real
+    botocore signer)."""
+    org, company, doc = (uuid.uuid4() for _ in range(3))
+    tenant = dict(org_id=org, company_id=company)
+    key = storage_key(org, company, doc, "pdf", on=dt.date(2026, 4, 10))
+    seen = {}
+
+    class _Spy(_FakeS3):
+        def generate_presigned_url(self, operation, *, Params, ExpiresIn):
+            seen.update(Params)
+            return super().generate_presigned_url(
+                operation, Params=Params, ExpiresIn=ExpiresIn)
+
+    store = R2BlobStorage(_Spy(), "originals")
+    ref = f"r2:{key}"
+    store.presigned_get_url(ref, 300, **tenant)
+    assert set(seen) == {"Bucket", "Key"}            # nothing extra by default
+    store.presigned_get_url(ref, 300, **tenant, download_name="a b.pdf",
+                            content_type="application/pdf")
+    assert seen["ResponseContentType"] == "application/pdf"
+    assert seen["ResponseContentDisposition"] == (
+        "inline; filename=\"a b.pdf\"; filename*=UTF-8''a%20b.pdf")
+
+    from app.adapters.storage.r2 import make_r2_client
+    real = R2BlobStorage(make_r2_client(
+        endpoint="https://acct.r2.example.com", access_key_id="AK",
+        secret_access_key="SK"), "originals")
+    url = real.presigned_get_url(ref, 300, **tenant, download_name="x.pdf",
+                                 content_type="application/pdf")
+    assert "response-content-disposition=" in url
+    assert "response-content-type=application%2Fpdf" in url
+
+
+def test_content_disposition_strips_what_could_break_the_header():
+    from app.adapters.storage.r2 import content_disposition
+    out = content_disposition('a"b\\c\r\nd é.pdf')
+    assert out == ("inline; filename=\"abcd _.pdf\"; "
+                   "filename*=UTF-8''a%22b%5Ccd%20%C3%A9.pdf")
+    assert "\r" not in out and "\n" not in out
+    assert content_disposition("").startswith('inline; filename="original"')

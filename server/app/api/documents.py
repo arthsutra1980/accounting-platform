@@ -44,10 +44,11 @@ from app.deps import (get_account_group_repo, get_blob_storage,
                       get_company_repo, get_settings,
                       get_stock_mapping_repo, get_stock_repo, get_task_queue,
                       get_voucher_repo, get_voucher_type_repo)
-from app.domain import document_status, upload_types
+from app.domain import document_status, retention, upload_types
 from app.domain.config import CompanyConfig, use_company
 from app.ports import dto
-from app.ports.blob_storage import BlobStorage, BlobStorageError
+from app.ports.blob_storage import (BlobAccessDenied, BlobNotSupported,
+                                    BlobStorage, BlobStorageError)
 from app.ports.session_store import SessionData
 from app.ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from app.services import (authz, document_review, document_storage,
@@ -346,6 +347,74 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
         _stock_ctx(d.company_id, company_repo, stock_repo, mapping_repo,
                    party_repo), perms,
         _company_finder(company_repo, membership_repo, session, d.company_id))
+
+
+ORIGINAL_URL_TTL = 300                    # seconds a presigned original lives
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _original_answer(code: int, detail) -> JSONResponse:
+    """Every answer of the original endpoint is ``no-store``: a presigned URL
+    must never be cached, and neither should the reasons it was refused."""
+    return JSONResponse({"detail": detail}, status_code=code,
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/documents/{document_id}/original", responses={
+    404: {"description": "No such document in the active company (``detail`` "
+                         "a string), or ``detail`` is ``{code: no_original | "
+                         "not_available_here, message}``"},
+    410: {"description": "Deleted under the retention policy: ``detail`` is "
+                         "``{code: original_deleted, message, deleted_on}``"},
+    503: {"description": "``detail`` is ``{code: storage_unavailable, "
+                         "message}``"}})
+def get_original(document_id: uuid.UUID, session: WriteCtx,
+                 _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
+                 docs=Depends(get_document_repo),
+                 blobs: BlobStorage = Depends(get_blob_storage)):
+    """A short-lived presigned URL of the stored original (plan 0021 AC1). The
+    ref comes from the RLS-loaded row, never from the client, and the adapter
+    re-checks it against the tenant prefix. Viewing is not audited."""
+    d = docs.get(document_id)
+    if d is None:          # RLS hides other tenants' rows → they read as 404
+        return _original_answer(status.HTTP_404_NOT_FOUND, "Document not found")
+    if d.storage_ref is None:
+        if d.original_deleted_at is None:
+            return _original_answer(status.HTTP_404_NOT_FOUND, {
+                "code": "no_original",
+                "message": "No original was kept for this document. It was "
+                           "uploaded before originals were stored."})
+        day = retention.ist_date(d.original_deleted_at)
+        return _original_answer(status.HTTP_410_GONE, {
+            "code": "original_deleted",
+            "message": f"The original was deleted on {day.day} "
+                       f"{_MONTHS[day.month - 1]} {day.year} under the "
+                       f"document retention policy.",
+            "deleted_on": day.isoformat()})
+    try:
+        url = blobs.presigned_get_url(
+            d.storage_ref, ORIGINAL_URL_TTL, org_id=d.org_id,
+            company_id=d.company_id, download_name=d.filename,
+            content_type=d.content_type)
+    except BlobNotSupported:
+        return _original_answer(status.HTTP_404_NOT_FOUND, {
+            "code": "not_available_here",
+            "message": "Original isn't available in this environment."})
+    except BlobStorageError as exc:
+        # BlobAccessDenied means the stored ref is malformed or foreign: a bug
+        # or tampering, not an outage.
+        _log.log(logging.ERROR if isinstance(exc, BlobAccessDenied)
+                 else logging.WARNING,
+                 "original of document %s could not be signed: %s", d.id, exc)
+        return _original_answer(status.HTTP_503_SERVICE_UNAVAILABLE, {
+            "code": "storage_unavailable",
+            "message": "The original can't be opened right now. Try again "
+                       "in a minute."})
+    return JSONResponse(
+        {"url": url, "content_type": d.content_type, "filename": d.filename,
+         "byte_size": d.byte_size, "expires_in": ORIGINAL_URL_TTL},
+        headers={"Cache-Control": "no-store"})
 
 
 @router.put("/documents/{document_id}/extraction", responses={

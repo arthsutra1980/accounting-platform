@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
-from app.domain import document_status, gst_detail
+from app.domain import document_status, gst_detail, retention
 from app.domain import stock as sd
 from app.domain import stock_match as sm
 from app.domain import party_fields as pf
@@ -190,6 +190,27 @@ def _confidence(invoices: list[dict]) -> float | None:
 
 def _timestamp(value) -> str | None:
     return value.isoformat() if value else None
+
+
+def original_dict(d: dto.Document) -> dict:
+    """AC2 (plan 0021): what is known of the stored original. ``stored`` says
+    nothing about whether this environment can serve it — the ``/original``
+    endpoint decides that."""
+    if d.storage_ref:
+        state = "stored"
+    elif d.original_deleted_at:
+        state = "deleted"
+    else:
+        state = "none"
+    known = state != "none"
+    return {
+        "state": state,
+        "content_type": d.content_type if known else None,
+        "byte_size": d.byte_size if known else None,
+        "retention_class": d.retention_class,
+        "retain_until": d.retain_until.isoformat() if d.retain_until else None,
+        "deleted_at": (d.original_deleted_at.astimezone(retention.IST)
+                       .isoformat() if d.original_deleted_at else None)}
 
 
 def _document_voucher_dict(v: dto.Voucher) -> dict:
@@ -463,6 +484,7 @@ def document_detail_dict(d: dto.Document, vouchers: list[dto.Voucher],
         **_document_base(d, vouchers, stale),
         "extraction": d.extraction_json,
         "discarded_at": _timestamp(d.discarded_at),
+        "original": original_dict(d),
         "invoices": [_invoice_fields_dict(
             n, i, d.kind, parties,
             _matched_party(n, i, vouchers, ledger_map, party_map),
