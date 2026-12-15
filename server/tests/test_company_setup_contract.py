@@ -58,6 +58,7 @@ def test_response_key_sets_over_the_api(client):
     # K3
     created = client.post(f"/api/v1/orgs/{org_id}/companies",
                           json={"name": "Sunrise Enterprise",
+                                "state_code": "27",
                                 "fy_start": "2026-04-01"})
     assert created.status_code == 201, created.text
     assert set(created.json()) == K3_KEYS

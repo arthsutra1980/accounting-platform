@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from app.domain import coa
 from app.ports.identity_provider import ExternalIdentity
 
-GSTIN_A = "27AAAAA0000A1Z5"
-GSTIN_B = "29BBBBB0000B1Z5"
+GSTIN_A = "27AAAAA0000A1Z2"
+GSTIN_B = "29BBBBB0000B1ZP"
 
 
 def _new_client(primary):

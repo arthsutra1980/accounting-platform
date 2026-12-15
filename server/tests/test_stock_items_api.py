@@ -116,7 +116,7 @@ def test_422s(client):
 def test_other_company_ids_are_404(client):
     _books(client)
     it = _item(client)
-    _org_company(client, gstin="29BBBBB0000B1Z5")      # now active: company B
+    _org_company(client, gstin="29BBBBB0000B1ZP")      # now active: company B
     _create_fy(client)
     for r in (client.patch(f"/api/v1/stock-items/{it['id']}",
                            json={"name": "X"}),

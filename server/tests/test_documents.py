@@ -7,8 +7,8 @@ import uuid
 from app.ports.identity_provider import ExternalIdentity
 from conftest import after_extraction
 
-GSTIN_A = "27AAAAA0000A1Z5"   # Maharashtra (27)
-GSTIN_B = "29BBBBB0000B1Z5"   # Karnataka (29)
+GSTIN_A = "27AAAAA0000A1Z2"   # Maharashtra (27)
+GSTIN_B = "29BBBBB0000B1ZP"   # Karnataka (29)
 
 
 def _signin(client, sub, email):

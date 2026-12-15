@@ -131,7 +131,8 @@ def test_patch_audit_and_permissions(client):
         set_rls_context(s, uuid.UUID(org_id), uuid.UUID(company_id))
         rows = repo.SqlAuditLogRepo(s).list_for_company(
             uuid.UUID(company_id), entity_type="company")
-    assert [r.action for r in rows] == ["company.update"]
+    assert [r.action for r in rows] == ["company.update", "company.create"]
+    rows = rows[:-1]
     assert rows[0].before_json["address"] == ""
     assert rows[0].after_json["address"] == "A1"
 
@@ -171,7 +172,7 @@ def test_patch_stock_enabled_toggle(client):
         rows = repo.SqlAuditLogRepo(s).list_for_company(
             uuid.UUID(company_id), entity_type="company")
     flips = [(r.before_json["stock_enabled"], r.after_json["stock_enabled"])
-             for r in rows]
+             for r in rows if r.action == "company.update"]
     assert sorted(flips) == [(False, True), (True, False)]
 
 
@@ -200,7 +201,9 @@ def test_patch_gst_filing_frequency(client):
         set_rls_context(s, uuid.UUID(org_id), uuid.UUID(company_id))
         rows = repo.SqlAuditLogRepo(s).list_for_company(
             uuid.UUID(company_id), entity_type="company")
-    assert [r.action for r in rows] == ["company.update"] * 2
+    assert [r.action for r in rows] == (["company.update"] * 2
+                                        + ["company.create"])
+    rows = rows[:-1]
     first = rows[-1]                     # newest first
     assert first.before_json["gst_filing_frequency"] == "monthly"
     assert first.after_json["gst_filing_frequency"] == "quarterly"

@@ -3,17 +3,18 @@
 These are **identity-plane** routes (ADR-0018): they manage who-can-see-what and
 run under application checks, not tenant RLS, so they do not use
 ``tenant_context``. Authorization is per-org via ``assert_org_permission``
-(``org:manage`` to create companies, ``users:manage`` for invites/user admin).
+(``companies:create`` to add companies, ``users:manage`` for invites/user admin).
 """
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from app.adapters.persistence.db import set_rls_context
-from app.deps import (get_account_group_repo, get_company_repo, get_db,
+from app.deps import (get_account_group_repo, get_audit_log_repo,
+                      get_company_repo, get_db,
                       get_email_sender, get_financial_period_repo,
                       get_financial_year_repo, get_invitation_repo,
                       get_ledger_repo, get_membership_repo, get_org_repo,
@@ -22,11 +23,12 @@ from app.deps import (get_account_group_repo, get_company_repo, get_db,
 from app.ports.company_repo import DuplicateGSTIN
 from app.ports.session_store import SessionData
 from app.services import authz, company_setup
+from app.services import company as company_service
 from app.services.email_templates import invite_email, invite_labels
 from app.services.invitations import (InvitationError, generate_invitation,
                                       resend_invitation)
 
-from .schemas import CompanyCreateIn, InviteIn, ManageUserIn, OrgIn
+from .schemas import InviteIn, ManageUserIn, OrgIn
 from .security import assert_org_permission, get_current_session, get_current_user
 from .serializers import (company_dict, financial_year_dict, invitation_dict,
                           membership_dict, org_dict, user_dict)
@@ -90,7 +92,8 @@ def create_org(body: OrgIn, session: Session, user=Depends(get_current_user),
 
 
 @router.post("/orgs/{org_id}/companies", status_code=201)
-def create_company(org_id: uuid.UUID, body: CompanyCreateIn, session: Session,
+def create_company(org_id: uuid.UUID, session: Session,
+                   body: Dict[str, Any] = Body(...),
                    db=Depends(get_db),
                    companies=Depends(get_company_repo),
                    memberships=Depends(get_membership_repo),
@@ -99,23 +102,30 @@ def create_company(org_id: uuid.UUID, body: CompanyCreateIn, session: Session,
                    ledger_repo=Depends(get_ledger_repo),
                    voucher_type_repo=Depends(get_voucher_type_repo),
                    fy_repo=Depends(get_financial_year_repo),
-                   period_repo=Depends(get_financial_period_repo)):
-    """Create a company under an org the caller administers; the session's active
+                   period_repo=Depends(get_financial_period_repo),
+                   audit_repo=Depends(get_audit_log_repo)):
+    """Create a company under an org the caller may add to; the session's active
     company switches to it. In the same transaction (plan 0010 K3, ADR-0028) the
     company's chart of accounts is seeded and its first financial year created
     (from ``fy_start``, else 1 April of the current Indian FY) — any failure
-    rolls the company back too."""
+    rolls the company back too.
+
+    The body is taken as a raw object (like K2) so every rule of plan 0020 AC1,
+    unknown keys included, answers a 422 with a string ``detail``."""
     assert_org_permission(memberships=memberships, session=session, org_id=org_id,
-                          permission=authz.ORG_MANAGE)
+                          permission=authz.COMPANIES_CREATE)
     try:
-        start = (company_setup.parse_fy_start(body.fy_start)
+        data = company_service.clean_new_company(body)
+        start = (company_setup.parse_fy_start(data["fy_start"])
                  or company_setup.default_fy_start(company_setup.today()))
-    except company_setup.FYInputError as exc:
+    except (company_service.CompanyInputError,
+            company_setup.FYInputError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    data = {**body.model_dump(), "fy_start": start.isoformat()}
+    data["fy_start"] = start.isoformat()
     try:
+        company_service.check_name_free(companies, org_id, data["name"])
         company = companies.create(org_id, data)
-    except DuplicateGSTIN as exc:
+    except (company_service.CompanyConflict, DuplicateGSTIN) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     # Tenant-data writes below run under the NEW company's RLS context (the
     # same GUC seam ``tenant_context`` uses), inside this request's transaction.
@@ -124,6 +134,8 @@ def create_company(org_id: uuid.UUID, body: CompanyCreateIn, session: Session,
         org_id=org_id, company_id=company.id, start=start, groups=group_repo,
         ledgers=ledger_repo, voucher_types=voucher_type_repo, fy_repo=fy_repo,
         period_repo=period_repo)
+    company_service.record_created(company, audit_repo=audit_repo,
+                                   actor_user_id=session.user_id)
     store.set_active(session.session_id, active_org_id=org_id,
                      active_company_id=company.id)
     return {"company": company_dict(company), "active_company_id": str(company.id),

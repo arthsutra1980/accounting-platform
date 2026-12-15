@@ -44,7 +44,7 @@ def test_invite_route_sends_html_and_text(client):
     client.get("/api/v1/auth/callback", params={"code": "c", "state": "test-state"})
     org_id = client.post("/api/v1/orgs", json={"name": "Mehra & Co"}).json()["org"]["id"]
     company_id = client.post(f"/api/v1/orgs/{org_id}/companies",
-                             json={"name": "Sunrise", "gstin": "27AAAAA0000A1Z5"}
+                             json={"name": "Sunrise", "gstin": "27AAAAA0000A1Z2"}
                              ).json()["company"]["id"]
     client.post(f"/api/v1/orgs/{org_id}/invitations",
                 json={"email": "worker@x.com",

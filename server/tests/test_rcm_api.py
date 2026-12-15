@@ -28,7 +28,7 @@ from test_accounting_api import (_create_fy, _new_client,  # noqa: F401
 from test_credit_notes_api import _create, _entry, _post, _preview
 from test_entries_api import _ledger
 
-GSTIN_CO = "27AAAAA0000A1Z5"
+GSTIN_CO = "27AAAAA0000A1Z2"
 REG_INTRA = "27CCCCC3333C1Z2"
 REG_SUPPLIER = "29BBBBB0000B1ZP"
 MAY = "2026-05"

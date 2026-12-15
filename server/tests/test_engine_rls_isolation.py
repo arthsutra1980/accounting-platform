@@ -637,7 +637,7 @@ def test_every_engine_route_refuses_another_companys_ids(client):
 
     # creating a second company makes it the active one
     r = client.post(f"/api/v1/orgs/{org_id}/companies",
-                    json={"name": "Co B", "gstin": "29ABCDE1234F2Z5"})
+                    json={"name": "Co B", "gstin": "29ABCDE1234F2ZV"})
     company_b = r.json()["company"]["id"]
     fy_b = _create_fy(client)
 

@@ -1,4 +1,5 @@
-"""Company profile read + edit (plan 0010 BE4, contract K1 + K2, ADR-0028).
+"""Company profile read + edit (plan 0010 BE4, contract K1 + K2, ADR-0028) and
+the rules for a new company (plan 0020 AC1, ADR-0041).
 
 ORM-free (P3): orchestrates the repository ports inside the request's RLS-scoped
 transaction. ``books_status`` answers K1's ``books`` block; ``update_company``
@@ -18,6 +19,7 @@ from app.ports.company_repo import CompanyRepo, DuplicateGSTIN
 
 ENTITY_COMPANY = "company"
 ACTION_COMPANY_UPDATE = "company.update"
+ACTION_COMPANY_CREATE = "company.create"
 
 TEXT_FIELDS = ("name", "gstin", "state_code", "pan", "registration_type",
                "address", "pincode")
@@ -28,6 +30,9 @@ CHOICE_FIELDS = {"gst_filing_frequency": ("monthly", "quarterly")}
 EDITABLE_FIELDS = TEXT_FIELDS + BOOL_FIELDS + tuple(CHOICE_FIELDS)
 REGISTRATION_TYPES = pf.REGISTRATION_TYPES
 MAX_NAME_LEN = 200
+# plan 0020 AC1: a new company also picks its first FY
+CREATE_FIELDS = EDITABLE_FIELDS + ("fy_start",)
+MAX_ADDRESS_LEN = 500
 
 
 class CompanyInputError(ValueError):
@@ -35,7 +40,8 @@ class CompanyInputError(ValueError):
 
 
 class CompanyConflict(ValueError):
-    """Duplicate GSTIN in the org, or a state change after posting (→ 409)."""
+    """Duplicate GSTIN or name in the org, or a state change after posting
+    (→ 409)."""
 
 
 # --- K1 books status ---------------------------------------------------------
@@ -107,6 +113,80 @@ def _clean(body: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+# --- duplicate name (plan 0020, ADR-0041) -------------------------------------
+def check_name_free(companies: CompanyRepo, org_id: uuid.UUID, name: str,
+                    *, exclude_id: Optional[uuid.UUID] = None) -> None:
+    """Company names are unique per org, trimmed + case-insensitive. An app
+    check, not an index: orgs hold few companies and old data may repeat."""
+    if any(c.id != exclude_id and pf.same_name(c.name, name)
+           for c in companies.list_for_org(org_id)):
+        raise CompanyConflict(
+            f'A company named "{name}" already exists in this organization.')
+
+
+# --- AC1 create ---------------------------------------------------------------
+def clean_new_company(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate an AC1 create body and apply its defaults. ``fy_start`` comes
+    back as the trimmed string (or None); the caller parses it."""
+    unknown = sorted(set(body) - set(CREATE_FIELDS))
+    if unknown:
+        raise CompanyInputError(
+            f"unknown field(s): {', '.join(unknown)}; accepted fields are "
+            f"{', '.join(CREATE_FIELDS)}")
+    fields = {k: v.strip() if isinstance(v, str) else v
+              for k, v in body.items()}
+    fy_start = fields.pop("fy_start", None)
+    if fy_start is not None and not isinstance(fy_start, str):
+        raise CompanyInputError("fy_start must be a string")
+    # blank/absent registration type = "use the default", not an invalid value
+    if fields.get("registration_type") in (None, ""):
+        fields.pop("registration_type", None)
+    out = _clean({"name": "", "gstin": "", "state_code": "", "pan": "",
+                  "address": "", "pincode": "", "stock_enabled": True,
+                  "gst_filing_frequency": "monthly", **fields})
+    if len(out["address"]) > MAX_ADDRESS_LEN:
+        raise CompanyInputError(
+            f"address must be at most {MAX_ADDRESS_LEN} characters")
+
+    gstin = out["gstin"]
+    if gstin:
+        derived = pf.gstin_state(gstin)
+        if out["state_code"] not in ("", derived):
+            raise CompanyInputError(str(pf.gstin_state_conflict(
+                out["state_code"], gstin)))
+        out["state_code"] = derived
+        if out["pan"] and out["pan"] != gstin[2:12]:
+            raise CompanyInputError(
+                "PAN does not match the GSTIN (characters 3–12).")
+        out["pan"] = gstin[2:12]
+    elif not out["state_code"]:
+        raise CompanyInputError(
+            "Choose the company's state — there is no GSTIN to read it from.")
+
+    rt = out.setdefault("registration_type",
+                        "Regular" if gstin else "Unregistered")
+    if gstin and rt == "Unregistered":
+        raise CompanyInputError(
+            "An Unregistered company has no GSTIN — clear it or pick "
+            "Regular/Composition.")
+    if not gstin and rt != "Unregistered":
+        raise CompanyInputError(
+            "A Regular or Composition registration needs a GSTIN.")
+    out["fy_start"] = fy_start
+    return out
+
+
+def record_created(company: dto.Company, *, audit_repo: AuditLogRepo,
+                   actor_user_id: Optional[uuid.UUID]) -> None:
+    """The ``company.create`` audit row. The caller has set the NEW company's
+    RLS context."""
+    audit_repo.record(
+        org_id=company.org_id, company_id=company.id,
+        actor_user_id=actor_user_id, entity_type=ENTITY_COMPANY,
+        entity_id=company.id, action=ACTION_COMPANY_CREATE,
+        before=None, after=_snapshot(company))
+
+
 def update_company(company: dto.Company, body: Dict[str, Any], *,
                    companies: CompanyRepo, has_posted_vouchers: bool,
                    audit_repo: AuditLogRepo,
@@ -129,6 +209,9 @@ def update_company(company: dto.Company, body: Dict[str, Any], *,
     if not changes:
         return company
 
+    if "name" in changes:
+        check_name_free(companies, company.org_id, changes["name"],
+                        exclude_id=company.id)
     if "gstin" in changes and changes["gstin"]:
         other = companies.find_by_gstin(company.org_id, changes["gstin"])
         if other is not None and other.id != company.id:

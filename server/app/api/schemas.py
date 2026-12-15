@@ -115,20 +115,6 @@ class OrgIn(BaseModel):
     org_type: Literal["business", "ca_firm"] = "business"
 
 
-class CompanyCreateIn(BaseModel):
-    """Minimal company identity (ADR-0017): legal name, GSTIN (→ state), PAN,
-    FY start. The rest defaults; rich masters setup is a later module."""
-    name: str
-    gstin: str = ""
-    state_code: str = ""          # derived from GSTIN if blank
-    pan: str = ""
-    registration_type: str = "Regular"
-    address: str = ""
-    pincode: str = ""
-    stock_enabled: bool = True
-    fy_start: Optional[str] = None   # ISO date
-
-
 class GrantIn(BaseModel):
     """One (company, role) grant in an invitation. ``company_id=None`` = an
     org-scoped role (admin over all companies)."""

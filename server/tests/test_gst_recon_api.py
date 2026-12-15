@@ -449,7 +449,7 @@ def test_another_company_sees_no_runs(books):
     item = _detail(client, run["id"])["results"]["items"][0]
     org = client.get("/api/v1/company").json()["company"]["org_id"]
     r = client.post(f"/api/v1/orgs/{org}/companies",
-                    json={"name": "Co B", "gstin": "29AAAAA0000A1Z9"})
+                    json={"name": "Co B", "gstin": "29AAAAA0000A1ZY"})
     assert r.status_code == 201, r.text        # active company is now B
     assert client.get(ROOT).json() == []
     assert client.get(f"{ROOT}/{run['id']}").status_code == 404
