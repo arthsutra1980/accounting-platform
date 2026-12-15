@@ -6,23 +6,28 @@ import * as r from "@/lib/api/retention";
 import { ApiError } from "@/lib/api/errors";
 import {
   COMPANY_RETENTION,
+  ORG_RETENTION,
   preview,
 } from "@/test/fixtures/retention";
 import { $, button, click, flush, host, mount, unmount } from "@/test/dom";
 
-import { RetentionCard } from "./retention-card";
+import { OrgRetentionDefault, RetentionCard } from "./retention-card";
 
 vi.mock("@/lib/api/retention", async (original) => ({
   ...(await original<typeof import("@/lib/api/retention")>()),
   getCompanyRetention: vi.fn(),
   previewCompanyRetention: vi.fn(),
   patchCompanyRetention: vi.fn(),
+  getOrgRetention: vi.fn(),
+  previewOrgRetention: vi.fn(),
+  patchOrgRetention: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const auth = vi.hoisted(() => ({ orgRole: "org_admin" as string | null }));
 vi.mock("@/lib/auth/auth-context", () => ({
   useAuth: () => ({
     activeCompany: { id: "c1", name: "Co", role: "org_admin" },
-    activeOrg: null,
+    activeOrg: { id: "o1", role: auth.orgRole },
   }),
 }));
 
@@ -45,7 +50,9 @@ const dialog = () => $('[role="dialog"]');
 
 beforeEach(() => {
   vi.clearAllMocks();
+  auth.orgRole = "org_admin";
   m(r.getCompanyRetention).mockResolvedValue(COMPANY_RETENTION);
+  m(r.getOrgRetention).mockResolvedValue(ORG_RETENTION);
 });
 afterEach(unmount);
 
@@ -214,5 +221,76 @@ describe("RetentionCard (company)", () => {
     await click(button("Save"));
     expect(toast.error).toHaveBeenCalledWith("Insufficient permissions");
     expect(dialog()).toBeNull();
+  });
+});
+
+describe("OrgRetentionDefault (Companies tab)", () => {
+  it("shows the default and how many companies follow it", async () => {
+    await mount(<OrgRetentionDefault />);
+    expect(select("org_document_retention").value).toBe("8");
+    expect(host.textContent).toContain("(3 companies follow it)");
+  });
+
+  it("is read-only without retention:manage", async () => {
+    auth.orgRole = "accountant";
+    await mount(<OrgRetentionDefault />);
+    expect($("select")).toBeNull();
+    expect(host.textContent).toContain("8 years");
+    expect(host.textContent).toContain("Only an organization owner or admin");
+  });
+
+  it("is read-only when the server says can_edit false", async () => {
+    m(r.getOrgRetention).mockResolvedValue({ ...ORG_RETENTION, can_edit: false });
+    await mount(<OrgRetentionDefault />);
+    expect($("select")).toBeNull();
+  });
+
+  it("raising saves directly", async () => {
+    m(r.previewOrgRetention).mockResolvedValue(preview({ years_after: 10 }));
+    m(r.patchOrgRetention).mockResolvedValue({ ...ORG_RETENTION, years: 10 });
+    await mount(<OrgRetentionDefault />);
+    await pick("org_document_retention", "10");
+    expect(r.patchOrgRetention).toHaveBeenCalledWith("o1", 10, undefined);
+    expect(toast.success).toHaveBeenCalledWith("Organization default set to 10 years");
+    expect(select("org_document_retention").value).toBe("10");
+  });
+
+  it("lowering confirms, then sends the count; 409 re-confirms", async () => {
+    m(r.getOrgRetention).mockResolvedValue({ ...ORG_RETENTION, years: 12 });
+    m(r.previewOrgRetention).mockResolvedValue(
+      preview({ lowering: true, eligible_count: 5 })
+    );
+    m(r.patchOrgRetention)
+      .mockRejectedValueOnce(
+        new ApiError("x", 409, {
+          code: "confirm_lower",
+          eligible_count: 6,
+          delete_not_before: "2026-12-22",
+          message: "x",
+        })
+      )
+      .mockResolvedValueOnce({ ...ORG_RETENTION, years: 8 });
+    await mount(<OrgRetentionDefault />);
+    await pick("org_document_retention", "8");
+    expect(dialog()!.textContent).toContain("5 stored originals");
+    expect(r.patchOrgRetention).not.toHaveBeenCalled();
+    await click(button("Lower retention"));
+    expect(r.patchOrgRetention).toHaveBeenLastCalledWith("o1", 8, 5);
+    expect(dialog()!.textContent).toContain("6 stored originals");
+    await click(button("Lower retention"));
+    expect(r.patchOrgRetention).toHaveBeenLastCalledWith("o1", 8, 6);
+    expect(dialog()).toBeNull();
+  });
+
+  it("Cancel leaves the old value", async () => {
+    m(r.getOrgRetention).mockResolvedValue({ ...ORG_RETENTION, years: 12 });
+    m(r.previewOrgRetention).mockResolvedValue(
+      preview({ lowering: true, eligible_count: 1 })
+    );
+    await mount(<OrgRetentionDefault />);
+    await pick("org_document_retention", "8");
+    await click(button("Cancel"));
+    expect(select("org_document_retention").value).toBe("12");
+    expect(r.patchOrgRetention).not.toHaveBeenCalled();
   });
 });

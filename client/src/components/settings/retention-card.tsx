@@ -11,13 +11,18 @@ import { ApiError } from "@/lib/api/errors";
 import {
   confirmLowerOf,
   getCompanyRetention,
+  getOrgRetention,
   patchCompanyRetention,
+  patchOrgRetention,
   previewCompanyRetention,
+  previewOrgRetention,
   type CompanyRetention,
+  type OrgRetention,
   type RetentionPreview,
   type RetentionYears,
 } from "@/lib/api/retention";
 import { useAuth } from "@/lib/auth/auth-context";
+import { canManageRetention } from "@/lib/auth/permissions";
 import { formatLongDate } from "@/lib/retention";
 
 import { Notice, Panel, ReadRow, Dialog } from "./parts";
@@ -256,6 +261,81 @@ export function RetentionCard() {
           </>
         )}
         <p className="pt-3 text-[13px] text-muted">{RETENTION_HELP}</p>
+      </Panel>
+      {save.pending && (
+        <ConfirmLowerDialog
+          pending={save.pending}
+          busy={save.busy}
+          error={save.error}
+          onConfirm={save.confirm}
+          onClose={save.cancel}
+        />
+      )}
+    </>
+  );
+}
+
+/** Settings › Companies › default for companies that follow the org (FE6, AC6). */
+export function OrgRetentionDefault() {
+  const { activeOrg } = useAuth();
+  const orgId = activeOrg?.id ?? null;
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ["org-retention", orgId],
+    queryFn: () => getOrgRetention(orgId as string),
+    enabled: !!orgId,
+  });
+  const save = useRetentionSave<OrgRetention>({
+    preview: (y) => previewOrgRetention(orgId as string, y as RetentionYears),
+    patch: (y, c) => patchOrgRetention(orgId as string, y as RetentionYears, c),
+    onSaved: (result) => {
+      qc.setQueryData(["org-retention", orgId], result);
+      // companies that follow the org may now show another effective value
+      void qc.invalidateQueries({ queryKey: ["company-retention"] });
+      void qc.invalidateQueries({ queryKey: ["documents"] });
+      toast.success(`Organization default set to ${yearsLabel(result.years)}`);
+    },
+  });
+
+  if (!q.data) return null;
+  const d = q.data;
+  const editable = d.can_edit && canManageRetention(activeOrg);
+  // a lowering waits in the dialog: show the value it would set
+  const value = String(save.pending?.years ?? d.years);
+  const follows =
+    d.following_companies === 1
+      ? "1 company follows it"
+      : `${d.following_companies} companies follow it`;
+
+  return (
+    <>
+      <Panel title="Document retention" className="mb-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="Default retention for companies that follow the organization">
+            {editable ? (
+              <Select
+                name="org_document_retention"
+                value={value}
+                onChange={(v) => {
+                  if (v !== String(d.years) && !save.busy)
+                    void save.request(Number(v) as RetentionYears);
+                }}
+                options={d.choices.map((y) => ({
+                  value: String(y),
+                  label: yearsLabel(y),
+                }))}
+                disabled={save.busy}
+              />
+            ) : (
+              <span className="block py-2 text-[13.5px] font-medium">
+                {yearsLabel(d.years)}
+              </span>
+            )}
+          </Field>
+          <span className="pb-2 text-[13px] text-muted">({follows})</span>
+        </div>
+        {!editable && <p className="pt-2 text-[13px] text-muted">{READ_ONLY}</p>}
+        <p className="pt-2 text-[13px] text-muted">{RETENTION_HELP}</p>
       </Panel>
       {save.pending && (
         <ConfirmLowerDialog

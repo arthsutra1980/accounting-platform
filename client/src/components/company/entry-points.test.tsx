@@ -19,6 +19,15 @@ vi.mock("@/lib/auth/auth-context", () => ({
     switchCompany: auth.switchCompany,
   }),
 }));
+vi.mock("@/lib/api/retention", async (original) => ({
+  ...(await original<typeof import("@/lib/api/retention")>()),
+  getOrgRetention: vi.fn().mockResolvedValue({
+    years: 8,
+    choices: [8, 10, 12],
+    can_edit: false,
+    following_companies: 1,
+  }),
+}));
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 const COMPANIES: CompanyRef[] = [
