@@ -45,6 +45,15 @@ def ist_date(moment: datetime) -> date:
     return moment.astimezone(IST).date()
 
 
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def format_day(d: date) -> str:
+    """``31 Mar 2035`` — the form the API's messages use."""
+    return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
+
+
 def _on(year: int, month: int, day: int) -> date:
     """``year-month-day``, with 29 Feb falling back to 28 Feb."""
     try:

@@ -129,6 +129,9 @@ def test_a_deleted_original_is_410_with_the_ist_date(client, engine):
 
 
 def test_storage_errors_are_503(client, caplog):
+    import logging
+    logging.getLogger("app.api.documents").disabled = False  # alembic disables
+    caplog.set_level(logging.WARNING)
     _setup(client)
     doc = _send(client, "a.pdf")
     for exc in (BlobStorageError("boom"), BlobAccessDenied("foreign ref")):

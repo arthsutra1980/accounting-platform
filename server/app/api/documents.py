@@ -353,9 +353,6 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
 
 
 ORIGINAL_URL_TTL = 300                    # seconds a presigned original lives
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
-           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
 
 def _original_answer(code: int, detail) -> JSONResponse:
     """Every answer of the original endpoint is ``no-store``: a presigned URL
@@ -391,8 +388,8 @@ def get_original(document_id: uuid.UUID, session: WriteCtx,
         day = retention_rules.ist_date(d.original_deleted_at)
         return _original_answer(status.HTTP_410_GONE, {
             "code": "original_deleted",
-            "message": f"The original was deleted on {day.day} "
-                       f"{_MONTHS[day.month - 1]} {day.year} under the "
+            "message": f"The original was deleted on "
+                       f"{retention_rules.format_day(day)} under the "
                        f"document retention policy.",
             "deleted_on": day.isoformat()})
     try:
