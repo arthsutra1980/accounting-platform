@@ -66,7 +66,8 @@ def _cancel_contra_ids():
 
 def _org(o: m.Organization) -> dto.Org:
     return dto.Org(id=o.id, name=o.name, org_type=o.org_type, pan=o.pan,
-                   address=o.address, created_at=o.created_at)
+                   address=o.address, created_at=o.created_at,
+                   document_retention_years=o.document_retention_years)
 
 
 def _company(c: m.Company) -> dto.Company:
@@ -76,7 +77,8 @@ def _company(c: m.Company) -> dto.Company:
         registration_type=c.registration_type, address=c.address,
         pincode=c.pincode, stock_enabled=c.stock_enabled, fy_start=c.fy_start,
         created_at=c.created_at,
-        gst_filing_frequency=c.gst_filing_frequency or "monthly")
+        gst_filing_frequency=c.gst_filing_frequency or "monthly",
+        document_retention_years=c.document_retention_years)
 
 
 def _user(u: m.User) -> dto.User:
@@ -213,7 +215,10 @@ def _document(d: m.Document) -> dto.Document:
                         extraction_attempts=d.extraction_attempts,
                         party_gstin=d.party_gstin,
                         invoice_number=d.invoice_number,
-                        discarded_at=d.discarded_at)
+                        discarded_at=d.discarded_at,
+                        retain_until=d.retain_until,
+                        retention_class=d.retention_class,
+                        original_deleted_at=d.original_deleted_at)
 
 
 def _financial_year(f: m.FinancialYear) -> dto.FinancialYear:

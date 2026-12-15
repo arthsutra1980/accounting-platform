@@ -82,7 +82,9 @@ def _insert_voucher(conn, ids, voucher_id, source, document_id):
 def test_chain_is_linear_with_a_single_head():
     from alembic.script import ScriptDirectory
     scripts = ScriptDirectory.from_config(_alembic_cfg("postgresql://unused"))
-    assert scripts.get_heads() == [_CESS]
+    heads = scripts.get_heads()
+    assert len(heads) == 1               # later plans chain on top of _CESS
+    assert _CESS in {r.revision for r in scripts.walk_revisions("base", heads[0])}
     assert scripts.get_revision(_CESS).down_revision == _RCM
     assert scripts.get_revision(_RCM).down_revision == _RECON
     assert scripts.get_revision(_RECON).down_revision == _GST_FREQ

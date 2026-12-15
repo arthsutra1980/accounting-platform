@@ -28,7 +28,7 @@ from decimal import Decimal
 
 from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
                         ForeignKeyConstraint,
-                        Index, Integer, Numeric, String, Text,
+                        Index, Integer, Numeric, SmallInteger, String, Text,
                         UniqueConstraint, func, select, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -62,6 +62,10 @@ class Organization(TimestampMixin, Base):
     """A tenant root. Independent business = one company; CA firm = many."""
 
     __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint("document_retention_years IN (8, 10, 12)",
+                        name="document_retention_years"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -70,6 +74,10 @@ class Organization(TimestampMixin, Base):
                                           server_default=text("'business'"))
     pan: Mapped[Optional[str]] = mapped_column(String(10))       # firm PAN, optional
     address: Mapped[Optional[str]] = mapped_column(Text)
+    # Default retention of stored originals (years after FY end), plan 0021:
+    # 8 | 10 | 12. A company's own value, when set, wins.
+    document_retention_years: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=text("8"))
 
     companies: Mapped[list["Company"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan")
@@ -96,6 +104,9 @@ class Company(TimestampMixin, Base):
               postgresql_where=text("gstin <> ''")),
         CheckConstraint("gst_filing_frequency IN ('monthly', 'quarterly')",
                         name="gst_filing_frequency"),
+        CheckConstraint("document_retention_years IS NULL OR "
+                        "document_retention_years IN (8, 10, 12)",
+                        name="document_retention_years"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -121,6 +132,10 @@ class Company(TimestampMixin, Base):
     # GST return periods offered: monthly | quarterly (QRMP) — plan 0018 C1.
     gst_filing_frequency: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'monthly'"))
+    # Retention of stored originals, plan 0021: 8 | 10 | 12; NULL = follow the
+    # organization's default.
+    document_retention_years: Mapped[Optional[int]] = mapped_column(
+        SmallInteger)
 
     organization: Mapped["Organization"] = relationship(back_populates="companies")
     memberships: Mapped[list["Membership"]] = relationship(
@@ -261,6 +276,12 @@ class Document(TimestampMixin, Base):
         # carry the same identity as the document they repeat.
         Index("ix_documents_company_invoice_identity", "company_id",
               "party_gstin", "invoice_number"),
+        CheckConstraint("retention_class IN ('books', 'short')",
+                        name="retention_class_valid"),
+        # the nightly cleanup's due-list (plan 0021)
+        Index("ix_documents_retention_due", "retain_until",
+              postgresql_where=text("storage_ref IS NOT NULL AND "
+                                    "original_deleted_at IS NULL")),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -298,6 +319,14 @@ class Document(TimestampMixin, Base):
         Integer, nullable=False, server_default=text("0"))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    # Retention of the stored original (plan 0021, ADR-0043). ``retain_until``
+    # + ``retention_class`` are an index stamped by hooks and the nightly job
+    # (NULL = hold, never deleted); the delete pass re-derives them before it
+    # deletes. ``original_deleted_at`` is set when the object was removed.
+    retain_until: Mapped[Optional[date]] = mapped_column(Date)
+    retention_class: Mapped[Optional[str]] = mapped_column(String(8))
+    original_deleted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
 
     company: Mapped["Company"] = relationship(back_populates="documents")
 
