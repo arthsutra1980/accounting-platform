@@ -24,6 +24,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { Notice, Panel, ReadRow } from "./parts";
+import { RetentionCard } from "./retention-card";
 
 const stateLabel = (code: string) =>
   code ? `${code} · ${STATE_CODES[code] ?? ""}` : "";
@@ -73,6 +74,7 @@ export function CompanyTab() {
       </Panel>
       <GstFrequency company={c} />
       <StockSwitch company={c} />
+      <RetentionCard />
     </div>
   );
 }
