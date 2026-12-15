@@ -25,8 +25,11 @@ OnRollback = Callable[[Callable[[], None]], None]
 
 def storage_key(org_id: uuid.UUID, company_id: uuid.UUID,
                 document_id: uuid.UUID, ext: str,
-                *, on: Optional[date] = None) -> str:
+                *, on: Optional[date] = None,
+                variant: Optional[str] = None) -> str:
     """``org/{org}/company/{company}/{yyyy}/{mm}/{document}.{ext}`` (ADR-0022).
+    A ``variant`` (``"v"`` for the downscaled copy, plan 0021) is appended to
+    the document id: ``{document}-v.{ext}``.
 
     Every part is server-derived: ids must be real UUIDs and ``ext`` must be a
     sniffed-type extension, never one taken from the client's filename.
@@ -36,9 +39,12 @@ def storage_key(org_id: uuid.UUID, company_id: uuid.UUID,
             raise ValueError("storage keys are built from UUIDs only")
     if ext not in ALLOWED_EXTENSIONS:
         raise ValueError(f"extension {ext!r} is not an allowed stored type")
+    if variant is not None and not variant.isalnum():
+        raise ValueError("a storage-key variant is letters and digits only")
     on = on or datetime.now(timezone.utc).date()
+    suffix = f"-{variant}" if variant else ""
     return (f"{tenant_prefix(org_id, company_id)}"
-            f"{on:%Y}/{on:%m}/{document_id}.{ext}")
+            f"{on:%Y}/{on:%m}/{document_id}{suffix}.{ext}")
 
 
 def content_digest(data: bytes) -> str:

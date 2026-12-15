@@ -363,7 +363,10 @@ def get_job_extractor() -> InvoiceExtractor:
 def extract_document_job(payload: Mapping[str, Any]) -> None:
     extraction_job.run_extraction(
         payload, work=extraction_unit_of_work,
-        extractor=get_job_extractor, blobs=get_blob_storage)
+        extractor=get_job_extractor, blobs=get_blob_storage,
+        image_limits=extraction_job.ImageLimits(
+            max_edge=get_settings().image_max_edge,
+            min_bytes=get_settings().image_compress_min_bytes))
 
 
 @lru_cache

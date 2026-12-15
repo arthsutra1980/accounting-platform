@@ -32,7 +32,8 @@ from app.ports.invoice_extractor import InvoiceExtractor
 from app.ports.retention_repo import RetentionRepo
 from app.ports.task_queue import (EXTRACT_DOCUMENT_JOB, MAX_RETRIES,
                                   ExtractDocumentPayload, TaskQueue)
-from app.services import document_retention, document_storage
+from app.services import (document_retention, document_storage,
+                          image_downscale)
 from app.services.extraction import (document_identity, extraction_payload,
                                      flag_duplicates, flag_stock_conflicts,
                                      process_file)
@@ -47,6 +48,13 @@ STALE_AFTER = timedelta(minutes=30)
 
 _FAILED_MESSAGE = ("Could not process this file. Upload it again; if it keeps "
                    "failing, check that it opens and is a readable invoice.")
+
+
+@dataclass(frozen=True)
+class ImageLimits:
+    """When a stored PNG/JPEG invoice is shrunk after its reading (ADR-0044)."""
+    max_edge: int = 2400
+    min_bytes: int = 1_500_000
 
 
 @dataclass(frozen=True)
@@ -120,7 +128,8 @@ def _read(document: dto.Document, data: bytes,
 
 def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
                    extractor: Callable[[], InvoiceExtractor],
-                   blobs: Callable[[], BlobStorage]) -> None:
+                   blobs: Callable[[], BlobStorage],
+                   image_limits: ImageLimits = ImageLimits()) -> None:
     """Handle one ``EXTRACT_DOCUMENT_JOB``. Delivering it again is harmless:
     only a ``queued`` document can be claimed. The bytes are found through the
     tenant-scoped row, never through the payload's ``storage_ref``."""
@@ -161,7 +170,9 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
                                            document_id)
             return owned
 
-    def _settle_read(invoices: List[Invoice]) -> None:
+    def _settle_read(invoices: List[Invoice]) -> Optional[str]:
+        """Store the reading; returns the status it landed in, or None when
+        this attempt no longer owned the document."""
         identity = document_identity(document.kind, invoices)
         status = document_status.EXTRACTED
         # One transaction: the lookup's lock on the identity (shared with a
@@ -178,13 +189,16 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
                     message=f"Invoice '{invoices[0].invoice_number}' from "
                             f"GSTIN {identity[0]} was already uploaded as "
                             f"'{original.filename}'."))
-            if (_write(repos.docs, status, extraction_payload(invoices),
-                       identity)
-                    and status == document_status.REJECTED_DUPLICATE):
+            if not _write(repos.docs, status, extraction_payload(invoices),
+                          identity):
+                return None
+            if status == document_status.REJECTED_DUPLICATE:
                 document_retention.restamp(repos.retention, company_id,
                                            document_id)
+            return status
 
     document = None
+    settled: Optional[str] = None
     try:
         with work(org_id, company_id) as repos:
             document = repos.docs.get(document_id)
@@ -199,7 +213,7 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
         # from buyer by its GSTIN, classify splits intra/inter-state by state.
         with use_company(company_config(company)):
             invoices = _read(document, data, extractor)
-        _settle_read(invoices)
+        settled = _settle_read(invoices)
     except _Unreadable as exc:
         _settle(document_status.FAILED,
                 _failure_payload(document, exc.code, str(exc)))
@@ -218,6 +232,56 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
         _log.exception("extraction attempt %s/%s failed for document %s",
                        attempt, MAX_ATTEMPTS, document_id)
         raise
+    if settled == document_status.EXTRACTED and document is not None:
+        # strictly after the reading is stored: ``data`` above is what the
+        # reader saw, the uncompressed upload
+        _shrink_original(document, data, work=work, blobs=blobs,
+                         limits=image_limits)
+
+
+def _shrink_original(document: dto.Document, data: bytes, *, work: UnitOfWork,
+                     blobs: Callable[[], BlobStorage],
+                     limits: ImageLimits) -> None:
+    """ADR-0044: replace a large PNG/JPEG invoice by a smaller JPEG once its
+    reading is safely stored. Best effort — any failure keeps the original and
+    changes nothing (the reading and status are never touched)."""
+    old_ref = document.storage_ref
+    if (document.kind != "invoice" or old_ref is None
+            or document.content_type not in image_downscale.IMAGE_TYPES):
+        return
+    store = blobs()
+    new_ref: Optional[str] = None
+    try:
+        smaller = image_downscale.downscale(
+            data, max_edge=limits.max_edge, min_bytes=limits.min_bytes)
+        if smaller is None:
+            return
+        new_ref = store.put(document_storage.storage_key(
+            document.org_id, document.company_id, document.id, "jpg",
+            variant="v"), smaller, "image/jpeg")
+        with work(document.org_id, document.company_id) as repos:
+            won = repos.docs.replace_original(
+                document.id, expected_ref=old_ref, new_ref=new_ref,
+                content_type="image/jpeg", byte_size=len(smaller))
+        if not won:
+            raise LookupError("the stored original changed meanwhile")
+    except Exception:  # noqa: BLE001 - never let a copy break a reading
+        _log.warning("kept the original image of document %s as uploaded",
+                     document.id, exc_info=True)
+        if new_ref is not None:
+            try:
+                store.delete(new_ref, org_id=document.org_id,
+                             company_id=document.company_id)
+            except Exception:  # noqa: BLE001
+                _log.warning("could not remove the unused copy %s", new_ref,
+                             exc_info=True)
+        return
+    try:                                   # only after the commit
+        store.delete(old_ref, org_id=document.org_id,
+                     company_id=document.company_id)
+    except Exception:  # noqa: BLE001
+        _log.warning("could not remove the replaced original %s (document %s)",
+                     old_ref, document.id, exc_info=True)
 
 
 def requeue_stale_extractions(*, work: UnitOfWork,

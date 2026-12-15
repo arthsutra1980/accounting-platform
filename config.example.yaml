@@ -71,3 +71,7 @@ max_upload_file_bytes: 26214400          # 25 MiB
 max_upload_files: 50
 max_upload_request_bytes: 104857600      # 100 MiB
 max_xlsx_uncompressed_bytes: 104857600   # 100 MiB
+
+# --- stored image invoices (downscaled AFTER the reading is stored; ADR-0044) --
+image_max_edge: 2400                     # px, long edge
+image_compress_min_bytes: 1500000        # compress images bigger than this

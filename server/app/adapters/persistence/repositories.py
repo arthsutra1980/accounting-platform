@@ -709,6 +709,18 @@ class SqlDocumentRepo:
                 .values(status=status))
         return self._s.execute(stmt).rowcount
 
+    def replace_original(self, document_id: uuid.UUID, *, expected_ref: str,
+                         new_ref: str, content_type: str,
+                         byte_size: int) -> int:
+        # updated_at is named so the column's onupdate does not fire.
+        stmt = (update(m.Document)
+                .where(m.Document.id == document_id,
+                       m.Document.storage_ref == expected_ref)
+                .values(storage_ref=new_ref, content_type=content_type,
+                        byte_size=byte_size, updated_at=m.Document.updated_at)
+                .execution_options(synchronize_session="fetch"))
+        return self._s.execute(stmt).rowcount
+
     def discard(self, document_id: uuid.UUID, *,
                 refused_from: Collection[str]) -> int:
         stmt = (update(m.Document)

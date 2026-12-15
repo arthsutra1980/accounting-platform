@@ -148,3 +148,13 @@ class DocumentRepo(Protocol):
         """Set a row returned by ``lock_stale_extractions``, restarting its
         idle clock even if the status does not change."""
         ...
+
+    def replace_original(self, document_id: uuid.UUID, *, expected_ref: str,
+                         new_ref: str, content_type: str,
+                         byte_size: int) -> int:
+        """Compare-and-set the stored original (plan 0021 BE6): point the row
+        at ``new_ref`` and update ``content_type`` / ``byte_size`` only if
+        ``storage_ref`` still equals ``expected_ref``. ``content_sha256``,
+        ``status`` and the reading are untouched, and so is ``updated_at``.
+        Returns the affected row count (0 = lost the race)."""
+        ...
