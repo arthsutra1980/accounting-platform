@@ -7,6 +7,7 @@ import * as api from "@/lib/api";
 import * as auth from "@/lib/api/auth";
 import type { DocumentRow } from "@/lib/api/auth-types";
 import { inboxPollInterval } from "@/lib/inbox";
+import { getOriginalUrl } from "@/lib/api/retention";
 import { documentVersion } from "@/lib/lifecycle";
 
 export const inboxQueryOptions = (companyId: string | null) => ({
@@ -73,5 +74,24 @@ export function useRequeueDocument() {
     mutationFn: (id: string) => api.requeueDocument(id),
     onSuccess: () => toast.success("Queued to be read again"),
     onSettled: () => qc.invalidateQueries({ queryKey: ["documents"] }),
+  });
+}
+
+/**
+ * The original file's presigned URL (plan 0021 AC1). The URL expires in 5
+ * minutes, so it is cached for 4 and re-fetched on demand when the file fails
+ * to load. `enabled` gates it so a closed viewer never asks.
+ */
+export function useOriginalUrl(
+  companyId: string | null,
+  docId: string | null,
+  enabled = true
+) {
+  return useQuery({
+    queryKey: ["document-original", companyId, docId] as const,
+    queryFn: () => getOriginalUrl(docId as string),
+    enabled: enabled && !!companyId && !!docId,
+    staleTime: 4 * 60 * 1000,
+    retry: false,
   });
 }
