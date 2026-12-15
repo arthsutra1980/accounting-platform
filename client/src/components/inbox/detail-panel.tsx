@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { ApproveSteps, DiscardConfirm } from "@/components/inbox/document-actions";
@@ -16,7 +16,7 @@ import { OcrEditor } from "@/components/inbox/ocr-editor";
 import { DocumentPill } from "@/components/inbox/status-pill";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DocumentRow } from "@/lib/api/auth-types";
-import type { DocumentDetail } from "@/lib/api/types";
+import type { DocumentDetail, DocumentOriginal } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { can } from "@/lib/auth/permissions";
 import { useBridgeDocument } from "@/lib/books-queries";
@@ -43,6 +43,13 @@ const QUIET = `${ACTION} text-muted hover:bg-surface-muted hover:text-fg`;
 const PANEL =
   "rounded-[var(--radius)] border border-border bg-surface p-[18px] shadow-[var(--shadow-card)]";
 
+/** What the page learns while a document is in Edit OCR (plan 0021 focus mode). */
+export interface EditingContext {
+  original?: DocumentOriginal;
+  /** leave the editor (no unsaved-changes prompt: the caller asks first) */
+  exit: () => void;
+}
+
 /**
  * The right-hand panel: fields, masters note, lifecycle — or, while editing,
  * the OCR editor in place of all of it (the inbox list stays). Mount it keyed
@@ -52,6 +59,7 @@ export function DetailPanel({
   companyId,
   doc,
   onDirtyChange,
+  onEditingChange,
   onOpenDocument,
   onPin,
   onDiscarded,
@@ -60,6 +68,8 @@ export function DetailPanel({
   doc: DocumentRow;
   /** the editor has unsaved changes (a stable setter) */
   onDirtyChange?: (dirty: boolean) => void;
+  /** the editor opened/closed (a stable setter); false again on unmount */
+  onEditingChange?: (editing: boolean, ctx?: EditingContext) => void;
   /** select another document (a duplicate's original) */
   onOpenDocument?: (id: string) => void;
   /** keep this document selected while it changes pane (approve, re-queue) */
@@ -78,6 +88,14 @@ export function DetailPanel({
     /** where a checklist action sends the reviewer */
     focus?: EditFocus;
   } | null>(null);
+  const isEditing = editing?.detail.id === doc.id;
+  const editingOriginal = isEditing ? editing.detail.original : undefined;
+  const exitEditing = useCallback(() => setEditing(null), []);
+  useEffect(() => {
+    if (!isEditing) return;
+    onEditingChange?.(true, { original: editingOriginal, exit: exitEditing });
+    return () => onEditingChange?.(false);
+  }, [isEditing, editingOriginal, exitEditing, onEditingChange]);
   const { activeCompany, activeOrg } = useAuth();
   const role = activeCompany?.role ?? activeOrg?.role;
   const bridge = useBridgeDocument();
