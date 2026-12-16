@@ -37,6 +37,7 @@ from .adapters.persistence.db import (make_engine, make_session_factory,
                                       set_rls_context)
 from .adapters.sessions.redis_session_store import RedisSessionStore
 from .adapters.storage.local_disk import LocalDiskBlobStorage
+from .adapters.storage.signed_links import link_key
 from .adapters.task_queue.inline import InlineTaskQueue
 from .adapters.task_queue.registry import HandlerRegistry
 from .adapters.task_queue.rq_queue import RqTaskQueue, make_rq_queue
@@ -291,7 +292,9 @@ def get_blob_storage() -> BlobStorage:
     R2). ``R2_ENDPOINT`` may be left empty if ``R2_ACCOUNT_ID`` is set."""
     s = get_settings()
     if s.storage_backend == "local":
-        return LocalDiskBlobStorage(s.storage_dir)
+        return LocalDiskBlobStorage(
+            s.storage_dir,
+            link_key=link_key(s.session_secret, s.blob_url_secret))
     if s.storage_backend == "r2":
         endpoint = s.r2_endpoint or (
             f"https://{s.r2_account_id}.r2.cloudflarestorage.com"
