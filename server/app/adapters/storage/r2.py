@@ -17,7 +17,7 @@ from urllib.parse import quote
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
-                                    BlobStorageError, is_safe_key,
+                                    BlobStorageError, is_safe_key, key_of_ref,
                                     tenant_prefix)
 
 SCHEME = "r2"
@@ -71,9 +71,7 @@ class R2BlobStorage:
 
     def _key_for_ref(self, ref: str, org_id: uuid.UUID,
                      company_id: uuid.UUID) -> str:
-        scheme, sep, key = ref.partition(":")
-        if not sep or scheme != SCHEME:
-            raise BlobAccessDenied(f"not a {SCHEME!r} blob ref")
+        key = key_of_ref(ref, SCHEME)
         if not is_safe_key(key):
             raise BlobAccessDenied(f"invalid blob key {key!r}")
         if not key.startswith(tenant_prefix(org_id, company_id)):

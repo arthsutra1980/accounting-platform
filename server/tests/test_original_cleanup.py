@@ -37,6 +37,8 @@ class _Blobs:
     def delete(self, ref, *, org_id, company_id):
         if ref in self.broken:
             raise BlobStorageError("R2 is down")
+        if not ref.startswith("local:"):  # the real adapter judges the scheme
+            self._inner.delete(ref, org_id=org_id, company_id=company_id)
         self.deleted.append(ref)       # a missing object is success too
 
 
@@ -226,6 +228,26 @@ def test_one_storage_failure_does_not_stop_the_rest_and_exits_1(
     assert cleanup_originals.main(["--as-of", "2026-12-15"]) == 0
     assert _row(engine, org, a, bad).storage_ref is None
     assert len(_audits(engine, org, a)) == 3
+
+
+def test_an_original_in_another_backend_is_skipped_not_failed(
+        client, engine, env, blobs):  # noqa: F811
+    """Plan 0021 F1: a ``r2:`` ref seen by a local-disk run (or ``local:`` by an
+    R2 run) can't be reached here. That is no outage: skipped, exit 0, row and
+    audit trail untouched, and the next run skips it again."""
+    org, a = env["org"], env["a"]
+    good = _due(engine, org, a, ref="local:org/o/company/c/2026/10/ok.pdf")
+    foreign_ref = f"r2:org/{org}/company/{a}/2026/10/elsewhere.pdf"
+    foreign = _due(engine, org, a, ref=foreign_ref)
+
+    summary = _run()
+    assert (summary.deleted, summary.skipped, summary.failed) == (1, 1, 0)
+    assert cleanup_originals.main(["--as-of", "2026-12-15"]) == 0
+    kept = _row(engine, org, a, foreign)
+    assert kept.storage_ref == foreign_ref
+    assert kept.original_deleted_at is None
+    assert _audits(engine, org, a, foreign) == []
+    assert _row(engine, org, a, good).storage_ref is None
 
 
 def test_a_crash_after_the_object_delete_is_repaired_by_the_next_run(

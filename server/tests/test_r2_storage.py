@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError
 
 from app.adapters.storage.r2 import R2BlobStorage
 from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
-                                    BlobStorageError)
+                                    BlobNotSupported, BlobStorageError)
 from app.services.document_storage import storage_key
 
 
@@ -71,6 +71,15 @@ def test_r2_round_trip():
             call(ref, **other)
     with pytest.raises(BlobAccessDenied):
         store.presigned_get_url(ref, 300, **other)
+
+    local_ref = f"local:{key}"            # plan 0021 F1: another backend's
+    for call in (store.get, store.exists, store.delete):     # ref is real
+        with pytest.raises(BlobNotSupported):                # data, not a
+            call(local_ref, **tenant)                        # bad ref
+    with pytest.raises(BlobNotSupported):
+        store.presigned_get_url(local_ref, 300, **tenant)
+    with pytest.raises(BlobAccessDenied):
+        store.get(f"s3:{key}", **tenant)
 
     store.delete(ref, **tenant)
     assert not store.exists(ref, **tenant)

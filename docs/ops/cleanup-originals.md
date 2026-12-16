@@ -29,6 +29,11 @@ service and opens no port. Each run:
 **Exit codes:** `1` if any delete failed, so the scheduler shows red. Otherwise `0`, which includes
 a run that found the lock held. Running it twice in a row is safe.
 
+**`skipped`** counts documents the run left alone on purpose: the rule changed since they were
+listed, or the file was stored by another storage backend (a `local:` file seen by an R2 run, or the
+reverse). Those can't be reached from here, so they don't count as failures. To see whether prod has
+any, run `SELECT split_part(storage_ref, ':', 1), count(*) FROM documents GROUP BY 1;`.
+
 R2's own lifecycle rules are not used, because they can only count from the upload date.
 
 ### Flags

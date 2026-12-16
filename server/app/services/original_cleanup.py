@@ -16,7 +16,10 @@ Order inside a batch is *object delete → row update + audit → commit*. A cra
 between the delete and the commit leaves a row pointing at a missing object;
 the next run deletes again (a missing key is success) and records it. A storage
 error leaves that row untouched, counts as ``failed`` and the run goes on; the
-caller exits non-zero. ORM-free (P3): everything arrives through ports.
+caller exits non-zero. An original kept by another storage backend
+(``BlobNotSupported``) is left untouched too but counts as ``skipped``: this
+environment cannot reach it, and that is not an outage (plan 0021 F1).
+ORM-free (P3): everything arrives through ports.
 """
 from __future__ import annotations
 
@@ -30,7 +33,8 @@ from typing import Callable, ContextManager, Iterator, List, Optional
 from app.domain import retention as rules
 from app.ports import dto
 from app.ports.audit_log_repo import AuditLogRepo
-from app.ports.blob_storage import BlobStorage, BlobStorageError
+from app.ports.blob_storage import (BlobNotSupported, BlobStorage,
+                                    BlobStorageError)
 from app.ports.document_repo import DocumentRepo
 from app.ports.retention_repo import RetentionRepo
 from app.services import document_retention
@@ -107,6 +111,13 @@ def _delete_one(repos: CleanupRepos, document: dto.Document, *,
     if blobs is not None:
         try:
             blobs.delete(ref, org_id=company.org_id, company_id=company.id)
+        except BlobNotSupported:
+            # stored by another backend (e.g. ``local:`` from before R2): this
+            # environment can't reach it, which is not a failure (plan 0021 F1)
+            _log.info("original of document %s (company %s) is in another "
+                      "storage backend; skipped", document.id, company.id)
+            summary.skipped += 1
+            return
         except BlobStorageError:
             _log.warning("could not delete the original of document %s "
                          "(company %s)", document.id, company.id,

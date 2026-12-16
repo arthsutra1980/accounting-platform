@@ -20,7 +20,7 @@ from pathlib import Path
 
 from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
                                     BlobNotSupported, BlobStorageError,
-                                    is_safe_key, tenant_prefix)
+                                    is_safe_key, key_of_ref, tenant_prefix)
 
 SCHEME = "local"
 
@@ -52,9 +52,7 @@ class LocalDiskBlobStorage:
 
     def _path_for_ref(self, ref: str, org_id: uuid.UUID,
                       company_id: uuid.UUID) -> Path:
-        scheme, sep, key = ref.partition(":")
-        if not sep or scheme != SCHEME:
-            raise BlobAccessDenied(f"not a {SCHEME!r} blob ref")
+        key = key_of_ref(ref, SCHEME)
         path = self._path(key)
         if not key.startswith(tenant_prefix(org_id, company_id)):
             raise BlobAccessDenied("blob ref belongs to another tenant")
