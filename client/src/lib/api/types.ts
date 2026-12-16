@@ -195,6 +195,17 @@ export interface MatchedParty {
   gstin_differs: boolean;
 }
 
+/** plan 0021 AC2: what is known about the stored original file. */
+export interface DocumentOriginal {
+  state: "stored" | "none" | "deleted";
+  content_type: "application/pdf" | "image/png" | "image/jpeg" | null;
+  byte_size: number | null;
+  retention_class: "books" | "short" | null;
+  /** YYYY-MM-DD */
+  retain_until: string | null;
+  deleted_at: string | null;
+}
+
 /** GET /documents/{id}; PUT …/extraction returns the same shape. */
 export interface DocumentDetail {
   id: string;
@@ -212,6 +223,8 @@ export interface DocumentDetail {
   /** empty for a failed document */
   invoices: DocumentInvoice[];
   stock_masters: "deferred";
+  /** plan 0021 AC2; absent from an older server — read as state "none" */
+  original?: DocumentOriginal;
   /** set only for `rejected_duplicate` */
   duplicate: {
     reason: string | null;

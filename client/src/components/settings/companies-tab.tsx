@@ -13,6 +13,7 @@ import { STATE_CODES } from "@/lib/states";
 import { useUI } from "@/lib/store/ui";
 
 import { Panel } from "./parts";
+import { OrgRetentionDefault } from "./retention-card";
 
 const stateLabel = (code?: string) =>
   code ? `${code} · ${STATE_CODES[code] ?? ""}` : "—";
@@ -44,6 +45,8 @@ export function CompaniesTab() {
   }
 
   return (
+    <>
+    <OrgRetentionDefault />
     <Panel
       title="Companies"
       aside={
@@ -115,5 +118,6 @@ export function CompaniesTab() {
         </div>
       )}
     </Panel>
+    </>
   );
 }

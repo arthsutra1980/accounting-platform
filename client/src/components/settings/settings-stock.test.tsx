@@ -36,6 +36,18 @@ vi.mock("@/lib/api", async (original) => ({
   listLedgers: vi.fn(),
   updateCompany: vi.fn(),
 }));
+vi.mock("@/lib/api/retention", async (original) => ({
+  ...(await original<typeof import("@/lib/api/retention")>()),
+  getCompanyRetention: vi.fn().mockResolvedValue({
+    years: 8,
+    inherited: true,
+    org_default_years: 8,
+    choices: [8, 10, 12],
+    short_retention_days: 30,
+    grace_days: 7,
+    can_edit: false,
+  }),
+}));
 vi.mock("@/lib/auth/auth-context", () => ({
   useAuth: () => ({
     activeCompany: { id: "c1", name: "Sunrise", role: "org_admin" },

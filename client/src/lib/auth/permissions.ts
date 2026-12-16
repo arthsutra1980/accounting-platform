@@ -14,6 +14,8 @@ export type EngineAction =
   | "org:manage"
   // plan 0020: add a company to the organization (org-wide memberships only)
   | "companies:create"
+  // plan 0021: document-retention setting (org-wide memberships only)
+  | "retention:manage"
   | "masters:write"
   // plan 0014: Day Book, Profit & Loss, Balance Sheet
   | "reports:read"
@@ -41,13 +43,14 @@ const ADMIN: EngineAction[] = [
   "fy:finalize",
   "org:manage",
   "companies:create",
+  "retention:manage",
 ];
 
 const ALLOWED: Record<Role, EngineAction[]> = {
   platform_admin: ADMIN,
   org_admin: ADMIN,
   ca_professional: [...CHECKER, "fy:finalize"],
-  business_owner: [...CHECKER, "companies:create"],
+  business_owner: [...CHECKER, "companies:create", "retention:manage"],
   finance_manager: CHECKER,
   accountant: [...MAKER, "masters:write", "stock:write"],
   data_entry_operator: [...MAKER, "stock:write"],
@@ -67,4 +70,14 @@ export function canAddCompany(
   activeOrg: { role: Role | null } | null | undefined
 ) {
   return activeOrg?.role != null && can(activeOrg.role, "companies:create");
+}
+
+/**
+ * Whether the user may change document retention (plan 0021). Org-wide
+ * memberships only, like `canAddCompany`: a null org role is a no.
+ */
+export function canManageRetention(
+  activeOrg: { role: Role | null } | null | undefined
+) {
+  return activeOrg?.role != null && can(activeOrg.role, "retention:manage");
 }

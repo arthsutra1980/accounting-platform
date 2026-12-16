@@ -7,23 +7,17 @@ import { toast } from "sonner";
 
 import {
   EmptyPanel,
-  ErrorPanel,
   NoCompany,
-  TableSkeleton,
   Card,
 } from "@/components/books/page-parts";
-import { DetailPanel } from "@/components/inbox/detail-panel";
-import { InboxRow } from "@/components/inbox/inbox-row";
+import { InboxView, PaneHeading } from "@/components/inbox/inbox-view";
 import { UploadButton } from "@/components/inbox/upload-button";
 import { ExportMenu } from "@/components/invoices/export-menu";
 import { InvoiceTable } from "@/components/invoices/invoice-table";
 import { buttonClasses, Kbd } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { DocumentRow } from "@/lib/api/auth-types";
 import { useAuth } from "@/lib/auth/auth-context";
-import { selectedDocument, splitByPane } from "@/lib/inbox";
-import { useInboxDocuments } from "@/lib/inbox-queries";
 import { SAMPLE_INVOICES } from "@/lib/sample-data";
 import { useGuardedSelection } from "@/lib/unsaved-changes";
 import { useBatch } from "@/lib/store/batch";
@@ -34,9 +28,12 @@ export default function DocumentInboxPage() {
   // the in-panel OCR editor guards picking another document while unsaved
   const { selectedId, setSelectedId, select, dirty, setDirty } =
     useGuardedSelection(companyId);
+  // plan 0021: Edit OCR is a focus mode — the page chrome steps aside
+  const [focused, setFocused] = useState(false);
 
   return (
     <div className="space-y-6">
+      {!focused && (
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-[25px] font-semibold leading-tight">
@@ -62,14 +59,17 @@ export default function DocumentInboxPage() {
           />
         </div>
       </div>
+      )}
 
       {companyId ? (
-        <Inbox
+        <InboxView
           companyId={companyId}
           selectedId={selectedId}
           onSelect={select}
           onPin={setSelectedId}
           onDirtyChange={setDirty}
+          dirty={dirty}
+          onFocusChange={setFocused}
         />
       ) : (
         <Card>
@@ -77,128 +77,8 @@ export default function DocumentInboxPage() {
         </Card>
       )}
 
-      <SessionDocuments />
+      {!focused && <SessionDocuments />}
     </div>
-  );
-}
-
-function Inbox({
-  companyId,
-  selectedId,
-  onSelect,
-  onPin,
-  onDirtyChange,
-}: {
-  companyId: string;
-  selectedId: string | null;
-  /** asks before leaving unsaved corrections; `current` is the shown row */
-  onSelect: (id: string, current?: string | null) => void;
-  /** set the selection outright (no guard: nothing is being edited) */
-  onPin: (id: string | null) => void;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
-  const { data, isLoading, refetch } = useInboxDocuments(companyId);
-
-  if (isLoading)
-    return (
-      <Card>
-        <TableSkeleton rows={4} />
-      </Card>
-    );
-  // a failed poll keeps the rows already on screen
-  if (!data)
-    return (
-      <Card>
-        <ErrorPanel what="your documents" onRetry={() => refetch()} />
-      </Card>
-    );
-
-  const { pending, processed } = splitByPane(data);
-  const selected = selectedDocument(data, selectedId);
-  const rows = (docs: DocumentRow[]) => (
-    <ul className="flex flex-col gap-1">
-      {docs.map((d) => (
-        <InboxRow
-          key={d.id}
-          doc={d}
-          selected={d.id === selected?.id}
-          onSelect={() => onSelect(d.id, selected?.id)}
-        />
-      ))}
-    </ul>
-  );
-
-  return (
-    <div className="grid items-start gap-4 lg:grid-cols-[minmax(300px,0.92fr)_minmax(330px,1.08fr)]">
-      <div className="min-w-0 space-y-6">
-        <section aria-labelledby="inbox-pending">
-          <PaneHeading id="inbox-pending">
-            Pending uploads
-            {pending.length > 0 && (
-              <span className="ml-2 rounded-full bg-warning-bg px-2.5 py-0.5 align-middle font-sans text-[11.5px] font-semibold text-warning-fg">
-                {pending.length}
-              </span>
-            )}
-          </PaneHeading>
-          {pending.length > 0 ? (
-            rows(pending)
-          ) : (
-            <EmptyHint>
-              No pending uploads. Upload an invoice (PDF, PNG or JPEG) to get
-              started.
-            </EmptyHint>
-          )}
-        </section>
-        <section aria-labelledby="inbox-processed">
-          <PaneHeading id="inbox-processed">
-            Processed ({processed.length})
-          </PaneHeading>
-          {processed.length > 0 ? (
-            rows(processed)
-          ) : (
-            <EmptyHint>None yet.</EmptyHint>
-          )}
-        </section>
-      </div>
-      <section aria-labelledby="inbox-detail" className="min-w-0">
-        <PaneHeading id="inbox-detail">Lifecycle</PaneHeading>
-        {selected ? (
-          <DetailPanel
-            key={selected.id}
-            companyId={companyId}
-            doc={selected}
-            onDirtyChange={onDirtyChange}
-            onOpenDocument={(id) => onSelect(id, selected.id)}
-            onPin={() => onPin(selected.id)}
-            onDiscarded={() => onPin(null)}
-          />
-        ) : (
-          <EmptyHint>Nothing to show yet.</EmptyHint>
-        )}
-      </section>
-    </div>
-  );
-}
-
-function PaneHeading({
-  id,
-  children,
-}: {
-  id: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <h2 id={id} className="mb-2.5 font-display text-[18px] font-semibold">
-      {children}
-    </h2>
-  );
-}
-
-function EmptyHint({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="rounded-[var(--radius)] border border-dashed border-border bg-surface-2 p-6 text-center text-[13px] text-muted">
-      {children}
-    </p>
   );
 }
 
