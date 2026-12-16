@@ -3,7 +3,7 @@
  * In dev the in-memory mock answers (`authMockEnabled`), mirroring the frozen
  * contract including the 409 `confirm_lower`.
  */
-import { apiFetch } from "./client";
+import { API_BASE, apiFetch } from "./client";
 import { ApiError } from "./errors";
 import { authMockEnabled } from "./auth";
 import { retentionMock } from "./retention-mock";
@@ -35,6 +35,9 @@ const PROBLEMS: OriginalProblem[] = [
   "storage_unavailable",
 ];
 
+/** A root-relative link points at the API, not at this site. */
+const resolveUrl = (url: string) => (url.startsWith("/") ? API_BASE + url : url);
+
 /** Map an AC1 answer; a plain-string 404 ("Document not found") still throws. */
 export async function getOriginalUrl(docId: string): Promise<OriginalResult> {
   if (authMockEnabled()) return retentionMock.original(docId);
@@ -44,7 +47,7 @@ export async function getOriginalUrl(docId: string): Promise<OriginalResult> {
       { cache: "no-store" },
       [404, 410, 503]
     );
-    return { kind: "ok", ...ok };
+    return { kind: "ok", ...ok, url: resolveUrl(ok.url) };
   } catch (e) {
     const d = e instanceof ApiError ? e.detail : undefined;
     if (d && typeof d === "object") {

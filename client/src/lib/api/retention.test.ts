@@ -24,6 +24,7 @@ function mockFetch(status: number, body: unknown) {
 }
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   retentionMock.reset();
 });
 
@@ -72,6 +73,38 @@ describe("getOriginalUrl (AC1)", () => {
       status: 404,
       message: "Document not found",
     });
+  });
+});
+
+describe("getOriginalUrl link resolving (plan 0022 AC4)", () => {
+  // API_BASE is read at module load, so re-import under the stubbed env.
+  async function urlFor(url: string, proxy: string) {
+    vi.stubEnv("NEXT_PUBLIC_API_PROXY", proxy);
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://localhost:8000");
+    vi.resetModules();
+    const { getOriginalUrl } = await import("./retention");
+    mockFetch(200, { url });
+    const r = await getOriginalUrl("d");
+    return r.kind === "ok" ? r.url : r.kind;
+  }
+
+  it.each(["https://r2.example/x?sig=1", "http://localhost:9010/b/x?sig=1"])(
+    "leaves the absolute url %s unchanged",
+    async (url) => {
+      await expect(urlFor(url, "")).resolves.toBe(url);
+    }
+  );
+
+  it("keeps a root-relative url as is when API_BASE is empty (proxy)", async () => {
+    await expect(urlFor("/api/v1/originals/x", "1")).resolves.toBe(
+      "/api/v1/originals/x"
+    );
+  });
+
+  it("prefixes API_BASE in direct mode", async () => {
+    await expect(urlFor("/api/v1/originals/x", "")).resolves.toBe(
+      "http://localhost:8000/api/v1/originals/x"
+    );
   });
 });
 
