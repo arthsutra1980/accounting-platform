@@ -37,6 +37,25 @@ class BlobNotSupported(BlobStorageError):
     """This backend cannot perform the operation."""
 
 
+# Every backend's ref scheme. A ref of another backend is real data this
+# environment simply cannot reach (e.g. ``local:`` uploads from before R2):
+# that is ``BlobNotSupported``, not a malformed or tampered ref (plan 0021 F1).
+REF_SCHEMES = frozenset({"local", "r2"})
+
+
+def key_of_ref(ref: str, scheme: str) -> str:
+    """The key of ``<scheme>:<key>``. A well-formed ref of another known
+    backend raises ``BlobNotSupported``; anything else that isn't ours raises
+    ``BlobAccessDenied``."""
+    found, sep, key = ref.partition(":")
+    if sep and found == scheme:
+        return key
+    if sep and found in REF_SCHEMES and key:
+        raise BlobNotSupported(
+            f"blob ref belongs to the {found!r} backend, not {scheme!r}")
+    raise BlobAccessDenied(f"not a {scheme!r} blob ref")
+
+
 def is_safe_key(key: str) -> bool:
     """Whether ``key`` is spelled as plain ``/``-separated segments."""
     return all(_SEGMENT.fullmatch(s) and s not in (".", "..")

@@ -11,7 +11,8 @@ import pytest
 
 from app.adapters.storage.local_disk import LocalDiskBlobStorage
 from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
-                                    BlobStorageError, tenant_prefix)
+                                    BlobNotSupported, BlobStorageError,
+                                    tenant_prefix)
 from app.services.document_storage import storage_key
 
 ORG, CO_A, CO_B, DOC = (uuid.uuid4() for _ in range(4))
@@ -112,6 +113,20 @@ def test_hostile_keys_are_refused(store, tmp_path, key):
 def test_foreign_ref_schemes_are_refused(store, ref):
     with pytest.raises(BlobAccessDenied):
         store.get(ref, **TENANT)
+
+
+def test_a_ref_of_another_backend_is_not_supported_here(store):
+    """Plan 0021 F1: an ``r2:`` ref is real data this backend can't reach, not a
+    malformed ref, so it answers ``BlobNotSupported`` (viewer: "not available
+    here"; nightly job: skipped)."""
+    ref = f"r2:{_PREFIX}doc.pdf"
+    for op in (store.get, store.exists, store.delete):
+        with pytest.raises(BlobNotSupported):
+            op(ref, **TENANT)
+    with pytest.raises(BlobNotSupported):
+        store.presigned_get_url(ref, 300, **TENANT)
+    with pytest.raises(BlobAccessDenied):            # an empty key stays bad
+        store.get("r2:", **TENANT)
 
 
 def test_symlinks_are_refused(store, tmp_path):
