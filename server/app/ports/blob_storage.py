@@ -42,6 +42,10 @@ class BlobNotSupported(BlobStorageError):
 # that is ``BlobNotSupported``, not a malformed or tampered ref (plan 0021 F1).
 REF_SCHEMES = frozenset({"local", "r2"})
 
+# The longest lifetime a presigned URL may have (SigV4's limit; every backend
+# keeps to it).
+MAX_PRESIGN_TTL = 7 * 24 * 60 * 60
+
 
 def key_of_ref(ref: str, scheme: str) -> str:
     """The key of ``<scheme>:<key>``. A well-formed ref of another known
