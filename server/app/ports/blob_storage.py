@@ -67,9 +67,14 @@ class BlobStorage(Protocol):
         ...
 
     def presigned_get_url(self, ref: str, ttl: int, *, org_id: uuid.UUID,
-                          company_id: uuid.UUID) -> str:
+                          company_id: uuid.UUID,
+                          download_name: str | None = None,
+                          content_type: str | None = None) -> str:
         """A URL that downloads the object without further credentials for
         ``ttl`` seconds (ADR-0022). Anyone holding it can read the file, so
         keep ``ttl`` short. Signing does not check that the object exists.
-        Raises ``BlobNotSupported`` on a backend that cannot issue one."""
+        ``download_name`` makes the response ``inline`` under that file name
+        and ``content_type`` pins its type (plan 0021 AC1); a backend that
+        signs no response headers ignores both. Raises ``BlobNotSupported`` on
+        a backend that cannot issue one."""
         ...

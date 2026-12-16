@@ -111,7 +111,9 @@ class LocalDiskBlobStorage:
             raise BlobStorageError(f"could not delete blob: {exc}") from exc
 
     def presigned_get_url(self, ref: str, ttl: int, *, org_id: uuid.UUID,
-                          company_id: uuid.UUID) -> str:
+                          company_id: uuid.UUID,
+                          download_name: str | None = None,
+                          content_type: str | None = None) -> str:
         """Always ``BlobNotSupported``: there is no server that would honour an
         expiring URL, and a ``file://`` path would leak the layout of this
         host. Serve bytes through ``get`` instead. The ref is still checked."""

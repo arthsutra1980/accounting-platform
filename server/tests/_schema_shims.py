@@ -32,6 +32,13 @@ _LATER_COLUMNS = (
     ("stock_items", "cess_rate", "numeric(9,4)"),
     ("stock_groups", "cess_rate", "numeric(9,4)"),
     ("voucher_item_lines", "cess_rate", "numeric(9,4)"),
+    # plan 0021 BE1 (e5a9c3d7b1f2): retention of stored originals
+    ("organizations", "document_retention_years",
+     "smallint NOT NULL DEFAULT 8"),
+    ("companies", "document_retention_years", "smallint"),
+    ("documents", "retain_until", "date"),
+    ("documents", "retention_class", "varchar(8)"),
+    ("documents", "original_deleted_at", "timestamptz"),
 )
 
 

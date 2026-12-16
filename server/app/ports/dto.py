@@ -25,6 +25,7 @@ class Org:
     pan: Optional[str]
     address: Optional[str]
     created_at: Optional[datetime] = None
+    document_retention_years: int = 8
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class Company:
     fy_start: Optional[date]
     created_at: Optional[datetime] = None
     gst_filing_frequency: str = "monthly"
+    document_retention_years: Optional[int] = None   # None = follow the org
 
 
 @dataclass(frozen=True)
@@ -373,3 +375,6 @@ class Document:
     party_gstin: Optional[str] = None
     invoice_number: Optional[str] = None
     discarded_at: Optional[datetime] = None
+    retain_until: Optional[date] = None
+    retention_class: Optional[str] = None
+    original_deleted_at: Optional[datetime] = None

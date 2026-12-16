@@ -30,7 +30,10 @@ def test_migration_up_down_up_single_head(throwaway_db_url):  # noqa: F811
         assert not any(_has(c, t) for t in _TABLES)
     command.upgrade(cfg, "head")
     command.check(cfg)                      # models == schema
-    assert ScriptDirectory.from_config(cfg).get_heads() == [_REV]
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1                  # later plans chain on top
+    assert _REV in {r.revision for r in ScriptDirectory.from_config(
+        cfg).walk_revisions("base", heads[0])}
     with engine.connect() as c:
         assert all(_has(c, t) for t in _TABLES)
         checks = {r[0] for r in c.execute(text(

@@ -701,6 +701,7 @@ _B_SUPPLIER = "Bravo Confidential Traders"
 # (probe, method, path, body). {b_*} are company B's ids, {a_*} company A's.
 _PROBES = {
     "read-document": ("GET", "documents/{b_doc}", None),
+    "read-original": ("GET", "documents/{b_doc}/original", None),
     "save-review": ("PUT", "documents/{b_doc}/extraction",
                     {"invoices": [{"party_name": "Hijacked"}]}),
     "bridge": ("POST", "documents/{b_doc}/bridge", None),

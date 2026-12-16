@@ -37,6 +37,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import JSONResponse
 
 from app.deps import (get_account_group_repo, get_blob_storage,
+                      get_retention_repo,
                       get_document_repo, get_financial_period_repo,
                       get_financial_year_repo, get_ledger_repo,
                       get_membership_repo, get_on_commit,
@@ -45,13 +46,16 @@ from app.deps import (get_account_group_repo, get_blob_storage,
                       get_stock_mapping_repo, get_stock_repo, get_task_queue,
                       get_voucher_repo, get_voucher_type_repo)
 from app.domain import document_status, upload_types
+from app.domain import retention as retention_rules
 from app.domain.config import CompanyConfig, use_company
 from app.ports import dto
-from app.ports.blob_storage import BlobStorage, BlobStorageError
+from app.ports.blob_storage import (BlobAccessDenied, BlobNotSupported,
+                                    BlobStorage, BlobStorageError)
 from app.ports.session_store import SessionData
 from app.ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
-from app.services import (authz, document_review, document_storage,
-                          extraction_bridge, extraction_job, stock_inbox)
+from app.services import (authz, document_retention, document_review,
+                          document_storage, extraction_bridge, extraction_job,
+                          stock_inbox)
 from app.services.extraction import (flag_duplicates, flag_stock_conflicts,
                                      recompute)
 from app.settings import Settings
@@ -348,6 +352,71 @@ def get_document(document_id: uuid.UUID, session: WriteCtx,
         _company_finder(company_repo, membership_repo, session, d.company_id))
 
 
+ORIGINAL_URL_TTL = 300                    # seconds a presigned original lives
+
+def _original_answer(code: int, detail) -> JSONResponse:
+    """Every answer of the original endpoint is ``no-store``: a presigned URL
+    must never be cached, and neither should the reasons it was refused."""
+    return JSONResponse({"detail": detail}, status_code=code,
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/documents/{document_id}/original", responses={
+    404: {"description": "No such document in the active company (``detail`` "
+                         "a string), or ``detail`` is ``{code: no_original | "
+                         "not_available_here, message}``"},
+    410: {"description": "Deleted under the retention policy: ``detail`` is "
+                         "``{code: original_deleted, message, deleted_on}``"},
+    503: {"description": "``detail`` is ``{code: storage_unavailable, "
+                         "message}``"}})
+def get_original(document_id: uuid.UUID, session: WriteCtx,
+                 _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
+                 docs=Depends(get_document_repo),
+                 blobs: BlobStorage = Depends(get_blob_storage)):
+    """A short-lived presigned URL of the stored original (plan 0021 AC1). The
+    ref comes from the RLS-loaded row, never from the client, and the adapter
+    re-checks it against the tenant prefix. Viewing is not audited."""
+    d = docs.get(document_id)
+    if d is None:          # RLS hides other tenants' rows → they read as 404
+        return _original_answer(status.HTTP_404_NOT_FOUND, "Document not found")
+    if d.storage_ref is None:
+        if d.original_deleted_at is None:
+            return _original_answer(status.HTTP_404_NOT_FOUND, {
+                "code": "no_original",
+                "message": "No original was kept for this document. It was "
+                           "uploaded before originals were stored."})
+        day = retention_rules.ist_date(d.original_deleted_at)
+        return _original_answer(status.HTTP_410_GONE, {
+            "code": "original_deleted",
+            "message": f"The original was deleted on "
+                       f"{retention_rules.format_day(day)} under the "
+                       f"document retention policy.",
+            "deleted_on": day.isoformat()})
+    try:
+        url = blobs.presigned_get_url(
+            d.storage_ref, ORIGINAL_URL_TTL, org_id=d.org_id,
+            company_id=d.company_id, download_name=d.filename,
+            content_type=d.content_type)
+    except BlobNotSupported:
+        return _original_answer(status.HTTP_404_NOT_FOUND, {
+            "code": "not_available_here",
+            "message": "Original isn't available in this environment."})
+    except BlobStorageError as exc:
+        # BlobAccessDenied means the stored ref is malformed or foreign: a bug
+        # or tampering, not an outage.
+        _log.log(logging.ERROR if isinstance(exc, BlobAccessDenied)
+                 else logging.WARNING,
+                 "original of document %s could not be signed: %s", d.id, exc)
+        return _original_answer(status.HTTP_503_SERVICE_UNAVAILABLE, {
+            "code": "storage_unavailable",
+            "message": "The original can't be opened right now. Try again "
+                       "in a minute."})
+    return JSONResponse(
+        {"url": url, "content_type": d.content_type, "filename": d.filename,
+         "byte_size": d.byte_size, "expires_in": ORIGINAL_URL_TTL},
+        headers={"Cache-Control": "no-store"})
+
+
 @router.put("/documents/{document_id}/extraction", responses={
     404: {"description": "No such document in the active company"},
     409: {"description": "The document's status does not allow review "
@@ -373,7 +442,8 @@ def save_reviewed_extraction(
         stock_repo=Depends(get_stock_repo),
         mapping_repo=Depends(get_stock_mapping_repo),
         membership_repo=Depends(get_membership_repo),
-        perms=Depends(get_permissions)):
+        perms=Depends(get_permissions),
+        retention=Depends(get_retention_repo)):
     """Save the human-reviewed reading. Send one entry per stored invoice, in
     the stored order; only printed fields are taken, and tax, journal and
     warnings are recomputed on the server. Existing vouchers are not changed.
@@ -409,6 +479,9 @@ def save_reviewed_extraction(
             "original": {"id": str(exc.original.id),
                          "filename": exc.original.filename,
                          "status": exc.original.status}}) from exc
+    # Fix & re-check moves a rejected duplicate to reviewed: no longer a
+    # 30-day upload (plan 0021).
+    document_retention.restamp(retention, d.company_id, d.id)
     return _document_detail(
         d, docs, voucher_repo, party_repo, ledger_repo,
         _stock_ctx(d.company_id, company_repo, stock_repo, mapping_repo,
@@ -432,7 +505,8 @@ def _lock_own_document(docs, document_id: uuid.UUID,
     409: {"description": "The document has been (partially) bridged"}})
 def discard_document(document_id: uuid.UUID, session: WriteCtx,
                      _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
-                     docs=Depends(get_document_repo)):
+                     docs=Depends(get_document_repo),
+                     retention=Depends(get_retention_repo)):
     """Soft-discard a document: it leaves the inbox and no longer counts as a
     duplicate, so the same file or invoice can be added again. The row and the
     stored original are kept as audit evidence. A (partially) bridged document
@@ -443,6 +517,7 @@ def discard_document(document_id: uuid.UUID, session: WriteCtx,
     if not docs.discard(d.id, refused_from=document_status.UNDISCARDABLE):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"a {d.status!r} document cannot be discarded")
+    document_retention.restamp(retention, d.company_id, d.id)
 
 
 @router.post("/documents/{document_id}/requeue",
@@ -458,7 +533,8 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
                      _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
                      docs=Depends(get_document_repo),
                      on_commit=Depends(get_on_commit),
-                     task_queue: TaskQueue = Depends(get_task_queue)):
+                     task_queue: TaskQueue = Depends(get_task_queue),
+                     retention=Depends(get_retention_repo)):
     """Queue a ``failed`` or ``rejected_duplicate`` document to be read again,
     with a fresh retry budget. Its old reading is cleared; poll
     ``GET /documents`` as after an upload. The duplicate check runs again, so a
@@ -490,6 +566,7 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
                 "retry_after_seconds": max(wait.get(d.id, 1), 1)})
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"a {d.status!r} document cannot be re-queued")
+    document_retention.restamp(retention, d.company_id, d.id)    # → hold
     # The job reads the row, so it must not start before the commit.
     on_commit(partial(task_queue.enqueue, EXTRACT_DOCUMENT_JOB,
                       extraction_job.extraction_job_payload(d)))
@@ -529,7 +606,8 @@ def bridge_reviewed_document(
         group_repo=Depends(get_account_group_repo),
         party_repo=Depends(get_party_repo),
         fy_repo=Depends(get_financial_year_repo),
-        period_repo=Depends(get_financial_period_repo)):
+        period_repo=Depends(get_financial_period_repo),
+        retention=Depends(get_retention_repo)):
     """Make a **draft** voucher from each invoice in the document's saved
     reading; nothing is posted. Answers 200 with one result per invoice, so some
     can fail while the rest are saved. Calling it again never changes a voucher:
@@ -548,7 +626,7 @@ def bridge_reviewed_document(
         account_group_repo=group_repo, party_repo=party_repo,
         financial_year_repo=fy_repo, period_repo=period_repo,
         stock_repo=stock_repo, mapping_repo=mapping_repo,
-        company_repo=company_repo)
+        company_repo=company_repo, retention_repo=retention)
     try:
         with use_company(company):
             items = extraction_bridge.bridge_document(

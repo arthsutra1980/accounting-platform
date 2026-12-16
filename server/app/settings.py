@@ -173,6 +173,12 @@ class Settings(BaseSettings):
     max_upload_request_bytes: int = 100 * 1024 * 1024
     max_xlsx_uncompressed_bytes: int = 100 * 1024 * 1024
 
+    # --- stored image invoices (plan 0021 BE6, ADR-0044) --------------------
+    # After a reading is stored, a PNG/JPEG invoice longer than this on its long
+    # edge, or bigger than this many bytes, is re-encoded as a smaller JPEG.
+    image_max_edge: int = 2400
+    image_compress_min_bytes: int = 1_500_000
+
     @property
     def cors_origin_list(self) -> list[str]:
         """`cors_origins` as a list, splitting on commas and dropping blanks."""

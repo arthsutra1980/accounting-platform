@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -25,6 +26,18 @@ SCHEME = "r2"
 MAX_PRESIGN_TTL = 7 * 24 * 60 * 60
 
 _MISSING = frozenset({"NoSuchKey", "NotFound", "404"})
+
+
+def content_disposition(filename: str) -> str:
+    """``inline`` under ``filename`` (plan 0021 AC1): an ASCII-safe
+    ``filename="…"`` (quotes, backslashes, control and non-ASCII characters
+    replaced) plus the RFC 5987 ``filename*`` carrying the real name."""
+    name = filename.replace("\r", "").replace("\n", "")
+    ascii_name = "".join(
+        "_" if (ord(c) < 32 or ord(c) > 126) else c
+        for c in name.replace('"', "").replace("\\", "")).strip() or "original"
+    return (f'inline; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(name or 'original', safe='')}")
 
 
 def make_r2_client(*, endpoint: str, access_key_id: str,
@@ -115,13 +128,20 @@ class R2BlobStorage:
             raise BlobStorageError(f"could not delete blob: {exc}") from exc
 
     def presigned_get_url(self, ref: str, ttl: int, *, org_id: uuid.UUID,
-                          company_id: uuid.UUID) -> str:
+                          company_id: uuid.UUID,
+                          download_name: str | None = None,
+                          content_type: str | None = None) -> str:
         key = self._key_for_ref(ref, org_id, company_id)
         if not 0 < ttl <= MAX_PRESIGN_TTL:
             raise ValueError(f"ttl must be 1..{MAX_PRESIGN_TTL} seconds")
+        params = {"Bucket": self._bucket, "Key": key}
+        if download_name is not None:
+            params["ResponseContentDisposition"] = content_disposition(
+                download_name)
+        if content_type:
+            params["ResponseContentType"] = content_type
         try:
             return self._client.generate_presigned_url(
-                "get_object", Params={"Bucket": self._bucket, "Key": key},
-                ExpiresIn=ttl)
+                "get_object", Params=params, ExpiresIn=ttl)
         except (ClientError, BotoCoreError) as exc:
             raise BlobStorageError(f"could not sign blob URL: {exc}") from exc
