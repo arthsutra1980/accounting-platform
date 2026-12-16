@@ -883,7 +883,10 @@ def test_no_route_reads_another_companys_original_or_takes_a_ref(
         assert refused.status_code == 404, refused.text
         responses.append(refused)
 
-    assert spy.reads == []                      # no route serves originals
+    # none of these reads a file. The one route that serves originals,
+    # /originals/{token}, takes no id or ref and no session: only a link signed
+    # by /documents/{id}/original (RLS-checked; probed by "read-original").
+    assert spy.reads == []
     for r in responses:
         assert "storage_ref" not in r.text and b_ref not in r.text
     # and no operation in the API accepts or returns one
