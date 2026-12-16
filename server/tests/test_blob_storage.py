@@ -10,8 +10,10 @@ import uuid
 import pytest
 
 from app.adapters.storage.local_disk import LocalDiskBlobStorage
-from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
-                                    BlobNotSupported, BlobStorageError,
+from app.adapters.storage.signed_links import LinkClaims, read_token
+from app.ports.blob_storage import (MAX_PRESIGN_TTL, BlobAccessDenied,
+                                    BlobNotFound, BlobNotSupported,
+                                    BlobStorageError,
                                     tenant_prefix)
 from app.services.document_storage import storage_key
 
@@ -127,6 +129,39 @@ def test_a_ref_of_another_backend_is_not_supported_here(store):
         store.presigned_get_url(ref, 300, **TENANT)
     with pytest.raises(BlobAccessDenied):            # an empty key stays bad
         store.get("r2:", **TENANT)
+
+
+def test_presign_issues_a_root_relative_link(tmp_path):
+    """Plan 0022 AC3."""
+    store = LocalDiskBlobStorage(tmp_path / "store", link_key=b"k",
+                                 clock=lambda: 1797500000.7)
+    ref = f"local:{_PREFIX}doc.pdf"         # the file need not exist
+    url = store.presigned_get_url(ref, 300, download_name="a.pdf",
+                                  content_type="application/pdf", **TENANT)
+    assert url.startswith("/api/v1/originals/")
+    assert read_token(b"k", url.rsplit("/", 1)[1], now=1797500000) == LinkClaims(
+        ref, TENANT["org_id"], TENANT["company_id"], "application/pdf",
+        "a.pdf", 1797500300)
+
+    url = store.presigned_get_url(ref, 300, **TENANT)
+    claims = read_token(b"k", url.rsplit("/", 1)[1], now=1797500000)
+    assert (claims.content_type, claims.filename) == (
+        "application/octet-stream", "original")
+
+
+def test_presign_checks_the_ref_the_key_and_the_ttl(tmp_path, store):
+    signing = LocalDiskBlobStorage(tmp_path / "signing", link_key=b"k")
+    ref = f"local:{_PREFIX}doc.pdf"
+    with pytest.raises(BlobNotSupported):   # no signing key
+        store.presigned_get_url(ref, 300, **TENANT)
+    with pytest.raises(BlobNotSupported):
+        signing.presigned_get_url(f"r2:{_PREFIX}doc.pdf", 300, **TENANT)
+    with pytest.raises(BlobAccessDenied):
+        signing.presigned_get_url(
+            ref, 300, org_id=TENANT["org_id"], company_id=uuid.uuid4())
+    for ttl in (0, MAX_PRESIGN_TTL + 1):
+        with pytest.raises(ValueError):
+            signing.presigned_get_url(ref, ttl, **TENANT)
 
 
 def test_symlinks_are_refused(store, tmp_path):

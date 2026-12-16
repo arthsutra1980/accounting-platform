@@ -3,8 +3,9 @@
 **Development / single-node only.** Objects live on one machine's disk: they are
 not replicated, not shared between instances, and are lost with an ephemeral
 container filesystem. A deployment that must keep originals needs a durable
-volume (single instance) or the R2 adapter (``r2.py``). It cannot issue
-presigned URLs.
+volume (single instance) or the R2 adapter (``r2.py``). Its "presigned URL"
+is a signed link to the API's own ``/api/v1/originals/{token}`` route (ADR-0045),
+issued only when the adapter is given a signing key.
 
 The root must sit outside any web root; it is held at mode 0700 and objects are
 written 0600. A key is accepted only if it passes three independent checks: its
@@ -15,18 +16,27 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 import uuid
 from pathlib import Path
+from typing import Callable
 
-from app.ports.blob_storage import (BlobAccessDenied, BlobNotFound,
-                                    BlobNotSupported, BlobStorageError,
-                                    is_safe_key, key_of_ref, tenant_prefix)
+from app.adapters.storage.signed_links import make_token
+from app.ports.blob_storage import (MAX_PRESIGN_TTL, BlobAccessDenied,
+                                    BlobNotFound, BlobNotSupported,
+                                    BlobStorageError, is_safe_key, key_of_ref,
+                                    tenant_prefix)
 
 SCHEME = "local"
+LINK_PATH = "/api/v1/originals/"          # served by app.api.originals
 
 
 class LocalDiskBlobStorage:
-    def __init__(self, root: str | os.PathLike) -> None:
+    def __init__(self, root: str | os.PathLike, *,
+                 link_key: bytes | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
+        self._link_key = link_key
+        self._clock = clock
         path = Path(root).expanduser()
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(path, 0o700)       # mkdir's mode is umask-filtered / skipped
@@ -112,8 +122,17 @@ class LocalDiskBlobStorage:
                           company_id: uuid.UUID,
                           download_name: str | None = None,
                           content_type: str | None = None) -> str:
-        """Always ``BlobNotSupported``: there is no server that would honour an
-        expiring URL, and a ``file://`` path would leak the layout of this
-        host. Serve bytes through ``get`` instead. The ref is still checked."""
+        """A root-relative link to the API route that streams the file, valid
+        for ``ttl`` seconds; the client resolves it against its API base.
+        ``BlobNotSupported`` without a signing key. Like R2, signing does not
+        check that the file exists."""
         self._path_for_ref(ref, org_id, company_id)
-        raise BlobNotSupported("local disk storage cannot issue presigned URLs")
+        if self._link_key is None:
+            raise BlobNotSupported("local disk storage has no link signing key")
+        if not 0 < ttl <= MAX_PRESIGN_TTL:
+            raise ValueError(f"ttl must be 1..{MAX_PRESIGN_TTL} seconds")
+        return LINK_PATH + make_token(
+            self._link_key, ref=ref, org_id=org_id, company_id=company_id,
+            content_type=content_type or "application/octet-stream",
+            filename=download_name or "original",
+            expires_at=int(self._clock()) + ttl)

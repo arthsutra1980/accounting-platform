@@ -27,7 +27,7 @@ from .adapters.persistence.bootstrap import ensure_seed_org_company
 from .api import (accounting, auth, company, documents, entries, exports, gst,
                   gst_recon,
                   invitations, masters,
-                  orgs, reports, retention, session_ctx, stock,
+                  orgs, originals, reports, retention, session_ctx, stock,
                   stock_mappings)
 from .api.upload_limit import UploadSizeLimitMiddleware
 from .deps import get_session_factory, get_settings
@@ -81,6 +81,7 @@ app.include_router(orgs.router)
 app.include_router(invitations.router)
 app.include_router(session_ctx.router)
 app.include_router(documents.router)
+app.include_router(originals.router)
 app.include_router(exports.router)
 app.include_router(accounting.router)
 app.include_router(entries.router)

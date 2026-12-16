@@ -87,9 +87,23 @@ def test_r2_answer_is_a_five_minute_inline_url(client, engine):
     assert unquote(disp.split("UTF-8''")[1]) == stored
 
 
-def test_local_disk_cannot_serve_it(client):
+def test_local_disk_answers_with_a_signed_link_to_the_api(client):     # F-G
     _setup(client)
     doc = _send(client, "a.pdf")
+    r = client.get(f"{DOCS}/{doc['id']}/original")
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert body["url"].startswith("/api/v1/originals/")
+    assert body["expires_in"] == 300
+    assert body["content_type"] == "application/pdf"
+    assert body["byte_size"] > 0
+
+
+def test_an_r2_ref_on_local_disk_is_not_available_here(client, engine):
+    org, a, _b, _r = _setup(client)
+    doc = _send(client, "a.pdf")
+    _as_r2(engine, org, a, doc)
     r = client.get(f"{DOCS}/{doc['id']}/original")
     assert r.status_code == 404
     assert r.headers["cache-control"] == "no-store"

@@ -42,7 +42,7 @@ _SECRET_KEYS = frozenset({
     "database_url", "redis_url", "session_secret", "google_client_secret",
     "resend_api_key", "r2_account_id", "r2_access_key_id",
     "r2_secret_access_key", "r2_bucket", "r2_endpoint", "ocr_service_secret",
-    "queue_redis_url",
+    "queue_redis_url", "blob_url_secret",
 })
 
 # Local default DB location (legacy SQLite). Retained only for the one-time
@@ -158,6 +158,9 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
     r2_bucket: str = ""
     r2_endpoint: str = ""       # blank = derived from r2_account_id
+    # Secret: signs the short-lived links to local-disk originals (ADR-0045).
+    # Blank = a key derived from session_secret.
+    blob_url_secret: str = ""
 
     # --- background work (ADR-0023) ----------------------------------------
     # "inline" (default) runs each job inside the API process. "redis" queues it
