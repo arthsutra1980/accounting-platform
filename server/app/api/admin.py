@@ -1,8 +1,9 @@
-"""Platform admin API, Phase A (plan 0023 AC5, ADR-0046).
+"""Platform admin API (plan 0023 AC5, ADR-0046).
 
 Every route sits behind ``require_platform_admin`` (the flag is read from the DB
-on each request). These are identity-plane routes: no ``tenant_context``, and no
-tenant table is read. Granting admin is CLI-only — there is no route for it.
+on each request). No route uses ``tenant_context``. Most are identity plane only;
+the jobs routes reach documents one company at a time under that company's RLS
+context (never a bypass). Granting admin is CLI-only — there is no route for it.
 """
 from __future__ import annotations
 
@@ -13,10 +14,15 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
-from app.deps import (get_admin_read_repo, get_membership_repo, get_on_commit,
-                      get_org_repo, get_platform_audit_repo, get_session_store,
-                      get_user_repo)
-from app.services import suspension
+from app.adapters.persistence.db import set_rls_context
+from app.deps import (get_admin_read_repo, get_company_repo, get_db,
+                      get_document_repo, get_membership_repo, get_on_commit,
+                      get_org_repo, get_platform_audit_repo,
+                      get_retention_repo, get_session_store, get_task_queue,
+                      get_tenant_work, get_user_repo)
+from app.domain import document_status
+from app.ports.task_queue import TaskQueue
+from app.services import admin_jobs, extraction_job, suspension
 
 from .security import require_platform_admin
 
@@ -256,3 +262,66 @@ def end_sessions(user_id: uuid.UUID, actor: suspension.Actor = Actor,
     _run(suspension.end_user_sessions, users=users, audit=audit,
          sessions=store, on_commit=on_commit, target_id=user_id, actor=actor)
     return _user_detail(user_id, reads, users, store, signing_out=True)
+
+
+# --- OCR jobs (Phase B) ------------------------------------------------------
+class TenantRefIn(BaseModel):
+    org_id: uuid.UUID
+    company_id: uuid.UUID
+
+
+def _conflict(code: str, message: str) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT,
+                         {"code": code, "message": message})
+
+
+@router.get("/jobs")
+def list_jobs(state: Literal["stuck", "failed", "all_open"] = "all_open",
+              org_id: Optional[uuid.UUID] = None,
+              reads=Depends(get_admin_read_repo),
+              work=Depends(get_tenant_work)):
+    """Stuck and / or failed documents, longest idle first, capped at 500.
+    Suspended orgs are included (``org_status``)."""
+    return admin_jobs.list_jobs(work=work, companies=reads.companies(org_id),
+                                state=state)
+
+
+@router.post("/documents/{document_id}/requeue", status_code=202)
+def requeue_job(document_id: uuid.UUID, body: TenantRefIn,
+                actor: suspension.Actor = Actor,
+                db=Depends(get_db),
+                companies=Depends(get_company_repo),
+                orgs=Depends(get_org_repo),
+                docs=Depends(get_document_repo),
+                retention=Depends(get_retention_repo),
+                audit=Depends(get_platform_audit_repo),
+                on_commit=Depends(get_on_commit),
+                task_queue: TaskQueue = Depends(get_task_queue)):
+    """Retry a document by hand, with a fresh retry budget (attempts 0)."""
+    company = companies.get(body.company_id)
+    if company is None or company.org_id != body.org_id:
+        raise _not_found("not_found")
+    if suspension.is_org_suspended(orgs.get(body.org_id)):
+        raise _conflict("org_suspended", "This organization is suspended; "
+                        "reactivate it before re-queueing.")
+    # this request's transaction, scoped to that one tenant (RLS)
+    set_rls_context(db, body.org_id, body.company_id)
+    d = docs.get_for_update(document_id)
+    if d is None or d.company_id != body.company_id:
+        raise _not_found("not_found")
+    if (d.discarded_at is not None or d.storage_ref is None
+            or not extraction_job.requeue_document(
+                docs=docs, retention=retention, on_commit=on_commit,
+                queue=task_queue, document=d,
+                allowed_from=admin_jobs.REQUEUEABLE)):
+        raise _conflict("not_requeueable",
+                        "This document cannot be re-queued.")
+    audit.record(actor_user_id=actor.user_id, actor_label=actor.label,
+                 action="document.requeue", target_type="document",
+                 target_id=d.id,
+                 before={"status": d.status,
+                         "extraction_attempts": d.extraction_attempts},
+                 after={"status": document_status.QUEUED,
+                        "extraction_attempts": 0})
+    return {"document_id": str(d.id), "status": document_status.QUEUED,
+            "extraction_attempts": 0}

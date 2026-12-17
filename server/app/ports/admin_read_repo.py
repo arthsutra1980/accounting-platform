@@ -27,6 +27,12 @@ class AdminReadRepo(Protocol):
 
     def org_companies(self, org_id: uuid.UUID) -> List[dict]: ...
 
+    def companies(self, org_id: Optional[uuid.UUID] = None) -> List[dict]:
+        """Every company (of one org, or of all), suspended orgs included:
+        ``{org_id, org_name, org_status, company_id, company_name}`` with UUID
+        ids, by org then company name. The list a cross-tenant read walks."""
+        ...
+
     def org_members(self, org_id: uuid.UUID) -> List[dict]:
         """One row per membership."""
         ...

@@ -945,6 +945,25 @@ class SqlDocumentRepo:
                 .with_for_update(skip_locked=True, key_share=True))
         return [_document(d) for d in self._s.scalars(stmt)]
 
+    def list_jobs(self, company_id: uuid.UUID, *, stuck: bool, failed: bool,
+                  stale_after: timedelta, limit: int
+                  ) -> List[Tuple[dto.Document, datetime, int]]:
+        wanted = []
+        if stuck:
+            wanted.append(_stale_extraction(stale_after))
+        if failed:
+            wanted.append(and_(m.Document.status == document_status.FAILED,
+                               m.Document.discarded_at.is_(None)))
+        if not wanted:
+            return []
+        idle = func.floor(func.extract(
+            "epoch", func.now() - m.Document.updated_at))
+        stmt = (select(m.Document, m.Document.updated_at, idle)
+                .where(m.Document.company_id == company_id, or_(*wanted))
+                .order_by(m.Document.updated_at, m.Document.id).limit(limit))
+        return [(_document(d), updated_at, int(seconds))
+                for d, updated_at, seconds in self._s.execute(stmt)]
+
     def reset_extraction(self, document_id: uuid.UUID, *, status: str,
                          extraction_json: Optional[dict] = None) -> None:
         values = {"status": status, "updated_at": func.now()}

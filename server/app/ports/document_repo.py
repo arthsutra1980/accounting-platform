@@ -8,7 +8,7 @@ tenant (and the RLS ``WITH CHECK`` is satisfied).
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import EllipsisType
 from typing import Collection, Dict, List, Optional, Protocol, Tuple
 import uuid
@@ -106,6 +106,14 @@ class DocumentRepo(Protocol):
         statement) is sent back too, keeping its attempt number so the
         abandoned attempt cannot settle over the new one. Returns the affected
         row count."""
+        ...
+
+    def list_jobs(self, company_id: uuid.UUID, *, stuck: bool, failed: bool,
+                  stale_after: timedelta, limit: int
+                  ) -> List[Tuple[Document, datetime, int]]:
+        """The company's not-discarded documents that are ``stuck`` (the stale
+        sweep's rule) and / or ``failed``, longest idle first, each with its
+        ``updated_at`` and idle seconds."""
         ...
 
     def extraction_wait(self, document_ids: Collection[uuid.UUID], *,

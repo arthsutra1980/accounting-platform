@@ -8,6 +8,8 @@ import pytest
 from fastapi.routing import APIRoute
 
 from _admin_helpers import committed, make_org, new_client, person, sign_in
+from test_admin_jobs import _doc, _Queue
+from app import deps
 from app.adapters.persistence import repositories as repo
 
 API = "/api/v1/admin"
@@ -43,6 +45,8 @@ def world(client, engine):
     w = W()
     w.a, w.a1, w.u1c, w.u1, w.u2c, w.u2 = a, a1, u1c, u1, u2c, u2
     w.o1, w.c1, w.o2 = o1, c1, o2
+    w.doc = _doc(engine, o1, c1, status="failed")
+    client.app.dependency_overrides[deps.get_task_queue] = lambda: _Queue()
     return w
 
 
@@ -52,6 +56,9 @@ def _calls(w):
     return [
         ("GET", "overview", None),
         ("GET", "admins", None),
+        ("GET", "jobs", None),
+        ("POST", f"documents/{w.doc}/requeue",
+         {"org_id": w.o1, "company_id": w.c1}),
         ("GET", "audit", None),
         ("GET", "orgs", None),
         ("GET", f"orgs/{w.o1}", None),
@@ -86,7 +93,8 @@ def test_every_route_answers_an_admin(world):
     w = world
     for method, path, body in _calls(w):
         r = w.a.request(method, f"{API}/{path}", json=body)
-        assert r.status_code == 200, (method, path, r.text)
+        assert r.status_code == (202 if path.endswith("/requeue") else 200), (
+            method, path, r.text)
         assert r.headers["cache-control"] == "no-store"
 
 

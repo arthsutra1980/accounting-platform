@@ -371,6 +371,12 @@ def extraction_unit_of_work(
                                       repo.SqlOrgRepo(session))
 
 
+def get_tenant_work() -> extraction_job.UnitOfWork:
+    """``work(org_id, company_id)``: one transaction under that tenant's RLS
+    context, for reads that walk tenants company by company."""
+    return extraction_unit_of_work
+
+
 def get_job_extractor() -> InvoiceExtractor:
     """The extractor background jobs use."""
     return get_extractor()

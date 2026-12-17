@@ -105,6 +105,18 @@ class SqlAdminReadRepo:
         return [{"id": str(c.id), "name": c.name, "gstin": c.gstin,
                  "created_at": _iso(c.created_at)} for c in rows]
 
+    def companies(self, org_id: Optional[uuid.UUID] = None) -> List[dict]:
+        stmt = (select(m.Company, m.Organization)
+                .join(m.Organization,
+                      m.Organization.id == m.Company.org_id)
+                .order_by(func.lower(m.Organization.name), m.Organization.id,
+                          func.lower(m.Company.name), m.Company.id))
+        if org_id is not None:
+            stmt = stmt.where(m.Organization.id == org_id)
+        return [{"org_id": o.id, "org_name": o.name, "org_status": o.status,
+                 "company_id": c.id, "company_name": c.name}
+                for c, o in self._s.execute(stmt)]
+
     def org_members(self, org_id: uuid.UUID) -> List[dict]:
         rows = self._s.execute(
             select(m.Membership, m.User)

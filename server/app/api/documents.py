@@ -553,8 +553,11 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "this document has no stored original to read; upload it again")
-    if not docs.requeue(d.id, allowed_from=document_status.REQUEUEABLE,
-                        stale_after=extraction_job.STALE_AFTER):
+    if not extraction_job.requeue_document(
+            docs=docs, retention=retention, on_commit=on_commit,
+            queue=task_queue, document=d,
+            allowed_from=document_status.REQUEUEABLE,
+            stale_after=extraction_job.STALE_AFTER):
         if d.status in document_status.IN_EXTRACTION:
             wait = docs.extraction_wait(
                 [d.id], stale_after=extraction_job.STALE_AFTER)
@@ -566,10 +569,6 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
                 "retry_after_seconds": max(wait.get(d.id, 1), 1)})
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"a {d.status!r} document cannot be re-queued")
-    document_retention.restamp(retention, d.company_id, d.id)    # → hold
-    # The job reads the row, so it must not start before the commit.
-    on_commit(partial(task_queue.enqueue, EXTRACT_DOCUMENT_JOB,
-                      extraction_job.extraction_job_payload(d)))
     return JSONResponse(
         {"id": str(d.id), "filename": d.filename,
          "status": document_status.QUEUED, "invoices": [],

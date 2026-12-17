@@ -18,7 +18,9 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Callable, ContextManager, List, Mapping, Optional, Tuple
+from functools import partial
+from typing import (Any, Callable, Collection, ContextManager, List, Mapping,
+                    Optional, Tuple)
 
 from app.domain import document_status, gstr2a
 from app.domain.classify import classify
@@ -82,6 +84,25 @@ def extraction_job_payload(document: dto.Document) -> ExtractDocumentPayload:
     return {"document_id": str(document.id), "org_id": str(document.org_id),
             "company_id": str(document.company_id),
             "storage_ref": document.storage_ref or ""}
+
+
+def requeue_document(*, docs: DocumentRepo, retention: RetentionRepo,
+                     on_commit: Callable[[Callable[[], None]], None],
+                     queue: TaskQueue, document: dto.Document,
+                     allowed_from: Collection[str],
+                     stale_after: Optional[timedelta] = None) -> bool:
+    """Send ``document`` back to ``queued`` (``DocumentRepo.requeue``'s rules)
+    and enqueue its job. False: its status did not allow it, nothing changed.
+    Shared by the company's own re-queue and the platform admin's."""
+    if not docs.requeue(document.id, allowed_from=allowed_from,
+                        stale_after=stale_after):
+        return False
+    document_retention.restamp(retention, document.company_id,
+                               document.id)                      # → hold
+    # The job reads the row, so it must not start before the commit.
+    on_commit(partial(queue.enqueue, EXTRACT_DOCUMENT_JOB,
+                      extraction_job_payload(document)))
+    return True
 
 
 def company_config(company: dto.Company) -> CompanyConfig:

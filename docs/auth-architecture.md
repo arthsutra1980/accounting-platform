@@ -106,7 +106,8 @@ CLI** (`python -m app.admin_cli`, see the repository README). This is unrelated 
 role `platform_admin`, which invitations and reassignment no longer accept (existing memberships
 keep working). Every `/api/v1/admin/*` route depends on `require_platform_admin`, which reads the
 flag from the DB on each request (**403** `not_platform_admin`), so a revoke needs no re-login.
-Admin responses are `Cache-Control: no-store`. Admin reads are identity plane only; no RLS bypass
+Admin responses are `Cache-Control: no-store`. Admin reads are identity plane, except the OCR jobs
+routes, which visit documents one company at a time under that company's RLS context. No RLS bypass
 exists. Each action writes one row to the append-only `platform_audit_logs` (identity plane,
 because `audit_logs` is company-scoped), in the same transaction as the change; sessions are
 destroyed after it commits.
@@ -152,6 +153,8 @@ The composition root (`app/deps.py`) wires adapters by env (P1/P2). The domain s
 | `GET /api/v1/admin/orgs` · `orgs/{id}` · `users` · `users/{id}` | platform admin | cross-org lists (`page`, `page_size` ≤ 200) and detail |
 | `POST /api/v1/admin/orgs/{id}/suspend` · `reactivate` | platform admin | `{reason}` (required to suspend, 5–500 chars) |
 | `POST /api/v1/admin/users/{id}/suspend` · `reactivate` · `end-sessions` | platform admin | same; 409 `cannot_suspend_self` · `target_is_platform_admin` · `already_suspended` · `not_suspended` |
+| `GET /api/v1/admin/jobs` | platform admin | stuck / failed OCR documents across tenants (`state`, `org_id`), longest idle first, at most 500 (`capped`) |
+| `POST /api/v1/admin/documents/{id}/requeue` | platform admin | `{org_id, company_id}`; attempts reset to 0; 409 `org_suspended` · `not_requeueable` |
 | `POST /api/v1/orgs` | user | create org (+ creator org-admin) |
 | `POST /api/v1/orgs/{id}/companies` | `org:manage` | create company |
 | `POST/GET /api/v1/orgs/{id}/invitations` · `.../{id}/resend` | `users:manage` | invite + resend |
