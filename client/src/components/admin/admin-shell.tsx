@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 const NAV = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/orgs", label: "Organizations" },
+  { href: "/admin/users", label: "Users" },
 ];
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
