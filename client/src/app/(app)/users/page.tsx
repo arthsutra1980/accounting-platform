@@ -13,19 +13,19 @@ import {
   ROLE_LABELS,
   type InviteGrant,
   type Member,
+  type MembershipStatus,
   type Role,
-  type UserStatus,
 } from "@/lib/api/auth-types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils";
 
-const STATUS_STYLES: Record<UserStatus, string> = {
+const STATUS_STYLES: Record<MembershipStatus, string> = {
   active: "bg-success-bg text-success-fg",
   invited: "bg-warning-bg text-warning-fg",
   revoked: "bg-danger-bg text-danger-fg",
 };
 
-function StatusPill({ status }: { status: UserStatus }) {
+function StatusPill({ status }: { status: MembershipStatus }) {
   return (
     <span
       className={cn(

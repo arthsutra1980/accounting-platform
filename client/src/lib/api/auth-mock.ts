@@ -45,6 +45,8 @@ function seed(): MockState {
       email: "demo@ledgerline.app",
       name: "Demo Owner",
       status: "active",
+      // demo: lets the /admin screens be tried against the mock
+      is_platform_admin: true,
     },
     active: { org_id: null, company_id: null },
     orgs: [],

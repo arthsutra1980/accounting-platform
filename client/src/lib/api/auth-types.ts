@@ -25,13 +25,18 @@ export type Role =
 
 export type OrgType = "business" | "ca_firm";
 
-export type UserStatus = "active" | "invited" | "revoked";
+/** A user account (plan 0023 AC5); `disabled` is treated like `suspended`. */
+export type UserStatus = "active" | "invited" | "suspended" | "disabled";
+/** A membership (invitation / revoke), not the account. */
+export type MembershipStatus = "active" | "invited" | "revoked";
 
 export interface SessionUser {
   id: string;
   email: string;
   name: string;
   status: UserStatus;
+  /** plan 0023: the LedgerFlow team; only shows the Admin entry, the server enforces */
+  is_platform_admin: boolean;
 }
 
 export interface CompanyRef {
@@ -99,7 +104,7 @@ export interface Member {
   company_id: string | null;
   company_name: string | null;
   role: Role;
-  status: UserStatus;
+  status: MembershipStatus;
 }
 
 export interface Invitation {

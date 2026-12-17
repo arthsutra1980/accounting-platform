@@ -1,4 +1,5 @@
 import { ApiError, friendlyMessage } from "./errors";
+import { redirectIfSuspended } from "./suspension";
 
 // Behind the same-site proxy (API_PROXY_TARGET, next.config.ts) every call is
 // a relative /api URL on this site; otherwise it goes straight to the API.
@@ -32,6 +33,7 @@ async function raiseFor(
   expected: number[] = []
 ): Promise<never> {
   const detail = await readDetail(res);
+  redirectIfSuspended(res.status, detail);
   const text = typeof detail === "string" ? detail : undefined;
   // developers see the real status + detail; users never do. A refusal the
   // caller handles isn't logged: console.error would raise the Next dev
