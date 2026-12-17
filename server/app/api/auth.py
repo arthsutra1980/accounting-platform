@@ -13,11 +13,14 @@ Flow (ADR-0015, Authorization Code + PKCE, backend-mediated):
 from __future__ import annotations
 
 import logging
+import time
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
+from app.adapters.storage.signed_links import (LinkExpired, LinkInvalid,
+                                               link_key, read_notice_token)
 from app.deps import (get_company_repo, get_identity_provider,
                       get_invitation_repo, get_membership_repo, get_org_repo,
                       get_session_store, get_settings, get_user_repo)
@@ -26,18 +29,20 @@ from app.security import (clear_oauth_cookie, clear_session_cookie,
                           has_oauth_cookie,
                           read_oauth_cookie, read_session_cookie,
                           set_oauth_cookie, set_session_cookie)
+from app.services import suspension
 from app.services.authz import permissions_for
 from app.services.identity import pick_active_context, upsert_user_from_identity
 from app.services.invitations import accept_invitations_for_user
 
-from .security import get_current_session
+from .security import get_current_session, notice_token
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 _log = logging.getLogger(__name__)
 
 
 def _user_dict(u) -> dict:
-    return {"id": str(u.id), "email": u.email, "name": u.name, "status": u.status}
+    return {"id": str(u.id), "email": u.email, "name": u.name,
+            "status": u.status, "is_platform_admin": u.is_platform_admin}
 
 
 def _membership_dict(m) -> dict:
@@ -111,12 +116,25 @@ def _state_failure(request: Request, settings, state: str) -> Optional[str]:
     return None
 
 
+def _blocked_redirect(settings, *, error: str, kind: str,
+                      target_id) -> RedirectResponse:
+    """No session for a suspended sign-in. The URL carries the error code and
+    an opaque notice token, never the reason (plan 0023 AC2)."""
+    base = settings.app_base_url.rstrip("/")
+    resp = RedirectResponse(
+        f"{base}/login?error={error}"
+        f"&notice={notice_token(settings, kind, target_id)}", status_code=307)
+    clear_oauth_cookie(resp, settings)
+    return resp
+
+
 @router.get("/callback")
 def callback(request: Request, code: Optional[str] = None,
              state: Optional[str] = None, error: Optional[str] = None,
              settings=Depends(get_settings), idp=Depends(get_identity_provider),
              users=Depends(get_user_repo), memberships=Depends(get_membership_repo),
              invitations=Depends(get_invitation_repo),
+             orgs=Depends(get_org_repo),
              store=Depends(get_session_store)):
     if error or not code or not state:
         # Google returns ?error=access_denied when the user cancels consent.
@@ -142,8 +160,17 @@ def callback(request: Request, code: Optional[str] = None,
     accept_invitations_for_user(invitations, memberships, user=user,
                                 email=identity.email)
 
+    if suspension.is_user_blocked(user):
+        return _blocked_redirect(settings, error="suspended", kind="user",
+                                 target_id=user.id)
     mems = memberships.list_for_user(user.id)
-    org_id, company_id = pick_active_context(mems)
+    member_of = [m.org_id for m in mems if m.status == "active"]
+    suspended = {oid for oid in set(member_of)
+                 if suspension.is_org_suspended(orgs.get(oid))}
+    if member_of and suspended.issuperset(member_of):
+        return _blocked_redirect(settings, error="org_suspended", kind="org",
+                                 target_id=member_of[0])
+    org_id, company_id = pick_active_context(mems, suspended)
     session = store.create(user_id=user.id, active_org_id=org_id,
                            active_company_id=company_id)
 
@@ -163,6 +190,40 @@ def logout(request: Request, response: Response, settings=Depends(get_settings),
     return {"ok": True}
 
 
+@router.get("/suspension-notice")
+def suspension_notice(response: Response, token: str = "",
+                      settings=Depends(get_settings),
+                      users=Depends(get_user_repo),
+                      orgs=Depends(get_org_repo)):
+    """Why the holder of a notice token is blocked, read live (no session)."""
+    no_store = {"Cache-Control": "no-store"}
+    response.headers.update(no_store)
+    not_found = HTTPException(status.HTTP_404_NOT_FOUND,
+                              {"code": "notice_not_found"}, headers=no_store)
+    try:
+        kind, target_id = read_notice_token(
+            link_key(settings.session_secret, settings.blob_url_secret),
+            token, now=time.time())
+    except (LinkInvalid, LinkExpired):
+        raise not_found from None
+    target = users.get(target_id) if kind == "user" else orgs.get(target_id)
+    if target is None:
+        raise not_found
+    if kind == "user":
+        if not suspension.is_user_blocked(target):
+            return {"kind": kind, "active": True}
+        body = {"kind": kind, "message": suspension.USER_MESSAGE}
+    else:
+        if not suspension.is_org_suspended(target):
+            return {"kind": kind, "active": True}
+        body = {"kind": kind, "message": suspension.org_message(target.name),
+                "org_name": target.name}
+    body["reason"] = target.suspension_reason
+    body["suspended_at"] = (None if target.suspended_at is None
+                            else target.suspended_at.isoformat())
+    return body
+
+
 @router.get("/me")
 def me(session: Annotated[SessionData, Depends(get_current_session)],
        users=Depends(get_user_repo), memberships=Depends(get_membership_repo),
@@ -178,7 +239,8 @@ def me(session: Annotated[SessionData, Depends(get_current_session)],
     return {
         "user": _user_dict(user),
         "memberships": [_membership_dict(m) for m in mems],
-        "orgs": [_org_dict(o) for o in user_orgs],
+        "orgs": [_org_dict(o) for o in user_orgs
+                 if not suspension.is_org_suspended(o)],
         "companies": [_company_dict(c) for c in comps],
         "active_org_id": None if session.active_org_id is None
         else str(session.active_org_id),

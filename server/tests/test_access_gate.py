@@ -19,6 +19,7 @@ NO_SESSION = {
     ("GET", "/api/health"),
     ("GET", "/api/v1/auth/login"),
     ("GET", "/api/v1/auth/callback"),
+    ("GET", "/api/v1/auth/suspension-notice"),
     ("POST", "/api/v1/auth/logout"),          # works on a suspended session
     ("GET", "/api/v1/originals/{token}"),     # signed link, no session
 }

@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from app.domain import document_status, gst_detail
+from app.domain import document_status, gst_detail, user_status
 from app.domain import retention as retention_rules
 from app.domain.clients import fill_state_code
 from app.domain.coa import CODE_OPENING_BALANCE
@@ -321,7 +321,8 @@ class SqlUserRepo:
         u.google_sub = google_sub
         if name:
             u.name = name
-        u.status = "active"
+        if u.status not in user_status.BLOCKED:     # plan 0023: stays blocked
+            u.status = "active"
         self._s.flush()
         return _user(u)
 

@@ -31,7 +31,8 @@ class UserRepo(Protocol):
 
     def bind_google(self, user_id: uuid.UUID, *, google_sub: str,
                     name: Optional[str] = None) -> User:
-        """Bind a Google identity to an invited user and mark it active."""
+        """Bind a Google identity to an invited user and mark it active. A
+        suspended or disabled user keeps that status."""
         ...
 
     def set_status(self, user_id: uuid.UUID, status: str) -> User: ...

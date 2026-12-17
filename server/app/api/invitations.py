@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.deps import (get_invitation_repo, get_membership_repo,
+from app.deps import (get_invitation_repo, get_membership_repo, get_org_repo,
                       get_session_store, get_user_repo)
+from app.services import suspension
 from app.services.invitations import (InvitationError,
                                       accept_invitation_by_token)
 
@@ -37,6 +38,7 @@ def accept_invitation(body: AcceptInviteIn,
                       invitations=Depends(get_invitation_repo),
                       users=Depends(get_user_repo),
                       memberships=Depends(get_membership_repo),
+                      orgs=Depends(get_org_repo),
                       store=Depends(get_session_store)):
     try:
         inv = accept_invitation_by_token(
@@ -50,7 +52,9 @@ def accept_invitation(body: AcceptInviteIn,
 
     # Offer-switch: if the user had no active org, drop them into the new one.
     switched = False
-    if session.active_org_id is None:
+    # never into a suspended org: the gate would end the session next request
+    if (session.active_org_id is None
+            and not suspension.is_org_suspended(orgs.get(inv.org_id))):
         store.set_active(session.session_id, active_org_id=inv.org_id,
                          active_company_id=None)
         switched = True

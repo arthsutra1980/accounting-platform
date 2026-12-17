@@ -5,9 +5,8 @@ suspended person is told.
 """
 from __future__ import annotations
 
-SUSPENDED = "suspended"
-# ``disabled`` is older and is treated exactly like ``suspended``
-BLOCKED_USER_STATUSES = (SUSPENDED, "disabled")
+from app.domain.user_status import BLOCKED as BLOCKED_USER_STATUSES
+from app.domain.user_status import SUSPENDED
 
 USER_CODE = "account_suspended"
 ORG_CODE = "org_suspended"
