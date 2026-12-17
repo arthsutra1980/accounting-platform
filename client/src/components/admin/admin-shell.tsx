@@ -16,12 +16,14 @@ const NAV = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/orgs", label: "Organizations" },
   { href: "/admin/users", label: "Users" },
+  { href: "/admin/jobs", label: "Jobs" },
+  { href: "/admin/storage", label: "Storage" },
   { href: "/admin/audit", label: "Audit" },
   { href: "/admin/admins", label: "Admins" },
 ];
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading, hasActiveOrg } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -45,8 +47,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <p className="font-display text-[16px] font-semibold">
             Platform admin — all organizations
           </p>
-          <Link href="/invoices" className="ml-auto text-[13px] underline underline-offset-4">
-            Back to app
+          {/* AC2a: an admin may have no org, so there is no app to go back to */}
+          <Link
+            href={hasActiveOrg ? "/invoices" : "/onboarding"}
+            className="ml-auto text-[13px] underline underline-offset-4"
+          >
+            {hasActiveOrg ? "Back to app" : "Set up an organization"}
           </Link>
           <UserMenu />
         </div>

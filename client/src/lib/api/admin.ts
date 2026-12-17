@@ -1,5 +1,5 @@
 /**
- * Plan 0023 AC5 Phase A — the platform admin API (`/api/v1/admin/*`). Every
+ * Plan 0023 AC5 — the platform admin API (`/api/v1/admin/*`). Every
  * route is guarded on the server; in dev the in-memory mock answers.
  */
 import { authMockEnabled } from "./auth";
@@ -142,6 +142,8 @@ const REFUSALS: Record<string, string> = {
     "This person is a platform admin. Revoke admin access from the server first.",
   already_suspended: "Already suspended. Reload to see the current state.",
   not_suspended: "Not suspended. Reload to see the current state.",
+  org_suspended: "This organization is suspended. Reactivate it first.",
+  not_requeueable: "This document can't be re-queued any more. Reload to see its state.",
 };
 export function adminErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -205,4 +207,139 @@ export function listAudit(f: AuditFilters = {}): Promise<AdminPage<AuditItem>> {
 export function listAdmins(): Promise<PlatformAdmin[]> {
   if (authMockEnabled()) return adminMock.listAdmins();
   return apiFetch(`${BASE}/admins`);
+}
+
+// ——— Phase B: jobs and storage ——————————————————————————————————————
+
+export type JobState = "stuck" | "failed" | "all_open";
+
+export interface AdminJob {
+  document_id: string;
+  org_id: string;
+  org_name: string;
+  org_status: OrgStatus;
+  company_id: string;
+  company_name: string;
+  filename: string;
+  status: "queued" | "processing" | "failed";
+  extraction_attempts: number;
+  updated_at: string;
+  idle_for_seconds: number;
+  last_error_code: string | null;
+}
+export interface AdminJobs {
+  items: AdminJob[];
+  /** true when the server stopped at 500 rows */
+  capped: boolean;
+}
+
+export type LimitMode = "default" | "custom" | "unlimited";
+export type LimitSource =
+  | "company_unlimited"
+  | "company_custom"
+  | "platform_default"
+  | "none";
+
+export interface AdminStorageCompany {
+  company_id: string;
+  name: string;
+  retention_years: number;
+  used_bytes: number;
+  documents_stored: number;
+  limit_mode: LimitMode;
+  /** set only for a custom limit */
+  limit_bytes: number | null;
+  /** null when unlimited */
+  effective_limit_bytes: number | null;
+  limit_source: LimitSource;
+  percent: number | null;
+  over_limit?: boolean;
+}
+export interface AdminStorageOrg {
+  org_id: string;
+  name: string;
+  used_bytes: number;
+  documents_stored: number;
+  companies: AdminStorageCompany[];
+}
+
+export interface StorageSettings {
+  /** null: no default limit */
+  default_limit_bytes: number | null;
+  warn_percent: number;
+  updated_at: string | null;
+  updated_by_email: string | null;
+}
+export interface StorageSettingsPatch {
+  default_limit_bytes?: number | null;
+  warn_percent?: number;
+  reason: string;
+}
+export interface StorageLimitPatch {
+  mode: LimitMode;
+  /** only with mode "custom" */
+  limit_bytes?: number;
+  reason: string;
+}
+
+const patch = <T>(path: string, body: unknown) =>
+  apiFetch<T>(
+    path,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    [409, 422]
+  );
+
+export function listJobs(f: { state: JobState; org_id?: string }): Promise<AdminJobs> {
+  if (authMockEnabled()) return adminMock.listJobs(f);
+  const p = new URLSearchParams({ state: f.state });
+  if (f.org_id) p.set("org_id", f.org_id);
+  return apiFetch(`${BASE}/jobs?${p}`);
+}
+export function requeueDocument(job: {
+  document_id: string;
+  org_id: string;
+  company_id: string;
+}): Promise<unknown> {
+  if (authMockEnabled()) return adminMock.requeue(job.document_id);
+  return act(`${BASE}/documents/${id_(job.document_id)}/requeue`, {
+    org_id: job.org_id,
+    company_id: job.company_id,
+  });
+}
+
+/** Every org (up to the server's page maximum), for a filter's options. */
+export async function listOrgOptions(): Promise<{ id: string; name: string }[]> {
+  const page = authMockEnabled()
+    ? await adminMock.listOrgs({})
+    : await apiFetch<AdminPage<AdminOrgRow>>(`${BASE}/orgs?page_size=200`);
+  return page.items.map(({ id, name }) => ({ id, name }));
+}
+
+export async function listStorage(page = 1): Promise<AdminPage<AdminStorageOrg>> {
+  if (authMockEnabled()) return adminMock.listStorage(page);
+  const res = await apiFetch<AdminPage<AdminStorageOrg> | AdminStorageOrg[]>(
+    `${BASE}/storage${query({ page })}`
+  );
+  return Array.isArray(res)
+    ? { items: res, total: res.length, page: 1, page_size: Math.max(1, res.length) }
+    : res;
+}
+export function getStorageSettings(): Promise<StorageSettings> {
+  if (authMockEnabled()) return adminMock.getStorageSettings();
+  return apiFetch(`${BASE}/settings/storage`);
+}
+export function updateStorageSettings(body: StorageSettingsPatch): Promise<StorageSettings> {
+  if (authMockEnabled()) return adminMock.updateStorageSettings(body);
+  return patch(`${BASE}/settings/storage`, body);
+}
+export function setStorageLimit(
+  companyId: string,
+  body: StorageLimitPatch
+): Promise<AdminStorageCompany> {
+  if (authMockEnabled()) return adminMock.setStorageLimit(companyId, body);
+  return patch(`${BASE}/companies/${id_(companyId)}/storage-limit`, body);
 }

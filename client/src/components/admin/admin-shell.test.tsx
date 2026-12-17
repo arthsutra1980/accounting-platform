@@ -11,7 +11,7 @@ vi.mock("@/lib/api/admin", async (original) => ({
   ...(await original<typeof import("@/lib/api/admin")>()),
   getOverview: vi.fn(),
 }));
-const auth = vi.hoisted(() => ({ admin: false, signedIn: true }));
+const auth = vi.hoisted(() => ({ admin: false, signedIn: true, hasOrg: true }));
 vi.mock("@/lib/auth/auth-context", () => ({
   useAuth: () => ({
     user: auth.signedIn
@@ -19,6 +19,7 @@ vi.mock("@/lib/auth/auth-context", () => ({
       : null,
     isAuthenticated: auth.signedIn,
     isLoading: false,
+    hasActiveOrg: auth.hasOrg,
     logout: vi.fn(),
   }),
 }));
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   auth.admin = true;
   auth.signedIn = true;
+  auth.hasOrg = true;
 });
 afterEach(unmount);
 
@@ -89,5 +91,15 @@ describe("Overview", () => {
       "Suspended users=3",
       "Platform admins=1",
     ]);
+  });
+});
+
+describe("an admin with no organization (AC2a)", () => {
+  it("gets /admin with a way to set one up instead of Back to app", async () => {
+    auth.hasOrg = false;
+    await shell();
+    expect(host.textContent).toContain("secret screen");
+    expect(host.textContent).not.toContain("Back to app");
+    expect(host.querySelector('a[href="/onboarding"]')).not.toBeNull();
   });
 });

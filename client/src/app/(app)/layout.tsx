@@ -15,10 +15,12 @@ import { useGlobalShortcuts } from "@/lib/use-shortcuts";
 /**
  * Dashboard shell + auth guard (F1.3).
  * - unauthenticated → /login
- * - authenticated but no org yet → /onboarding (F2.1)
+ * - authenticated but no org yet → /onboarding (F2.1), or /admin for a
+ *   platform admin (plan 0023 AC2a)
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading, hasActiveOrg } = useAuth();
+  const { user, isAuthenticated, isLoading, hasActiveOrg } = useAuth();
+  const platformAdmin = !!user?.is_platform_admin;
   const router = useRouter();
   const pathname = usePathname();
   useGlobalShortcuts();
@@ -26,8 +28,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
     if (!isAuthenticated) router.replace("/login");
-    else if (!hasActiveOrg) router.replace("/onboarding");
-  }, [isLoading, isAuthenticated, hasActiveOrg, router]);
+    else if (!hasActiveOrg)
+      router.replace(platformAdmin ? "/admin" : "/onboarding");
+  }, [isLoading, isAuthenticated, hasActiveOrg, platformAdmin, router]);
 
   // close the mobile drawer whenever the route changes
   useEffect(() => {

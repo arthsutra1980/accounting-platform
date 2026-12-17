@@ -48,7 +48,8 @@ export default function LoginPage() {
 }
 
 function LoginInner() {
-  const { isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();
+  const { user, isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();
+  const platformAdmin = !!user?.is_platform_admin;
   const router = useRouter();
   const params = useSearchParams();
   const [signingIn, setSigningIn] = useState(false);
@@ -60,11 +61,14 @@ function LoginInner() {
     ? SIGN_IN_ERRORS[errorCode] ?? SIGN_IN_ERRORS.failed
     : null;
 
-  // once authenticated, route to the app (or onboarding if no org yet)
+  // once authenticated, route to the app; with no org yet, onboarding, or
+  // /admin for a platform admin (plan 0023 AC2a)
   useEffect(() => {
     if (isLoading || !isAuthenticated) return;
-    router.replace(hasActiveOrg ? returnTo ?? "/invoices" : "/onboarding");
-  }, [isLoading, isAuthenticated, hasActiveOrg, returnTo, router]);
+    router.replace(
+      hasActiveOrg ? returnTo ?? "/invoices" : platformAdmin ? "/admin" : "/onboarding"
+    );
+  }, [isLoading, isAuthenticated, hasActiveOrg, platformAdmin, returnTo, router]);
 
   async function signIn() {
     setSigningIn(true);
