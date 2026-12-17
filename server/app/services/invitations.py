@@ -25,6 +25,7 @@ from app.ports.dto import Invitation, User
 from app.ports.invitation_repo import InvitationRepo
 from app.ports.membership_repo import MembershipRepo
 from app.ports.user_repo import UserRepo
+from app.services.authz import UNASSIGNABLE_ROLES
 
 DEFAULT_TTL_DAYS = 7
 
@@ -32,7 +33,7 @@ DEFAULT_TTL_DAYS = 7
 class InvitationError(Exception):
     """A business-rule failure during invite accept. ``code`` is machine-readable
     (``mismatch`` | ``expired`` | ``used`` | ``revoked`` | ``invalid`` |
-    ``duplicate``); ``expected_email`` is set on a mismatch."""
+    ``duplicate`` | ``role_not_assignable``); ``expected_email`` is set on a mismatch."""
 
     def __init__(self, code: str, message: str,
                  expected_email: Optional[str] = None) -> None:
@@ -86,6 +87,9 @@ def generate_invitation(invitations: InvitationRepo, users: UserRepo,
     email = email.strip().lower()
     if not grants:
         raise InvitationError("invalid", "An invitation needs at least one role.")
+    if any(g["role"] in UNASSIGNABLE_ROLES for g in grants):
+        raise InvitationError("role_not_assignable",
+                              "That role cannot be assigned.")
     if invitations.find_pending(org_id, email) is not None:
         raise InvitationError(
             "duplicate", f"{email} already has a pending invitation to this org.")

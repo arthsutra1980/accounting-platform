@@ -162,6 +162,10 @@ def create_invitation(org_id: uuid.UUID, body: InviteIn, session: Session,
             invitations, users, memberships, org_id=org_id, email=body.email,
             grants=grants, invited_by=user.id)
     except InvitationError as exc:
+        if exc.code == "role_not_assignable":
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                {"code": exc.code,
+                                 "message": str(exc)}) from exc
         code = (status.HTTP_409_CONFLICT if exc.code == "duplicate"
                 else status.HTTP_400_BAD_REQUEST)
         raise HTTPException(code, str(exc)) from exc
@@ -247,6 +251,10 @@ def manage_user(org_id: uuid.UUID, body: ManageUserIn, session: Session,
         return {"membership": membership_dict(updated), "revoked": True}
 
     # reassign
+    if body.role in authz.UNASSIGNABLE_ROLES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            {"code": "role_not_assignable",
+                             "message": "That role cannot be assigned."})
     updated = memberships.reassign(body.membership_id, role=body.role,
                                    company_id=body.company_id)
     return {"membership": membership_dict(updated)}

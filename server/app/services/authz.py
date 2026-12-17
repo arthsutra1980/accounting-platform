@@ -60,6 +60,11 @@ _MAKER = _BOOKKEEPER | {VOUCHERS_READ, VOUCHERS_WRITE, REPORTS_READ}
 _CHECKER = _MAKER | {VOUCHERS_POST, PERIODS_MANAGE, MASTERS_WRITE,
                      STOCK_WRITE}
 
+# No longer handed out by invitation or reassignment (plan 0023 AC6): platform
+# admins are ``users.is_platform_admin``. Memberships already holding it keep
+# working.
+UNASSIGNABLE_ROLES = frozenset({"platform_admin"})
+
 # role key -> permission set. FY_FINALIZE is deliberately outside _CHECKER:
 # ADR-0025 #6 reserves lock authority for CA/Admin.
 ROLE_PERMISSIONS: dict[str, Set[str]] = {
