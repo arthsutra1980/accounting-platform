@@ -1,4 +1,5 @@
 import { ApiError, friendlyMessage } from "./errors";
+import { redirectIfSuspended } from "./suspension";
 
 // Behind the same-site proxy (API_PROXY_TARGET, next.config.ts) every call is
 // a relative /api URL on this site; otherwise it goes straight to the API.
@@ -32,6 +33,7 @@ async function raiseFor(
   expected: number[] = []
 ): Promise<never> {
   const detail = await readDetail(res);
+  redirectIfSuspended(res.status, detail);
   const text = typeof detail === "string" ? detail : undefined;
   // developers see the real status + detail; users never do. A refusal the
   // caller handles isn't logged: console.error would raise the Next dev
@@ -102,7 +104,11 @@ export async function apiDownload(
 }
 
 /** Multipart upload (extract / gstr2a import). */
-export async function apiUpload<T>(path: string, files: File[]): Promise<T> {
+export async function apiUpload<T>(
+  path: string,
+  files: File[],
+  expected?: number[]
+): Promise<T> {
   const fd = new FormData();
   files.forEach((f) => fd.append("files", f));
   let res: Response;
@@ -116,7 +122,7 @@ export async function apiUpload<T>(path: string, files: File[]): Promise<T> {
     console.error(`[api] POST ${path} → network error`, err);
     throw new ApiError(friendlyMessage(0), 0);
   }
-  if (!res.ok) await raiseFor(res, "POST", path);
+  if (!res.ok) await raiseFor(res, "POST", path, expected);
   return (await res.json()) as T;
 }
 

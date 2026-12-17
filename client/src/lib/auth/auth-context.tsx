@@ -85,6 +85,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     qc.removeQueries({ queryKey: ["config"] });
     qc.removeQueries({ queryKey: ["documents"] });
     qc.removeQueries({ queryKey: ["books"] });
+    qc.removeQueries({ queryKey: ["admin"] });
+    qc.removeQueries({ queryKey: ["company-storage"] });
   }, [qc]);
 
   // Mark the inbox queries stale without refetching: the screen still shows the

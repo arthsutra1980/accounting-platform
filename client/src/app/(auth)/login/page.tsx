@@ -6,6 +6,7 @@ import { Suspense, useEffect, useState } from "react";
 import { authMock } from "@/lib/api/auth-mock";
 import { authMockEnabled, loginUrl } from "@/lib/api/auth";
 import { useAuth } from "@/lib/auth/auth-context";
+import { BlockedNotice, isBlockedCode } from "@/components/auth/blocked-notice";
 
 /** Messages for the backend callback's /login?error=… codes. */
 const SIGN_IN_ERRORS: Record<string, string> = {
@@ -47,22 +48,27 @@ export default function LoginPage() {
 }
 
 function LoginInner() {
-  const { isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();
+  const { user, isAuthenticated, isLoading, hasActiveOrg, refetchMe } = useAuth();
+  const platformAdmin = !!user?.is_platform_admin;
   const router = useRouter();
   const params = useSearchParams();
   const [signingIn, setSigningIn] = useState(false);
 
   const returnTo = params.get("returnTo") ?? undefined;
   const errorCode = params.get("error");
-  const signInError = errorCode
+  const blocked = isBlockedCode(errorCode) ? errorCode : null;
+  const signInError = errorCode && !blocked
     ? SIGN_IN_ERRORS[errorCode] ?? SIGN_IN_ERRORS.failed
     : null;
 
-  // once authenticated, route to the app (or onboarding if no org yet)
+  // once authenticated, route to the app; with no org yet, onboarding, or
+  // /admin for a platform admin (plan 0023 AC2a)
   useEffect(() => {
     if (isLoading || !isAuthenticated) return;
-    router.replace(hasActiveOrg ? returnTo ?? "/invoices" : "/onboarding");
-  }, [isLoading, isAuthenticated, hasActiveOrg, returnTo, router]);
+    router.replace(
+      hasActiveOrg ? returnTo ?? "/invoices" : platformAdmin ? "/admin" : "/onboarding"
+    );
+  }, [isLoading, isAuthenticated, hasActiveOrg, platformAdmin, returnTo, router]);
 
   async function signIn() {
     setSigningIn(true);
@@ -102,6 +108,10 @@ function LoginInner() {
           One login for CA firms and businesses. We use your Google account —
           no separate password to remember.
         </p>
+
+        {blocked && (
+          <BlockedNotice code={blocked} token={params.get("notice")} />
+        )}
 
         {signInError && (
           <p

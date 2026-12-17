@@ -25,13 +25,18 @@ export type Role =
 
 export type OrgType = "business" | "ca_firm";
 
-export type UserStatus = "active" | "invited" | "revoked";
+/** A user account (plan 0023 AC5); `disabled` is treated like `suspended`. */
+export type UserStatus = "active" | "invited" | "suspended" | "disabled";
+/** A membership (invitation / revoke), not the account. */
+export type MembershipStatus = "active" | "invited" | "revoked";
 
 export interface SessionUser {
   id: string;
   email: string;
   name: string;
   status: UserStatus;
+  /** plan 0023: the LedgerFlow team; only shows the Admin entry, the server enforces */
+  is_platform_admin: boolean;
 }
 
 export interface CompanyRef {
@@ -99,7 +104,7 @@ export interface Member {
   company_id: string | null;
   company_name: string | null;
   role: Role;
-  status: UserStatus;
+  status: MembershipStatus;
 }
 
 export interface Invitation {
@@ -186,6 +191,18 @@ export interface DocumentRow {
   /** queued/processing and untouched for over 30 min: it may be re-queued */
   stale: boolean;
 }
+
+/** GET /auth/suspension-notice (plan 0023 AC2), read live. */
+export type SuspensionNotice =
+  | { kind: "user" | "org"; active: true }
+  | {
+      kind: "user" | "org";
+      active?: false;
+      message: string;
+      reason: string | null;
+      org_name?: string;
+      suspended_at: string | null;
+    };
 
 /** Human labels for roles (UI). */
 export const ROLE_LABELS: Record<Role, string> = {

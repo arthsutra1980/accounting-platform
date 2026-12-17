@@ -19,7 +19,7 @@ vi.mock("@/lib/api/auth", () => ({
 }));
 
 const me = (companyId: string): AuthMe => ({
-  user: { id: "u", email: "a@b.in", name: "A", status: "active" },
+  user: { id: "u", email: "a@b.in", name: "A", status: "active", is_platform_admin: false },
   active: { org_id: "o", company_id: companyId },
   orgs: [
     {

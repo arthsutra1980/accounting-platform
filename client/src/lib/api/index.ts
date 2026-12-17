@@ -67,7 +67,8 @@ import type {
 } from "./types";
 
 export * from "./types";
-export { ApiError } from "./errors";
+import { ApiError } from "./errors";
+export { ApiError };
 
 // ——— active company (plan 0010 K1/K2) ————————————————————————————————
 export const getCompany = () => apiFetch<CompanyView>("/api/v1/company");
@@ -103,8 +104,16 @@ export const deleteClient = (id: number) =>
   );
 
 // ——— extraction / import / recompute ————————————————————
+/** 409 `storage_limit_reached` (plan 0023 AC8) carries the sentence to show. */
 export const extract = (files: File[]) =>
-  apiUpload<UploadResult>("/api/v1/extract", files);
+  apiUpload<UploadResult>("/api/v1/extract", files, [409]).catch((err: unknown) => {
+    if (err instanceof ApiError) {
+      const d = err.detail as { code?: string; message?: string } | undefined;
+      if (d?.code === "storage_limit_reached" && d.message)
+        throw new ApiError(d.message, err.status, d);
+    }
+    throw err;
+  });
 export const recompute = (invoices: Invoice[]) =>
   apiPost<Invoice[]>("/api/v1/recompute", { invoices });
 

@@ -23,6 +23,7 @@ import type {
   OrgRef,
   Role,
   SessionUser,
+  SuspensionNotice,
 } from "./auth-types";
 
 const STORE_KEY = "lf_auth_mock_v1";
@@ -45,6 +46,8 @@ function seed(): MockState {
       email: "demo@ledgerline.app",
       name: "Demo Owner",
       status: "active",
+      // demo: lets the /admin screens be tried against the mock
+      is_platform_admin: true,
     },
     active: { org_id: null, company_id: null },
     orgs: [],
@@ -133,6 +136,29 @@ export const authMock = {
     const s = load();
     if (!s.signedIn) throw new ApiError("Not signed in", 401);
     return meFrom(s);
+  },
+
+  /** demo tokens: /login?error=suspended&notice=mock-user (mock-org, mock-active) */
+  async suspensionNotice(token: string): Promise<SuspensionNotice | null> {
+    await delay(120);
+    const suspended_at = "2026-12-17T10:00:00Z";
+    if (token === "mock-active") return { kind: "user", active: true };
+    if (token === "mock-user")
+      return {
+        kind: "user",
+        message: "Your access has been suspended. Contact support.",
+        reason: "fraud report",
+        suspended_at,
+      };
+    if (token === "mock-org")
+      return {
+        kind: "org",
+        message: "Access to Sunrise Electronics has been suspended. Contact support.",
+        reason: "unpaid invoices",
+        org_name: "Sunrise Electronics",
+        suspended_at,
+      };
+    return null;
   },
 
   async logout(): Promise<void> {

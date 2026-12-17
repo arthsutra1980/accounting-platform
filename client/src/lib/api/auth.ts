@@ -11,6 +11,7 @@
 import { API_BASE, apiFetch } from "./client";
 import { ApiError, friendlyMessage } from "./errors";
 import { authMock } from "./auth-mock";
+import { redirectIfSuspended } from "./suspension";
 import type {
   AcceptReason,
   AcceptResult,
@@ -23,10 +24,12 @@ import type {
   InviteInput,
   Invitation,
   Member,
+  MembershipStatus,
   OrgRef,
   OrgType,
   Role,
   SessionUser,
+  SuspensionNotice,
 } from "./auth-types";
 import type {
   CreatedFinancialYear,
@@ -53,7 +56,7 @@ interface WireMembership {
   org_id: string;
   company_id: string | null;
   role: Role;
-  status: SessionUser["status"];
+  status: MembershipStatus;
 }
 interface WireMe {
   user: SessionUser;
@@ -122,12 +125,33 @@ export async function getMe(): Promise<AuthMe> {
   } catch {
     throw new ApiError(friendlyMessage(0), 0);
   }
-  if (res.status === 401) throw new ApiError("Not signed in", 401);
+  if (res.status === 401) {
+    const body = await res.json().catch(() => null);
+    redirectIfSuspended(401, body?.detail);
+    throw new ApiError("Not signed in", 401);
+  }
   if (!res.ok) {
     console.error(`[api] GET /api/v1/auth/me → ${res.status}`);
     throw new ApiError(friendlyMessage(res.status), res.status);
   }
   return mapMe((await res.json()) as WireMe);
+}
+
+/** No session needed. null = bad or expired token. */
+export async function getSuspensionNotice(
+  token: string
+): Promise<SuspensionNotice | null> {
+  if (authMockEnabled()) return authMock.suspensionNotice(token);
+  try {
+    return await apiFetch<SuspensionNotice>(
+      `/api/v1/auth/suspension-notice?token=${encodeURIComponent(token)}`,
+      { cache: "no-store" },
+      [404]
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 export function logout(): Promise<void> {
@@ -310,6 +334,7 @@ export async function acceptInvite(token: string): Promise<AcceptResult> {
     return { activated: false, reason: "invalid" };
   }
   const body = await res.json().catch(() => ({}));
+  redirectIfSuspended(res.status, body?.detail);
   if (res.ok) {
     return {
       activated: !!body.ok,
