@@ -12,6 +12,7 @@ vi.mock("@/lib/api/retention", () => ({
 
 const pdfLoads = vi.fn();
 const pdfProps = vi.fn();
+const pdfThrows = { on: false };
 vi.mock("@/components/inbox/pdf-pages", () => {
   pdfLoads();
   return {
@@ -21,13 +22,17 @@ vi.mock("@/components/inbox/pdf-pages", () => {
       zoom: number;
       rotate: number;
       onLoaded: (n: number) => void;
-      onError: () => void;
+      onError: (error?: unknown) => void;
     }) => {
       pdfProps(p);
+      if (pdfThrows.on) throw new Error("pdf.js blew up");
       return (
         <div data-testid="pdf">
           <button onClick={() => p.onLoaded(5)}>loaded</button>
           <button onClick={() => p.onError()}>pdf-error</button>
+          <button onClick={() => p.onError({ status: 404, missing: true })}>
+            pdf-missing
+          </button>
           page {p.page} zoom {p.zoom} rot {p.rotate}
         </div>
       );
@@ -175,6 +180,35 @@ describe("OriginalViewer", () => {
     await click(btn("Retry"));
     expect(getOriginalUrl).toHaveBeenCalledTimes(2);
     expect(host.querySelector('[data-testid="pdf"]')).not.toBeNull();
+  });
+
+  it("a file the server no longer has says so, with no Retry", async () => {
+    getOriginalUrl.mockResolvedValue(ok("application/pdf"));
+    await renderViewer();
+    await click(btn("pdf-missing"));
+    expect(text()).toContain("The original file is no longer here.");
+    expect(btn("Retry")).toBeUndefined();
+    expect(host.querySelector('[data-testid="pdf"]')).toBeNull();
+  });
+
+  it("a throw inside the PDF renderer stays inside the viewer", async () => {
+    getOriginalUrl.mockResolvedValue(ok("application/pdf"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    pdfThrows.on = true;
+    try {
+      await renderViewer();
+      expect(text()).toContain("Couldn't load the original.");
+      expect(label("Original controls")).not.toBeNull();
+      pdfThrows.on = false;
+      getOriginalUrl.mockResolvedValue(
+        ok("application/pdf", { url: "https://r2.example/file?sig=2" })
+      );
+      await click(btn("Retry"));
+      expect(host.querySelector('[data-testid="pdf"]')).not.toBeNull();
+    } finally {
+      pdfThrows.on = false;
+      quiet.mockRestore();
+    }
   });
 
   it("shows the retention line", async () => {
