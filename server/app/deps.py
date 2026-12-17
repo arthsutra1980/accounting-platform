@@ -360,7 +360,8 @@ def extraction_unit_of_work(
         set_rls_context(session, org_id, company_id)
         yield extraction_job.JobRepos(repo.SqlDocumentRepo(session),
                                       repo.SqlCompanyRepo(session),
-                                      repo.SqlRetentionRepo(session))
+                                      repo.SqlRetentionRepo(session),
+                                      repo.SqlOrgRepo(session))
 
 
 def get_job_extractor() -> InvoiceExtractor:
@@ -410,10 +411,11 @@ def get_task_queue() -> TaskQueue:
 
 def requeue_stale_extractions(
         stale_after: timedelta = extraction_job.STALE_AFTER) -> int:
-    """Recover lost extraction jobs across all companies (``app.requeue_stale``).
+    """Recover lost extraction jobs across the companies of active orgs
+    (``app.requeue_stale``); a suspended org's work stays paused (plan 0023).
     Companies are identity-plane rows, so listing them needs no tenant."""
     with get_session_factory()() as session, session.begin():
-        companies = repo.SqlCompanyRepo(session).list_all()
+        companies = repo.SqlCompanyRepo(session).list_in_active_orgs()
     return extraction_job.requeue_stale_extractions(
         work=extraction_unit_of_work, companies=companies,
         queue=get_task_queue(), stale_after=stale_after)

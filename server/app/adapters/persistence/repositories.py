@@ -521,6 +521,12 @@ class SqlCompanyRepo:
         stmt = select(m.Company).order_by(m.Company.id)
         return [_company(c) for c in self._s.scalars(stmt)]
 
+    def list_in_active_orgs(self) -> List[dto.Company]:
+        stmt = (select(m.Company).join(
+            m.Organization, m.Organization.id == m.Company.org_id)
+            .where(m.Organization.status == "active").order_by(m.Company.id))
+        return [_company(c) for c in self._s.scalars(stmt)]
+
     def list_for_org(self, org_id: uuid.UUID) -> List[dto.Company]:
         stmt = (select(m.Company).where(m.Company.org_id == org_id)
                 .order_by(m.Company.name))

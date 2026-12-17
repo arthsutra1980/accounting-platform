@@ -10,7 +10,9 @@ from datetime import timedelta
 
 import pytest
 
+from _admin_helpers import committed
 from app import deps
+from app.adapters.persistence import repositories as repo
 from app.domain import document_status as ds
 from app.domain.config import COMPANY
 from app.ports.blob_storage import BlobStorageError
@@ -244,3 +246,32 @@ def test_status_machine_has_the_queue_states():
         with pytest.raises(ds.InvalidTransition):
             ds.after_review(unready)
         assert unready not in ds.sources_of(ds.BRIDGED)
+
+
+# --- a suspended org pauses OCR (plan 0023 AC4, F-C) ------------------------
+def _set_org(engine, org_id, suspended):
+    with committed(engine) as s:
+        orgs = repo.SqlOrgRepo(s)
+        if suspended:
+            orgs.suspend(uuid.UUID(org_id), by=None, reason="unpaid bill")
+        else:
+            orgs.reactivate(uuid.UUID(org_id))
+
+
+def test_a_suspended_org_pauses_ocr_until_reactivated(client, engine, tenant):
+    held, reader = _hold(client), _use(client, _Reader())
+    _send(client)
+    [(_name, payload)] = held.jobs
+    _set_org(engine, tenant[0], True)
+
+    deps.extract_document_job(payload)
+    row = _row(engine, tenant)
+    assert (row.status, row.extraction_attempts) == ("queued", 0)
+    assert reader.reads == 0
+    assert deps.requeue_stale_extractions(stale_after=timedelta(0)) == 0
+    assert len(held.jobs) == 1
+
+    _set_org(engine, tenant[0], False)
+    # the sweep uses the inline queue, so its job runs at once
+    assert deps.requeue_stale_extractions(stale_after=timedelta(0)) == 1
+    assert _row(engine, tenant).status == "extracted" and reader.reads == 1

@@ -29,11 +29,12 @@ from app.ports.blob_storage import BlobStorage
 from app.ports.company_repo import CompanyRepo
 from app.ports.document_repo import DocumentRepo
 from app.ports.invoice_extractor import InvoiceExtractor
+from app.ports.org_repo import OrgRepo
 from app.ports.retention_repo import RetentionRepo
 from app.ports.task_queue import (EXTRACT_DOCUMENT_JOB, MAX_RETRIES,
                                   ExtractDocumentPayload, TaskQueue)
 from app.services import (document_retention, document_storage,
-                          image_downscale)
+                          image_downscale, suspension)
 from app.services.extraction import (document_identity, extraction_payload,
                                      flag_duplicates, flag_stock_conflicts,
                                      process_file)
@@ -62,6 +63,7 @@ class JobRepos:
     docs: DocumentRepo
     companies: CompanyRepo
     retention: RetentionRepo
+    orgs: OrgRepo
 
 
 # Opens ONE transaction scoped (RLS) to the given org + company, commits on exit.
@@ -132,12 +134,17 @@ def run_extraction(payload: Mapping[str, Any], *, work: UnitOfWork,
                    image_limits: ImageLimits = ImageLimits()) -> None:
     """Handle one ``EXTRACT_DOCUMENT_JOB``. Delivering it again is harmless:
     only a ``queued`` document can be claimed. The bytes are found through the
-    tenant-scoped row, never through the payload's ``storage_ref``."""
+    tenant-scoped row, never through the payload's ``storage_ref``. While the
+    org is suspended the document stays ``queued``, unread (plan 0023 AC4)."""
     document_id = uuid.UUID(payload["document_id"])
     org_id = uuid.UUID(payload["org_id"])
     company_id = uuid.UUID(payload["company_id"])
 
     with work(org_id, company_id) as repos:
+        if suspension.is_org_suspended(repos.orgs.get(org_id)):
+            _log.info("extraction job paused: document %s belongs to a "
+                      "suspended organization", document_id)
+            return
         attempt = repos.docs.claim_extraction(document_id,
                                               company_id=company_id)
     if attempt is None:
@@ -290,7 +297,8 @@ def requeue_stale_extractions(*, work: UnitOfWork,
     """Recover jobs that were lost: documents ``processing`` (worker died) or
     ``queued`` (job never arrived) for ``stale_after`` are queued again, or
     marked ``failed`` once their attempts are used up. Goes company by company,
-    because RLS shows one tenant at a time. Returns how many were re-enqueued."""
+    because RLS shows one tenant at a time. Returns how many were re-enqueued.
+    The caller passes only companies of active orgs (plan 0023 AC4)."""
     requeued = 0
     for company in companies:
         again: List[dto.Document] = []
