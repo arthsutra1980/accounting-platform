@@ -97,14 +97,14 @@ describe("storage settings", () => {
 describe("company limits", () => {
   async function openDialog() {
     await mount(<StorageScreen />);
-    await click(button("▸ Sunrise"));
+    await click(button("Show companies"));
     await click(button("Change limit", $('[data-company="c1"]')!));
   }
 
   it("lists usage, retention and the limit's source once expanded", async () => {
     await mount(<StorageScreen />);
     expect($('[data-company="c1"]')).toBeNull();
-    await click(button("▸ Sunrise"));
+    await click(button("Show companies"));
     const row = $('[data-company="c1"]')!.textContent!;
     expect(row).toContain("8 years retention");
     expect(row).toContain("4 GB of 5 GB · 80%");

@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { ArrowUpRight, ScrollText, Terminal } from "lucide-react";
 
 import {
+  EmptyState,
   PageTitle,
   Pager,
   bodyRow,
@@ -20,8 +22,10 @@ import * as api from "@/lib/api/admin";
 
 const TARGETS = ["user", "org", "company", "document", "platform"];
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const time = (iso: string) =>
+  new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 /** The picked days in the viewer's own time zone, both ends included. */
 const dayStart = (d: string) => (d ? new Date(`${d}T00:00:00`).toISOString() : "");
@@ -33,6 +37,14 @@ const targetHref = (a: api.AuditItem) =>
     : a.target_type === "org"
       ? `/admin/orgs/${a.target_id}`
       : null;
+
+/** "org.suspend" → tone by verb, so suspensions stand out in the log. */
+const actionTone = (action: string) =>
+  /suspend|revoke/.test(action)
+    ? "bg-danger-bg text-danger-fg"
+    : /reactivate|grant/.test(action)
+      ? "bg-success-bg text-success-fg"
+      : "bg-surface-muted text-fg";
 
 const change = (a: api.AuditItem) =>
   [a.before_json, a.after_json]
@@ -88,9 +100,12 @@ export function AuditLog() {
 
   return (
     <>
-      <PageTitle title="Audit" />
+      <PageTitle
+        title="Audit log"
+        description="Every action taken from this console or the admin command line: who did it, to what, and why."
+      />
       <form
-        className="flex flex-wrap items-end gap-2"
+        className="flex flex-wrap items-end gap-2 rounded-[var(--radius)] border border-border bg-surface p-3 shadow-[var(--shadow-card)]"
         onSubmit={(e) => {
           e.preventDefault();
           apply(e.currentTarget);
@@ -118,42 +133,80 @@ export function AuditLog() {
             <table className="w-full text-[13px]">
               <thead>
                 <tr className={headRow}>
-                  <th className={th}>When</th>
-                  <th className={th}>Actor</th>
+                  <th className={th}>When · by</th>
                   <th className={th}>Action</th>
                   <th className={th}>Target</th>
-                  <th className={th}>Reason</th>
-                  <th className={th}>Change</th>
+                  <th className={th}>Details</th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-muted">
-                      No matching entries.
-                    </td>
-                  </tr>
+                  <EmptyState
+                    colSpan={4}
+                    icon={ScrollText}
+                    title="No matching entries."
+                    hint="Widen the dates or clear a filter."
+                  />
                 )}
                 {data.items.map((a) => {
                   const href = targetHref(a);
-                  const target = `${a.target_type} ${a.target_id}`;
+                  const target = `${a.target_type} ${a.target_id.slice(0, 8)}…`;
                   return (
                     <tr key={a.id} className={bodyRow}>
-                      <td className={`${td} whitespace-nowrap`}>{when(a.created_at)}</td>
-                      <td className={td}>{a.actor_label}</td>
-                      <td className={td}>{a.action}</td>
-                      <td className={`${td} break-all`}>
+                      <td className={`${td} max-w-[13rem]`}>
+                        <div className="whitespace-nowrap">
+                          {day(a.created_at)}{" "}
+                          <span className="text-muted">{time(a.created_at)}</span>
+                        </div>
+                        <div className="truncate text-[12px] text-muted" title={a.actor_label}>
+                          {a.actor_label === "cli" ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Terminal className="size-3" /> Command line
+                            </span>
+                          ) : (
+                            <>by {a.actor_label}</>
+                          )}
+                        </div>
+                      </td>
+                      <td className={td}>
+                        <span
+                          className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-medium ${actionTone(a.action)}`}
+                        >
+                          {a.action}
+                        </span>
+                      </td>
+                      <td className={td}>
                         {href ? (
-                          <Link href={href} className="text-brand hover:underline">
-                            {target}
+                          <Link
+                            href={href}
+                            title={a.target_id}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface px-2 py-1 text-[12px] font-medium text-fg transition-colors hover:border-brand/40 hover:bg-brand-subtle/40"
+                          >
+                            <span className="capitalize">{target}</span>
+                            <ArrowUpRight className="size-3.5 text-muted" />
                           </Link>
                         ) : (
-                          target
+                          <span title={a.target_id} className="whitespace-nowrap capitalize text-muted">
+                            {target}
+                          </span>
                         )}
                       </td>
-                      <td className={`${td} break-words`}>{a.reason ?? "—"}</td>
-                      <td className={`${td} break-all font-mono text-[11.5px] text-muted`}>
-                        {change(a) || "—"}
+                      <td className={`${td} min-w-[11rem] max-w-[24rem]`}>
+                        {a.reason ? (
+                          <p className="break-words">{a.reason}</p>
+                        ) : (
+                          <p className="text-muted">No reason given</p>
+                        )}
+                        {change(a) && (
+                          <details className="mt-1 text-[12px]">
+                            <summary className="cursor-pointer select-none text-muted hover:text-fg">
+                              Show change
+                            </summary>
+                            <code className="mt-1 block break-all rounded-md bg-surface-2 px-2 py-1.5 font-mono text-[11px] text-muted">
+                              {change(a)}
+                            </code>
+                          </details>
+                        )}
                       </td>
                     </tr>
                   );
