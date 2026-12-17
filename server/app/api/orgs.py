@@ -97,6 +97,7 @@ def create_company(org_id: uuid.UUID, session: Session,
                    db=Depends(get_db),
                    companies=Depends(get_company_repo),
                    memberships=Depends(get_membership_repo),
+                   orgs=Depends(get_org_repo),
                    store=Depends(get_session_store),
                    group_repo=Depends(get_account_group_repo),
                    ledger_repo=Depends(get_ledger_repo),
@@ -112,7 +113,8 @@ def create_company(org_id: uuid.UUID, session: Session,
 
     The body is taken as a raw object (like K2) so every rule of plan 0020 AC1,
     unknown keys included, answers a 422 with a string ``detail``."""
-    assert_org_permission(memberships=memberships, session=session, org_id=org_id,
+    assert_org_permission(memberships=memberships, orgs=orgs,
+                          session=session, org_id=org_id,
                           permission=authz.COMPANIES_CREATE)
     try:
         data = company_service.clean_new_company(body)
@@ -153,7 +155,8 @@ def create_invitation(org_id: uuid.UUID, body: InviteIn, session: Session,
                       companies=Depends(get_company_repo),
                       email_sender=Depends(get_email_sender),
                       settings=Depends(get_settings)):
-    assert_org_permission(memberships=memberships, session=session, org_id=org_id,
+    assert_org_permission(memberships=memberships, orgs=orgs,
+                          session=session, org_id=org_id,
                           permission=authz.USERS_MANAGE)
     # mode="json" serialises company_id UUIDs to strings for the JSONB column.
     grants = [g.model_dump(mode="json") for g in body.grants]
@@ -179,8 +182,10 @@ def create_invitation(org_id: uuid.UUID, body: InviteIn, session: Session,
 @router.get("/orgs/{org_id}/invitations")
 def list_invitations(org_id: uuid.UUID, session: Session,
                      invitations=Depends(get_invitation_repo),
-                     memberships=Depends(get_membership_repo)):
-    assert_org_permission(memberships=memberships, session=session, org_id=org_id,
+                     memberships=Depends(get_membership_repo),
+                     orgs=Depends(get_org_repo)):
+    assert_org_permission(memberships=memberships, orgs=orgs,
+                          session=session, org_id=org_id,
                           permission=authz.USERS_MANAGE)
     return {"invitations": [invitation_dict(i)
                             for i in invitations.list_for_org(org_id)]}
@@ -195,7 +200,8 @@ def resend_invite(org_id: uuid.UUID, invitation_id: uuid.UUID, session: Session,
                   companies=Depends(get_company_repo),
                   email_sender=Depends(get_email_sender),
                   settings=Depends(get_settings)):
-    assert_org_permission(memberships=memberships, session=session, org_id=org_id,
+    assert_org_permission(memberships=memberships, orgs=orgs,
+                          session=session, org_id=org_id,
                           permission=authz.USERS_MANAGE)
     inv = invitations.get(invitation_id)
     if inv is None or inv.org_id != org_id:
@@ -213,8 +219,10 @@ def resend_invite(org_id: uuid.UUID, invitation_id: uuid.UUID, session: Session,
 @router.get("/orgs/{org_id}/users")
 def list_users(org_id: uuid.UUID, session: Session,
                memberships=Depends(get_membership_repo),
+               orgs=Depends(get_org_repo),
                users=Depends(get_user_repo)):
-    assert_org_permission(memberships=memberships, session=session, org_id=org_id,
+    assert_org_permission(memberships=memberships, orgs=orgs,
+                          session=session, org_id=org_id,
                           permission=authz.USERS_MANAGE)
     mems = memberships.list_for_org(org_id)
     cache: dict = {}
@@ -235,11 +243,13 @@ def list_users(org_id: uuid.UUID, session: Session,
 @router.patch("/orgs/{org_id}/users")
 def manage_user(org_id: uuid.UUID, body: ManageUserIn, session: Session,
                 memberships=Depends(get_membership_repo),
+                orgs=Depends(get_org_repo),
                 store=Depends(get_session_store)):
     """Reassign a membership's role/company, or **revoke** it (soft-deactivate +
     destroy the user's sessions → access lost on their next request; authored
     records are retained)."""
-    assert_org_permission(memberships=memberships, session=session, org_id=org_id,
+    assert_org_permission(memberships=memberships, orgs=orgs,
+                          session=session, org_id=org_id,
                           permission=authz.USERS_MANAGE)
     mem = memberships.get(body.membership_id)
     if mem is None or mem.org_id != org_id:

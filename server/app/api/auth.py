@@ -167,14 +167,20 @@ def callback(request: Request, code: Optional[str] = None,
     member_of = [m.org_id for m in mems if m.status == "active"]
     suspended = {oid for oid in set(member_of)
                  if suspension.is_org_suspended(orgs.get(oid))}
-    if member_of and suspended.issuperset(member_of):
+    # A platform admin with no org left to open signs in without one and goes to
+    # the admin area, else suspending their org would lock them out (AC2a).
+    no_open_org = suspended.issuperset(member_of)
+    if member_of and no_open_org and not user.is_platform_admin:
         return _blocked_redirect(settings, error="org_suspended", kind="org",
                                  target_id=member_of[0])
     org_id, company_id = pick_active_context(mems, suspended)
     session = store.create(user_id=user.id, active_org_id=org_id,
                            active_company_id=company_id)
 
-    resp = RedirectResponse(settings.app_base_url, status_code=307)
+    target = (f"{settings.app_base_url.rstrip('/')}/admin"
+              if user.is_platform_admin and no_open_org
+              else settings.app_base_url)
+    resp = RedirectResponse(target, status_code=307)
     set_session_cookie(resp, settings, session.session_id)
     clear_oauth_cookie(resp, settings)
     return resp

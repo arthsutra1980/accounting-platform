@@ -120,11 +120,23 @@ def tenant_context(db=Depends(get_db),
     return session
 
 
-def assert_org_permission(*, memberships, session: SessionData, org_id,
+def assert_org_not_suspended(*, orgs, org_id) -> None:
+    """403 for a suspended (path) org. The access gate only looks at the
+    session's *active* org, so every route that addresses an org by id calls
+    this (plan 0023 AC2a). Platform admin routes are exempt."""
+    org = orgs.get(org_id)
+    if suspension.is_org_suspended(org):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {
+            "code": suspension.ORG_CODE,
+            "message": suspension.org_message(org.name)})
+
+
+def assert_org_permission(*, memberships, orgs, session: SessionData, org_id,
                           permission: str, active_company_id=None) -> None:
     """Enforce ``permission`` for the caller in a specific (path) org, regardless
     of the session's active org — used by org-management routes that address an
-    org by id. Raises 403 if the caller lacks it."""
+    org by id. Raises 403 if the org is suspended or the caller lacks it."""
+    assert_org_not_suspended(orgs=orgs, org_id=org_id)
     mems = memberships.list_for_user_in_org(session.user_id, org_id)
     if permission not in permissions_for(mems, active_company_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")

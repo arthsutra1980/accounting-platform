@@ -85,6 +85,12 @@ memberships in suspended orgs are skipped when picking the active context, `/aut
 orgs out, and switching into one is **403** `org_suspended`. Signing in never changes a `suspended`
 or `disabled` status.
 
+The gate only looks at the *active* org, so every route that names an org in its path
+(`/orgs/{org_id}/…`) also refuses a suspended one with **403** `{code: "org_suspended", message}`
+(`assert_org_permission` / `assert_org_not_suspended`). Admin routes are exempt. A platform admin
+whose orgs are all suspended (or who has none) is not refused at login: they get a session with no
+active org and are redirected to `/admin`.
+
 The suspended person sees the reason, but it never travels in a URL: `notice` is an opaque
 15-minute token (the signed-link signer with its own derived key), and
 `GET /auth/suspension-notice?token=…` reads the reason live.

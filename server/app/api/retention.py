@@ -24,8 +24,9 @@ from app.services import authz, retention_settings
 from app.services.authz import permissions_for
 
 from .company import _active_company
-from .security import (assert_org_permission, get_current_session,
-                        require_permission, tenant_context)
+from .security import (assert_org_not_suspended, assert_org_permission,
+                        get_current_session, require_permission,
+                        tenant_context)
 
 router = APIRouter(prefix="/api/v1", tags=["retention"])
 
@@ -38,8 +39,8 @@ def _can_edit(memberships, session: SessionData, org_id) -> bool:
     return authz.RETENTION_MANAGE in permissions_for(mems, None)
 
 
-def _require_manage(memberships, session: SessionData, org_id) -> None:
-    assert_org_permission(memberships=memberships, session=session,
+def _require_manage(memberships, orgs, session: SessionData, org_id) -> None:
+    assert_org_permission(memberships=memberships, orgs=orgs, session=session,
                           org_id=org_id, permission=authz.RETENTION_MANAGE)
 
 
@@ -74,11 +75,12 @@ def preview_company_retention(
         session: Ctx, body: Any = Body(...),
         companies=Depends(get_company_repo),
         memberships=Depends(get_membership_repo),
+        orgs=Depends(get_org_repo),
         retention=Depends(get_retention_repo)):
     """AC4: what choosing ``years`` (null = the organization default) would do.
     Read-only."""
     c = _active_company(session, companies)
-    _require_manage(memberships, session, c.org_id)
+    _require_manage(memberships, orgs, session, c.org_id)
     try:
         years, _ = retention_settings.parse_body(
             body, allow_null=True, allow_confirm=False)
@@ -97,11 +99,12 @@ def patch_company_retention(
         session: Ctx, body: Any = Body(...),
         companies=Depends(get_company_repo),
         memberships=Depends(get_membership_repo),
+        orgs=Depends(get_org_repo),
         retention=Depends(get_retention_repo),
         audit_repo=Depends(get_audit_log_repo)):
     """AC5: set the company's own years (null = follow the organization)."""
     c = _active_company(session, companies)
-    _require_manage(memberships, session, c.org_id)
+    _require_manage(memberships, orgs, session, c.org_id)
     try:
         years, confirm = retention_settings.parse_body(
             body, allow_null=True, allow_confirm=True)
@@ -129,6 +132,7 @@ def get_org_retention(org_id: uuid.UUID, session: Session,
                       orgs=Depends(get_org_repo),
                       retention=Depends(get_retention_repo)):
     """AC6: the org default; any active member of the org may read it."""
+    assert_org_not_suspended(orgs=orgs, org_id=org_id)
     mems = memberships.list_for_user_in_org(session.user_id, org_id)
     if not any(m.status == "active" for m in mems):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
@@ -146,7 +150,7 @@ def preview_org_retention(org_id: uuid.UUID, session: Session,
                           retention=Depends(get_retention_repo)):
     """AC6 preview: ``eligible_count`` is summed over the companies that follow
     the organization default."""
-    _require_manage(memberships, session, org_id)
+    _require_manage(memberships, orgs, session, org_id)
     try:
         years, _ = retention_settings.parse_body(
             body, allow_null=False, allow_confirm=False)
@@ -171,7 +175,7 @@ def patch_org_retention(org_id: uuid.UUID, session: Session,
                         audit_repo=Depends(get_audit_log_repo)):
     """AC6: set the organization default; the companies that follow it are
     recomputed and one audit row is written per company of the org."""
-    _require_manage(memberships, session, org_id)
+    _require_manage(memberships, orgs, session, org_id)
     try:
         years, confirm = retention_settings.parse_body(
             body, allow_null=False, allow_confirm=True)
