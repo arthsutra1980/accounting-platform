@@ -6,9 +6,12 @@
  */
 import { Fragment, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, HardDrive, Pencil, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 
 import {
+  Avatar,
+  EmptyState,
   PageTitle,
   Pager,
   bodyRow,
@@ -60,7 +63,10 @@ export function StorageScreen() {
 
   return (
     <>
-      <PageTitle title="Storage" />
+      <PageTitle
+        title="Storage"
+        description="Stored invoice originals per organization and company. Companies follow the platform default limit unless you give them their own."
+      />
       {settings.isPending && <Skeleton className="h-36 w-full" />}
       {settings.data && <SettingsCard settings={settings.data} />}
       {usage.isPending && <Skeleton className="h-40 w-full" />}
@@ -74,36 +80,50 @@ export function StorageScreen() {
                   <th className={th}>Companies</th>
                   <th className={th}>Documents</th>
                   <th className={th}>Used</th>
+                  <th className={`${th} text-right`}>
+                    <span className="sr-only">Expand</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="px-4 py-10 text-center text-muted">
-                      No organizations yet.
-                    </td>
-                  </tr>
+                  <EmptyState colSpan={5} icon={HardDrive} title="No organizations yet." />
                 )}
                 {data.items.map((o) => (
                   <Fragment key={o.org_id}>
-                    <tr className={bodyRow}>
+                    <tr
+                      className={cn(bodyRow, "cursor-pointer transition-colors hover:bg-brand-subtle/40")}
+                      onClick={(e) => {
+                        if (!(e.target as HTMLElement).closest("button")) toggle(o.org_id);
+                      }}
+                    >
                       <td className={td}>
-                        <button
-                          type="button"
-                          aria-expanded={open.has(o.org_id)}
-                          onClick={() => toggle(o.org_id)}
-                          className="text-left font-medium text-brand hover:underline"
-                        >
-                          {open.has(o.org_id) ? "▾" : "▸"} {o.name}
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <Avatar name={o.name} kind="org" />
+                          <span className="font-medium">{o.name}</span>
+                        </div>
                       </td>
                       <td className={td}>{o.companies.length}</td>
                       <td className={td}>{o.documents_stored}</td>
-                      <td className={td}>{formatBytes(o.used_bytes)}</td>
+                      <td className={`${td} font-medium`}>{formatBytes(o.used_bytes)}</td>
+                      <td className={`${td} text-right`}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          aria-expanded={open.has(o.org_id)}
+                          aria-label={`${o.name} companies`}
+                          onClick={() => toggle(o.org_id)}
+                        >
+                          {open.has(o.org_id) ? "Hide companies" : "Show companies"}
+                          <ChevronRight
+                            className={cn("size-4 transition-transform", open.has(o.org_id) && "rotate-90")}
+                          />
+                        </Button>
+                      </td>
                     </tr>
                     {open.has(o.org_id) && (
                       <tr className={bodyRow}>
-                        <td colSpan={4} className="bg-surface-2 px-4 py-2">
+                        <td colSpan={5} className="bg-surface-2/70 px-4 py-2">
                           {o.companies.length === 0 ? (
                             <p className="py-2 text-muted">No companies.</p>
                           ) : (
@@ -174,10 +194,18 @@ function CompanyRow({
           </div>
         )}
       </div>
-      <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-muted">
+      <span
+        className={cn(
+          "rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
+          c.limit_source === "company_custom" || c.limit_source === "company_unlimited"
+            ? "bg-brand-subtle text-brand-subtle-fg"
+            : "bg-surface-muted text-muted"
+        )}
+      >
         {SOURCE[c.limit_source]}
       </span>
       <Button size="sm" variant="outline" onClick={() => onChange(c)}>
+        <Pencil className="size-3.5" />
         Change limit
       </Button>
     </li>
@@ -188,9 +216,14 @@ function SettingsCard({ settings }: { settings: api.StorageSettings }) {
   const [editing, setEditing] = useState(false);
   return (
     <Panel
-      title="Storage settings"
+      title={
+        <span className="inline-flex items-center gap-2">
+          <Settings2 className="size-4 text-brand" /> Storage settings
+        </span>
+      }
       aside={
         <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+          <Pencil className="size-3.5" />
           Edit
         </Button>
       }

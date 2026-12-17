@@ -3,9 +3,11 @@
 /** Plan 0023 AC7 Phase B: stuck and failed OCR jobs across tenants. */
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, FileText, RotateCw } from "lucide-react";
 import { toast } from "sonner";
 
 import {
+  EmptyState,
   PageTitle,
   Status,
   bodyRow,
@@ -74,7 +76,10 @@ export function Jobs() {
 
   return (
     <>
-      <PageTitle title="Jobs">
+      <PageTitle
+        title="Jobs"
+        description="Invoice reads that are stuck or have used up their attempts, across every organization. Re-queue one to read it again."
+      >
         <div className="flex flex-wrap gap-2">
           <select
             name="state"
@@ -121,23 +126,28 @@ export function Jobs() {
                 <th className={th}>Status</th>
                 <th className={th}>Attempts</th>
                 <th className={th}>Idle</th>
-                <th className={th}>Last error</th>
-                <th className={th}>
-                  <span className="sr-only">Actions</span>
-                </th>
+                <th className={`${th} text-right`}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {data.items.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-muted">
-                    No stuck or failed jobs match.
-                  </td>
-                </tr>
+                <EmptyState
+                  colSpan={6}
+                  icon={CheckCircle2}
+                  title="No stuck or failed jobs match."
+                  hint="Every invoice read is either done or still within its retries."
+                />
               )}
               {data.items.map((j) => (
                 <tr key={j.document_id} className={bodyRow}>
-                  <td className={`${td} break-all font-medium`}>{j.filename}</td>
+                  <td className={td}>
+                    <span className="flex items-center gap-2 font-medium">
+                      <FileText className="size-4 shrink-0 text-muted-2" />
+                      <span className="max-w-[16rem] truncate" title={j.filename}>
+                        {j.filename}
+                      </span>
+                    </span>
+                  </td>
                   <td className={td}>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {j.org_name}
@@ -145,13 +155,20 @@ export function Jobs() {
                     </div>
                     <div className="text-[12px] text-muted">{j.company_name}</div>
                   </td>
-                  <td className={`${td} capitalize`}>{j.status}</td>
-                  <td className={td}>{j.extraction_attempts}</td>
-                  <td className={td}>{idle(j.idle_for_seconds)}</td>
-                  <td className={td}>{j.last_error_code ?? "—"}</td>
                   <td className={td}>
-                    {j.org_status !== "suspended" && (
+                    <Status status={j.status} />
+                    {j.last_error_code && (
+                      <div className="mt-1 font-mono text-[11px] text-muted">{j.last_error_code}</div>
+                    )}
+                  </td>
+                  <td className={td}>{j.extraction_attempts}</td>
+                  <td className={`${td} whitespace-nowrap`}>{idle(j.idle_for_seconds)}</td>
+                  <td className={`${td} whitespace-nowrap text-right`}>
+                    {j.org_status === "suspended" ? (
+                      <span className="text-[12px] text-muted">Org suspended</span>
+                    ) : (
                       <Button size="sm" variant="outline" onClick={() => setConfirm(j)}>
+                        <RotateCw className="size-4" />
                         Re-queue
                       </Button>
                     )}

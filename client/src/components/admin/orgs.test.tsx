@@ -15,6 +15,8 @@ vi.mock("@/lib/api/admin", async (original) => ({
   reactivateOrg: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 const m = vi.mocked;
 const ORG: api.AdminOrgDetail = {
@@ -57,9 +59,29 @@ beforeEach(() => {
 afterEach(unmount);
 
 describe("OrgList", () => {
+  it("opens an org from its row, but not when a row button is clicked", async () => {
+    await mount(<OrgList />);
+    await click($("tbody tr td"));
+    expect(push).toHaveBeenCalledWith("/admin/orgs/o1");
+    push.mockClear();
+    await click(button("Suspend", $("tbody tr")!));
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("suspends straight from the list, with the impact and a reason", async () => {
+    m(api.suspendOrg).mockResolvedValue(SUSPENDED);
+    await mount(<OrgList />);
+    await click(button("Suspend", $("tbody tr")!));
+    expect(dialog().textContent).toContain("2 members will be signed out, OCR paused.");
+    await type(field<HTMLInputElement>("reason"), "unpaid invoices");
+    await click(confirmButton("Suspend organization"));
+    expect(api.suspendOrg).toHaveBeenCalledWith("o1", "unpaid invoices");
+  });
+
   it("searches and filters by status", async () => {
     await mount(<OrgList />);
-    expect($('a[href="/admin/orgs/o1"]')!.textContent).toBe("Sunrise");
+    expect($("tbody tr")!.textContent).toContain("Sunrise");
+    expect($('a[href="/admin/orgs/o1"]')!.textContent).toBe("View");
     await type(field<HTMLInputElement>("q"), " sun ");
     await submit($("form"));
     expect(api.listOrgs).toHaveBeenLastCalledWith({ q: "sun", status: "", page: 1 });

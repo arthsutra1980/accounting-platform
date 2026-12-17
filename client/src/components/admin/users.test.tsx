@@ -16,6 +16,8 @@ vi.mock("@/lib/api/admin", async (original) => ({
   endUserSessions: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 const m = vi.mocked;
 const membership = (org_id: string): api.AdminUserMembership => ({
@@ -58,6 +60,32 @@ beforeEach(() => {
 afterEach(unmount);
 
 describe("UserList", () => {
+  it("has View and Suspend on each row; the row itself opens the user", async () => {
+    await mount(<UserList />);
+    const row = $("tbody tr")!;
+    expect(row.querySelector('a[href="/admin/users/u1"]')!.textContent).toBe("View");
+    await click(row.querySelector("td"));
+    expect(push).toHaveBeenCalledWith("/admin/users/u1");
+    m(api.suspendUser).mockResolvedValue(SUSPENDED);
+    await click(button("Suspend", row));
+    expect(dialog().textContent).toContain("2 orgs. All their sessions end now.");
+    await type(field<HTMLInputElement>("reason"), "fraud report");
+    await click(confirmButton("Suspend user"));
+    expect(api.suspendUser).toHaveBeenCalledWith("u1", "fraud report");
+  });
+
+  it("offers no Suspend for a platform admin", async () => {
+    m(api.listUsers).mockResolvedValue({
+      items: [{ ...USER, is_platform_admin: true }],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    await mount(<UserList />);
+    expect(button("Suspend", $("tbody tr")!)).toBeUndefined();
+    expect($("tbody tr")!.textContent).toContain("Platform admin");
+  });
+
   it("searches, filters and pages; a new filter goes back to page 1", async () => {
     await mount(<UserList />);
     await click(button("Next"));

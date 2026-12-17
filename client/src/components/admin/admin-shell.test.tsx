@@ -51,7 +51,8 @@ const shell = () =>
 describe("AdminShell", () => {
   it("shows the header band and the screen to a platform admin", async () => {
     await shell();
-    expect(host.textContent).toContain("Platform admin — all organizations");
+    expect(host.textContent).toContain("Admin console");
+    expect(host.textContent).toContain("All organizations");
     expect(host.textContent).toContain("Back to app");
     expect(host.textContent).toContain("secret screen");
   });
