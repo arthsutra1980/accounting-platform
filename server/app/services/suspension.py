@@ -74,7 +74,7 @@ class SuspensionConflict(Exception):
         self.code = code
 
 
-def _required_reason(reason: Optional[str]) -> str:
+def required_reason(reason: Optional[str]) -> str:
     text = (reason or "").strip()
     if not REASON_MIN <= len(text) <= REASON_MAX:
         raise InvalidReason(f"Give a reason of {REASON_MIN} to {REASON_MAX} "
@@ -115,7 +115,7 @@ def suspend_user(*, users: UserRepo, audit: PlatformAuditRepo,
         raise SuspensionConflict("target_is_platform_admin")
     if is_user_blocked(user):
         raise SuspensionConflict("already_suspended")
-    text = _required_reason(reason)
+    text = required_reason(reason)
     done = users.suspend(user.id, by=actor.user_id, reason=text)
     audit.record(actor_user_id=actor.user_id, actor_label=actor.label,
                  action="user.suspend", target_type="user", target_id=user.id,
@@ -165,7 +165,7 @@ def suspend_org(*, orgs: OrgRepo, memberships: MembershipRepo,
     org = _org(orgs, target_id)
     if is_org_suspended(org):
         raise SuspensionConflict("already_suspended")
-    text = _required_reason(reason)
+    text = required_reason(reason)
     members = {m.user_id for m in memberships.list_for_org(org.id)}
     done = orgs.suspend(org.id, by=actor.user_id, reason=text)
     audit.record(actor_user_id=actor.user_id, actor_label=actor.label,

@@ -83,7 +83,9 @@ def _company(c: m.Company) -> dto.Company:
         pincode=c.pincode, stock_enabled=c.stock_enabled, fy_start=c.fy_start,
         created_at=c.created_at,
         gst_filing_frequency=c.gst_filing_frequency or "monthly",
-        document_retention_years=c.document_retention_years)
+        document_retention_years=c.document_retention_years,
+        storage_limit_mode=c.storage_limit_mode or "default",
+        storage_limit_bytes=c.storage_limit_bytes)
 
 
 def _user(u: m.User) -> dto.User:
@@ -521,6 +523,14 @@ class SqlCompanyRepo:
         stmt = select(m.Company).order_by(m.Company.id)
         return [_company(c) for c in self._s.scalars(stmt)]
 
+    def set_storage_limit(self, company_id: uuid.UUID, *, mode: str,
+                          limit_bytes: Optional[int]) -> dto.Company:
+        c = self._s.get(m.Company, company_id)
+        c.storage_limit_mode = mode
+        c.storage_limit_bytes = limit_bytes
+        self._s.flush()
+        return _company(c)
+
     def list_in_active_orgs(self) -> List[dto.Company]:
         stmt = (select(m.Company).join(
             m.Organization, m.Organization.id == m.Company.org_id)
@@ -944,6 +954,19 @@ class SqlDocumentRepo:
                 .order_by(m.Document.created_at, m.Document.id)
                 .with_for_update(skip_locked=True, key_share=True))
         return [_document(d) for d in self._s.scalars(stmt)]
+
+    def storage_usage(self, company_id: uuid.UUID) -> Tuple[int, int]:
+        used, count = self._s.execute(
+            select(func.coalesce(func.sum(m.Document.byte_size), 0),
+                   func.count())
+            .where(m.Document.company_id == company_id,
+                   m.Document.storage_ref.is_not(None),
+                   m.Document.original_deleted_at.is_(None))).one()
+        return int(used), count
+
+    def lock_storage(self, company_id: uuid.UUID) -> None:
+        self._s.execute(select(func.pg_advisory_xact_lock(
+            func.hashtextextended(f"storage:{company_id}", 0))))
 
     def list_jobs(self, company_id: uuid.UUID, *, stuck: bool, failed: bool,
                   stale_after: timedelta, limit: int
@@ -2568,3 +2591,25 @@ class SqlRetentionRepo:
             .values(storage_ref=None, original_deleted_at=at,
                     updated_at=m.Document.updated_at)
             .execution_options(synchronize_session="fetch"))
+
+
+class SqlPlatformSettingsRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, key: str) -> Optional[dto.PlatformSetting]:
+        row = self._s.get(m.PlatformSetting, key)
+        return None if row is None else dto.PlatformSetting(
+            key=row.key, value=row.value, updated_at=row.updated_at,
+            updated_by=row.updated_by)
+
+    def set(self, key: str, value: dict,
+            actor: Optional[uuid.UUID]) -> dto.PlatformSetting:
+        row = self._s.get(m.PlatformSetting, key)
+        if row is None:
+            row = m.PlatformSetting(key=key)
+            self._s.add(row)
+        row.value, row.updated_by, row.updated_at = value, actor, func.now()
+        self._s.flush()
+        self._s.refresh(row)
+        return self.get(key)

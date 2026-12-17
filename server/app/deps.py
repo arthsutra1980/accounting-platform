@@ -67,6 +67,7 @@ from .ports.session_store import SessionStore
 from .ports.stock_group_repo import StockGroupRepo
 from .ports.stock_mapping_repo import StockMappingRepo
 from .ports.stock_repo import StockRepo
+from .ports.platform_settings_repo import PlatformSettingsRepo
 from .ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
@@ -177,6 +178,10 @@ def get_admin_read_repo(db=Depends(get_db)) -> AdminReadRepo:
 
 def get_platform_audit_repo(db=Depends(get_db)) -> PlatformAuditRepo:
     return repo.SqlPlatformAuditRepo(db)
+
+
+def get_platform_settings_repo(db=Depends(get_db)) -> PlatformSettingsRepo:
+    return repo.SqlPlatformSettingsRepo(db)
 
 
 def get_org_repo(db=Depends(get_db)) -> OrgRepo:

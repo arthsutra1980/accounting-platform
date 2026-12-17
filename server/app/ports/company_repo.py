@@ -42,3 +42,8 @@ class CompanyRepo(Protocol):
     def update(self, company_id: uuid.UUID, data: Dict) -> Optional[Company]:
         """Edit a company; raises ``DuplicateGSTIN`` on a clash. None if absent."""
         ...
+
+    def set_storage_limit(self, company_id: uuid.UUID, *, mode: str,
+                          limit_bytes: Optional[int]) -> Company:
+        """``limit_bytes`` is set only for mode ``custom`` (plan 0023 AC8)."""
+        ...

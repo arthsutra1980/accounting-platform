@@ -48,6 +48,8 @@ class Company:
     created_at: Optional[datetime] = None
     gst_filing_frequency: str = "monthly"
     document_retention_years: Optional[int] = None   # None = follow the org
+    storage_limit_mode: str = "default"         # default | custom | unlimited
+    storage_limit_bytes: Optional[int] = None   # set only when custom
 
 
 @dataclass(frozen=True)
@@ -401,3 +403,11 @@ class Document:
     retain_until: Optional[date] = None
     retention_class: Optional[str] = None
     original_deleted_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class PlatformSetting:
+    key: str
+    value: dict
+    updated_at: datetime
+    updated_by: Optional[uuid.UUID]

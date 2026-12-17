@@ -117,6 +117,13 @@ class Company(TimestampMixin, Base):
         CheckConstraint("document_retention_years IS NULL OR "
                         "document_retention_years IN (8, 10, 12)",
                         name="document_retention_years"),
+        # per-company storage limit, plan 0023 AC8
+        CheckConstraint(
+            "storage_limit_mode IN ('default', 'custom', 'unlimited')",
+            name="storage_limit_mode"),
+        CheckConstraint(
+            "(storage_limit_mode = 'custom') = "
+            "(storage_limit_bytes IS NOT NULL)", name="storage_limit_bytes"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -138,6 +145,10 @@ class Company(TimestampMixin, Base):
                                         server_default=text("''"))
     stock_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true"))
+    # only a platform admin changes these (services.storage_quota)
+    storage_limit_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'default'"))
+    storage_limit_bytes: Mapped[Optional[int]] = mapped_column(BigInteger)
     fy_start: Mapped[Optional[date]] = mapped_column(Date)
     # GST return periods offered: monthly | quarterly (QRMP) — plan 0018 C1.
     gst_filing_frequency: Mapped[str] = mapped_column(
@@ -264,6 +275,20 @@ class UserInvitation(TimestampMixin, Base):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
     organization: Mapped["Organization"] = relationship(back_populates="invitations")
+
+
+class PlatformSetting(Base):
+    """A platform-wide setting edited by a platform admin (plan 0023 AC8).
+    Identity plane, no RLS."""
+
+    __tablename__ = "platform_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
 
 class PlatformAuditLog(Base):

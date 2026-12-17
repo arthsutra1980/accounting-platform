@@ -2,8 +2,8 @@
 
 Every route sits behind ``require_platform_admin`` (the flag is read from the DB
 on each request). No route uses ``tenant_context``. Most are identity plane only;
-the jobs routes reach documents one company at a time under that company's RLS
-context (never a bypass). Granting admin is CLI-only — there is no route for it.
+the jobs and storage routes reach documents one company at a time under that
+company's RLS context (never a bypass). Granting admin is CLI-only — there is no route for it.
 """
 from __future__ import annotations
 
@@ -12,17 +12,19 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from app.adapters.persistence.db import set_rls_context
 from app.deps import (get_admin_read_repo, get_company_repo, get_db,
                       get_document_repo, get_membership_repo, get_on_commit,
                       get_org_repo, get_platform_audit_repo,
-                      get_retention_repo, get_session_store, get_task_queue,
-                      get_tenant_work, get_user_repo)
+                      get_platform_settings_repo, get_retention_repo,
+                      get_session_store, get_task_queue, get_tenant_work,
+                      get_user_repo)
 from app.domain import document_status
 from app.ports.task_queue import TaskQueue
-from app.services import admin_jobs, extraction_job, suspension
+from app.services import (admin_jobs, extraction_job, storage_quota,
+                          suspension)
 
 from .security import require_platform_admin
 
@@ -325,3 +327,112 @@ def requeue_job(document_id: uuid.UUID, body: TenantRefIn,
                         "extraction_attempts": 0})
     return {"document_id": str(d.id), "status": document_status.QUEUED,
             "extraction_attempts": 0}
+
+
+# --- storage and limits (Phase B) --------------------------------------------
+class StorageSettingsIn(BaseModel):
+    default_limit_bytes: Optional[StrictInt] = None     # null = no limit
+    warn_percent: Optional[StrictInt] = None
+    reason: Optional[str] = None
+
+
+class StorageLimitIn(BaseModel):
+    mode: str
+    limit_bytes: Optional[StrictInt] = None
+    reason: Optional[str] = None
+
+
+def _checked(action, **kwargs):
+    """``_run``, plus the storage rules' 422."""
+    try:
+        return _run(action, **kwargs)
+    except storage_quota.InvalidSetting as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            {"code": "invalid_setting",
+                             "message": str(exc)}) from exc
+
+
+def _settings_dict(current: storage_quota.StorageSettings, users) -> dict:
+    return {**current.value(),
+            "updated_at": None if current.updated_at is None
+            else current.updated_at.isoformat(),
+            "updated_by_email": _email_of(users, current.updated_by)}
+
+
+def _storage_row(org_id: uuid.UUID, company_id: uuid.UUID, *, work, companies,
+                 current: storage_quota.StorageSettings) -> dict:
+    company = companies.get(company_id)
+    with work(org_id, company_id) as repos:
+        used, stored = repos.docs.storage_usage(company_id)
+        years = repos.retention.context(company_id).years
+    return storage_quota.admin_row(company, current, used_bytes=used,
+                                   documents_stored=stored,
+                                   retention_years=years)
+
+
+@router.get("/settings/storage")
+def get_storage_settings(settings=Depends(get_platform_settings_repo),
+                         users=Depends(get_user_repo)):
+    return _settings_dict(storage_quota.read_settings(settings), users)
+
+
+@router.patch("/settings/storage")
+def patch_storage_settings(body: StorageSettingsIn,
+                           actor: suspension.Actor = Actor,
+                           settings=Depends(get_platform_settings_repo),
+                           users=Depends(get_user_repo),
+                           audit=Depends(get_platform_audit_repo)):
+    changes = body.model_dump(exclude_unset=True, exclude={"reason"})
+    current = _checked(storage_quota.update_settings, settings=settings,
+                       audit=audit, changes=changes, reason=body.reason,
+                       actor=actor)
+    return _settings_dict(current, users)
+
+
+@router.get("/storage")
+def list_storage(paging: Paging = Depends(),
+                 org_id: Optional[uuid.UUID] = None,
+                 reads=Depends(get_admin_read_repo),
+                 companies=Depends(get_company_repo),
+                 settings=Depends(get_platform_settings_repo),
+                 work=Depends(get_tenant_work)):
+    """Per org (by name, paged), each with its companies; counted now."""
+    if org_id is None:
+        orgs, total = reads.list_orgs(q=None, status=None, limit=paging.limit,
+                                      offset=paging.offset)
+    else:
+        summary = reads.org_summary(org_id)
+        total = 0 if summary is None else 1
+        orgs = [summary] if total and paging.offset == 0 else []
+    current = storage_quota.read_settings(settings)
+    items = []
+    for org in orgs:
+        oid = uuid.UUID(org["id"])
+        rows = [_storage_row(oid, c["company_id"], work=work,
+                             companies=companies, current=current)
+                for c in reads.companies(oid)]
+        items.append({
+            "org_id": org["id"], "name": org["name"],
+            "used_bytes": sum(r["used_bytes"] for r in rows),
+            "documents_stored": sum(r["documents_stored"] for r in rows),
+            "companies": rows})
+    return paging.envelope(items, total)
+
+
+@router.patch("/companies/{company_id}/storage-limit")
+def patch_storage_limit(company_id: uuid.UUID, body: StorageLimitIn,
+                        actor: suspension.Actor = Actor,
+                        companies=Depends(get_company_repo),
+                        settings=Depends(get_platform_settings_repo),
+                        audit=Depends(get_platform_audit_repo),
+                        work=Depends(get_tenant_work)):
+    company = _checked(storage_quota.set_company_limit, companies=companies,
+                       audit=audit, company_id=company_id, mode=body.mode,
+                       limit_bytes=body.limit_bytes, reason=body.reason,
+                       actor=actor)
+    current = storage_quota.read_settings(settings)
+    row = _storage_row(company.org_id, company.id, work=work,
+                       companies=companies, current=current)
+    limit = row["effective_limit_bytes"]
+    return {**row, "over_limit": limit is not None
+            and row["used_bytes"] > limit}

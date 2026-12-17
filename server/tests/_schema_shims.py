@@ -48,6 +48,9 @@ _LATER_COLUMNS = (
     ("documents", "retain_until", "date"),
     ("documents", "retention_class", "varchar(8)"),
     ("documents", "original_deleted_at", "timestamptz"),
+    # plan 0023 BE-B2 (a7c3e9f1b5d2): storage limits
+    ("companies", "storage_limit_mode", "varchar(16) NOT NULL DEFAULT 'default'"),
+    ("companies", "storage_limit_bytes", "bigint"),
 )
 
 

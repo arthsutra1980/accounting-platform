@@ -108,6 +108,16 @@ class DocumentRepo(Protocol):
         row count."""
         ...
 
+    def storage_usage(self, company_id: uuid.UUID) -> Tuple[int, int]:
+        """``(bytes, documents)`` of the originals the company still keeps
+        (stored and not deleted by retention), discarded ones included."""
+        ...
+
+    def lock_storage(self, company_id: uuid.UUID) -> None:
+        """Make other holders of this company's storage lock wait until the
+        transaction ends."""
+        ...
+
     def list_jobs(self, company_id: uuid.UUID, *, stuck: bool, failed: bool,
                   stale_after: timedelta, limit: int
                   ) -> List[Tuple[Document, datetime, int]]:

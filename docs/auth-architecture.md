@@ -107,10 +107,19 @@ role `platform_admin`, which invitations and reassignment no longer accept (exis
 keep working). Every `/api/v1/admin/*` route depends on `require_platform_admin`, which reads the
 flag from the DB on each request (**403** `not_platform_admin`), so a revoke needs no re-login.
 Admin responses are `Cache-Control: no-store`. Admin reads are identity plane, except the OCR jobs
-routes, which visit documents one company at a time under that company's RLS context. No RLS bypass
+and storage routes, which visit documents one company at a time under that company's RLS context. No RLS bypass
 exists. Each action writes one row to the append-only `platform_audit_logs` (identity plane,
 because `audit_logs` is company-scoped), in the same transaction as the change; sessions are
 destroyed after it commits.
+
+### Storage limits
+
+A company's usage is the bytes of the originals it still keeps. No cap is written in code or config:
+the platform default (seeded **no limit**) and warning % live in `platform_settings`, each company is
+`default | custom | unlimited`, and `services/storage_quota.effective_limit` alone turns these into a
+limit (subscription plans and add-ons plug in there). `POST /api/v1/extract` refuses a whole batch
+that would pass it with **409** `storage_limit_reached`, before anything is stored; nothing else is
+blocked.
 
 ---
 
@@ -155,6 +164,10 @@ The composition root (`app/deps.py`) wires adapters by env (P1/P2). The domain s
 | `POST /api/v1/admin/users/{id}/suspend` · `reactivate` · `end-sessions` | platform admin | same; 409 `cannot_suspend_self` · `target_is_platform_admin` · `already_suspended` · `not_suspended` |
 | `GET /api/v1/admin/jobs` | platform admin | stuck / failed OCR documents across tenants (`state`, `org_id`), longest idle first, at most 500 (`capped`) |
 | `POST /api/v1/admin/documents/{id}/requeue` | platform admin | `{org_id, company_id}`; attempts reset to 0; 409 `org_suspended` · `not_requeueable` |
+| `GET /api/v1/admin/settings/storage` · `PATCH` | platform admin | `{default_limit_bytes, warn_percent}` (`null` = no limit; ≥ 100 MiB, warn 50–99, `reason` required) |
+| `GET /api/v1/admin/storage` | platform admin | per org (paged) and company: usage, limit mode, effective limit and its source |
+| `PATCH /api/v1/admin/companies/{id}/storage-limit` | platform admin | `{mode: default\|custom\|unlimited, limit_bytes?, reason}`; `over_limit` in the answer |
+| `GET /api/v1/company/storage` | `documents:read` | `{used_bytes, limit_bytes, percent, warn_percent}` for the active company |
 | `POST /api/v1/orgs` | user | create org (+ creator org-admin) |
 | `POST /api/v1/orgs/{id}/companies` | `org:manage` | create company |
 | `POST/GET /api/v1/orgs/{id}/invitations` · `.../{id}/resend` | `users:manage` | invite + resend |
