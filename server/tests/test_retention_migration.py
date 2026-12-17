@@ -38,7 +38,7 @@ def test_migration_up_down_up_single_head(throwaway_db_url):  # noqa: F811
             "'ix_documents_retention_due'")).scalar() == 0
     command.upgrade(cfg, "head")
     command.check(cfg)                      # models == schema
-    assert ScriptDirectory.from_config(cfg).get_heads() == [_REV]
+    assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1
     with engine.connect() as c:
         assert all(_has(c, t, col) for t, col in _COLS)
         checks = {r[0] for r in c.execute(text(

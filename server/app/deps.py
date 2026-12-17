@@ -59,6 +59,7 @@ from .ports.numbering_repo import NumberingRepo
 from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
+from .ports.platform_audit_repo import PlatformAuditRepo
 from .ports.retention_repo import RetentionRepo
 from .ports.session_store import SessionStore
 from .ports.stock_group_repo import StockGroupRepo
@@ -165,6 +166,10 @@ def get_savepoint(db=Depends(get_db)) -> Savepoint:
 # ---------------------------------------------------------------------------
 def get_user_repo(db=Depends(get_db)) -> UserRepo:
     return repo.SqlUserRepo(db)
+
+
+def get_platform_audit_repo(db=Depends(get_db)) -> PlatformAuditRepo:
+    return repo.SqlPlatformAuditRepo(db)
 
 
 def get_org_repo(db=Depends(get_db)) -> OrgRepo:

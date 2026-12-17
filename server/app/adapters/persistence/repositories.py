@@ -69,7 +69,10 @@ def _cancel_contra_ids():
 def _org(o: m.Organization) -> dto.Org:
     return dto.Org(id=o.id, name=o.name, org_type=o.org_type, pan=o.pan,
                    address=o.address, created_at=o.created_at,
-                   document_retention_years=o.document_retention_years)
+                   document_retention_years=o.document_retention_years,
+                   status=o.status, suspended_at=o.suspended_at,
+                   suspended_by=o.suspended_by,
+                   suspension_reason=o.suspension_reason)
 
 
 def _company(c: m.Company) -> dto.Company:
@@ -85,7 +88,19 @@ def _company(c: m.Company) -> dto.Company:
 
 def _user(u: m.User) -> dto.User:
     return dto.User(id=u.id, email=u.email, google_sub=u.google_sub,
-                    name=u.name, status=u.status)
+                    name=u.name, status=u.status,
+                    is_platform_admin=u.is_platform_admin,
+                    suspended_at=u.suspended_at, suspended_by=u.suspended_by,
+                    suspension_reason=u.suspension_reason,
+                    created_at=u.created_at)
+
+
+def _platform_audit(a: m.PlatformAuditLog) -> dto.PlatformAuditLog:
+    return dto.PlatformAuditLog(
+        id=a.id, created_at=a.created_at, actor_user_id=a.actor_user_id,
+        actor_label=a.actor_label, action=a.action, target_type=a.target_type,
+        target_id=a.target_id, reason=a.reason, before_json=a.before_json,
+        after_json=a.after_json)
 
 
 def _membership(x: m.Membership) -> dto.Membership:
@@ -318,6 +333,98 @@ class SqlUserRepo:
         self._s.flush()
         return _user(u)
 
+    def _row(self, user_id: uuid.UUID) -> m.User:
+        u = self._s.get(m.User, user_id)
+        if u is None:
+            raise LookupError(f"user {user_id} not found")
+        return u
+
+    def suspend(self, user_id: uuid.UUID, *, by: Optional[uuid.UUID],
+                reason: str) -> dto.User:
+        u = self._row(user_id)
+        u.status = "suspended"
+        u.suspended_at = func.now()
+        u.suspended_by = by
+        u.suspension_reason = reason
+        self._s.flush()
+        self._s.refresh(u)
+        return _user(u)
+
+    def reactivate(self, user_id: uuid.UUID, *, status: str) -> dto.User:
+        u = self._row(user_id)
+        u.status = status
+        u.suspended_at = u.suspended_by = u.suspension_reason = None
+        self._s.flush()
+        return _user(u)
+
+    def set_platform_admin(self, user_id: uuid.UUID, value: bool) -> dto.User:
+        u = self._row(user_id)
+        u.is_platform_admin = value
+        self._s.flush()
+        return _user(u)
+
+    def list_platform_admins(self, *, for_update: bool = False
+                             ) -> List[dto.User]:
+        stmt = (select(m.User).where(m.User.is_platform_admin)
+                .order_by(m.User.email))
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(
+                populate_existing=True)
+        return [_user(u) for u in self._s.scalars(stmt)]
+
+
+# ---------------------------------------------------------------------------
+# Platform audit log (identity plane, append-only)
+# ---------------------------------------------------------------------------
+class SqlPlatformAuditRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def record(self, *, actor_user_id: Optional[uuid.UUID], actor_label: str,
+               action: str, target_type: str, target_id: uuid.UUID,
+               reason: Optional[str] = None,
+               before: Optional[dict] = None,
+               after: Optional[dict] = None) -> dto.PlatformAuditLog:
+        a = m.PlatformAuditLog(
+            actor_user_id=actor_user_id, actor_label=actor_label[:64],
+            action=action, target_type=target_type, target_id=target_id,
+            reason=reason, before_json=before, after_json=after)
+        self._s.add(a)
+        self._s.flush()
+        self._s.refresh(a)
+        return _platform_audit(a)
+
+    def list(self, *, target_type: Optional[str] = None,
+             target_id: Optional[uuid.UUID] = None,
+             actor_user_id: Optional[uuid.UUID] = None,
+             action: Optional[str] = None,
+             since: Optional[datetime] = None,
+             until: Optional[datetime] = None,
+             limit: int = 50,
+             offset: int = 0) -> Tuple[List[dto.PlatformAuditLog], int]:
+        """Newest first; returns (the page, the total matching)."""
+        log = m.PlatformAuditLog
+        where = []
+        if target_type:
+            where.append(log.target_type == target_type)
+        if target_id is not None:
+            where.append(log.target_id == target_id)
+        if actor_user_id is not None:
+            where.append(log.actor_user_id == actor_user_id)
+        if action:
+            where.append(log.action == action)
+        if since is not None:
+            where.append(log.created_at >= since)
+        if until is not None:
+            where.append(log.created_at <= until)
+        total = self._s.scalar(
+            select(func.count()).select_from(log).where(*where))
+        rows = self._s.scalars(
+            select(log).where(*where)
+            .order_by(log.created_at.desc(), log.id.desc())
+            .limit(limit).offset(offset))
+        return [_platform_audit(a) for a in rows], total
+
 
 # ---------------------------------------------------------------------------
 # Organization
@@ -347,6 +454,31 @@ class SqlOrgRepo:
                 .distinct()
                 .order_by(m.Organization.name))
         return [_org(o) for o in self._s.scalars(stmt)]
+
+    def _row(self, org_id: uuid.UUID) -> m.Organization:
+        o = self._s.get(m.Organization, org_id)
+        if o is None:
+            raise LookupError(f"organization {org_id} not found")
+        return o
+
+    def suspend(self, org_id: uuid.UUID, *, by: Optional[uuid.UUID],
+                reason: str) -> dto.Org:
+        o = self._row(org_id)
+        o.status = "suspended"
+        o.suspended_at = func.now()
+        o.suspended_by = by
+        o.suspension_reason = reason
+        self._s.flush()
+        self._s.refresh(o)
+        return _org(o)
+
+    def reactivate(self, org_id: uuid.UUID) -> dto.Org:
+        o = self._row(org_id)
+        o.status = "active"
+        o.suspended_at = o.suspended_by = o.suspension_reason = None
+        self._s.flush()
+        self._s.refresh(o)
+        return _org(o)
 
 
 # ---------------------------------------------------------------------------

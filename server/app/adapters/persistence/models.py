@@ -65,6 +65,7 @@ class Organization(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("document_retention_years IN (8, 10, 12)",
                         name="document_retention_years"),
+        CheckConstraint("status IN ('active', 'suspended')", name="status"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -78,6 +79,15 @@ class Organization(TimestampMixin, Base):
     # 8 | 10 | 12. A company's own value, when set, wins.
     document_retention_years: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default=text("8"))
+    # active | suspended (plan 0023)
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                       server_default=text("'active'"))
+    # Platform suspension (plan 0023 AC1): when, by which admin, and why.
+    suspended_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
+    suspended_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    suspension_reason: Mapped[Optional[str]] = mapped_column(Text)
 
     companies: Mapped[list["Company"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan")
@@ -158,9 +168,18 @@ class User(TimestampMixin, Base):
     google_sub: Mapped[Optional[str]] = mapped_column(String(255), unique=True)
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     name: Mapped[Optional[str]] = mapped_column(String(255))
-    # invited | active | disabled
+    # invited | active | suspended | disabled (disabled == suspended, plan 0023)
     status: Mapped[str] = mapped_column(String(16), nullable=False,
                                        server_default=text("'invited'"))
+    # LedgerFlow team member; granted only by ``app.admin_cli`` (ADR-0046).
+    is_platform_admin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+    # Platform suspension (plan 0023 AC1): when, by which admin, and why.
+    suspended_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True))
+    suspended_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    suspension_reason: Mapped[Optional[str]] = mapped_column(Text)
 
     memberships: Mapped[list["Membership"]] = relationship(
         back_populates="user", cascade="all, delete-orphan")
@@ -245,6 +264,34 @@ class UserInvitation(TimestampMixin, Base):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
 
     organization: Mapped["Organization"] = relationship(back_populates="invitations")
+
+
+class PlatformAuditLog(Base):
+    """One platform-admin action (plan 0023 AC1). Identity plane: no RLS, since
+    an action on a user or an org belongs to no company. Append-only — the repo
+    exposes ``record`` and ``list`` only. ``target_id`` carries no FK (it is
+    polymorphic, and the log outlives its target)."""
+
+    __tablename__ = "platform_audit_logs"
+    __table_args__ = (
+        Index("ix_platform_audit_logs_target", "target_type", "target_id",
+              text("created_at DESC")),
+        Index("ix_platform_audit_logs_created_at", text("created_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    actor_label: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    target_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True),
+                                                 nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    before_json: Mapped[Optional[dict]] = mapped_column(JSONB)
+    after_json: Mapped[Optional[dict]] = mapped_column(JSONB)
 
 
 # ---------------------------------------------------------------------------
