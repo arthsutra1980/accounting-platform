@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .adapters.persistence import repositories as repo
 from .adapters.persistence.bootstrap import ensure_seed_org_company
-from .api import (accounting, auth, company, documents, entries, exports, gst,
+from .api import (accounting, admin, auth, company, documents, entries, exports, gst,
                   gst_recon,
                   invitations, masters,
                   orgs, originals, reports, retention, session_ctx, stock,
@@ -61,6 +61,7 @@ app = FastAPI(title="LedgerFlow v2 — server", version="0.1.0", lifespan=lifesp
 _settings = get_settings()
 # Added before CORS so CORS wraps it and a 413 still carries CORS headers.
 app.add_middleware(UploadSizeLimitMiddleware)
+app.add_middleware(admin.AdminNoStoreMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_settings.cors_origin_list,
@@ -93,3 +94,4 @@ app.include_router(stock_mappings.router)
 app.include_router(reports.router)
 app.include_router(gst.router)
 app.include_router(gst_recon.router)
+app.include_router(admin.router)

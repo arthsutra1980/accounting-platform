@@ -99,6 +99,19 @@ def get_current_user(session: SessionData = Depends(get_current_session),
     return user
 
 
+def require_platform_admin(
+        session: SessionData = Depends(get_current_session),
+        users=Depends(get_user_repo)) -> suspension.Actor:
+    """The caller, who must be a platform admin (plan 0023 AC5). The flag is
+    read from the DB on every request, never from the session, so revoking it
+    takes effect at once."""
+    user = users.get(session.user_id)
+    if user is None or not user.is_platform_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            {"code": "not_platform_admin"})
+    return suspension.Actor(user.id, user.email)
+
+
 def tenant_context(db=Depends(get_db),
                    session: SessionData = Depends(get_current_session)) -> SessionData:
     """Set the RLS GUCs for the active org + company on the request's txn, so

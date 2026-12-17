@@ -32,6 +32,7 @@ from .adapters.email.resend_sender import ResendEmailSender
 from .adapters.extraction.http import HttpExtractor
 from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
+from .adapters.persistence.admin_repo import SqlAdminReadRepo
 from .adapters.persistence.gst_recon_repo import SqlGstReconRepo
 from .adapters.persistence.db import (make_engine, make_session_factory,
                                       set_rls_context)
@@ -42,6 +43,7 @@ from .adapters.task_queue.inline import InlineTaskQueue
 from .adapters.task_queue.registry import HandlerRegistry
 from .adapters.task_queue.rq_queue import RqTaskQueue, make_rq_queue
 from .ports.account_group_repo import AccountGroupRepo
+from .ports.admin_read_repo import AdminReadRepo
 from .ports.audit_log_repo import AuditLogRepo
 from .ports.blob_storage import BlobStorage
 from .ports.company_repo import CompanyRepo
@@ -166,6 +168,11 @@ def get_savepoint(db=Depends(get_db)) -> Savepoint:
 # ---------------------------------------------------------------------------
 def get_user_repo(db=Depends(get_db)) -> UserRepo:
     return repo.SqlUserRepo(db)
+
+
+def get_admin_read_repo(db=Depends(get_db)) -> AdminReadRepo:
+    """Cross-org identity-plane reads of the platform admin area (plan 0023)."""
+    return SqlAdminReadRepo(db)
 
 
 def get_platform_audit_repo(db=Depends(get_db)) -> PlatformAuditRepo:

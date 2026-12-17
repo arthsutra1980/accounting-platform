@@ -927,3 +927,25 @@ def test_a_forged_ref_is_refused_by_the_blob_layer(two_books, engine):
             f"file:{b_key}"):
         with pytest.raises(BlobAccessDenied):
             read_as_a(forged)
+
+
+# --- plan 0023: the platform admin routes are identity-plane -----------------
+def test_admin_routes_are_guarded_and_never_address_tenant_data(client):
+    """The cross-tenant routes take no document or year id and set no tenant
+    context; each one sits behind ``require_platform_admin``."""
+    from app.api.security import require_platform_admin, tenant_context
+
+    def calls(dependant):
+        for sub in dependant.dependencies:
+            yield sub.call
+            yield from calls(sub)
+
+    admin = [r for r in client.app.routes
+             if isinstance(r, APIRoute) and r.path.startswith("/api/v1/admin")]
+    assert admin
+    for route in admin:
+        used = set(calls(route.dependant))
+        assert require_platform_admin in used, route.path
+        assert tenant_context not in used, route.path
+        assert "{document_id}" not in route.path
+        assert "{fy_id}" not in route.path
