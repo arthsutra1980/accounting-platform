@@ -9,7 +9,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { Component, useState, type ReactNode } from "react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DocumentOriginal } from "@/lib/api/types";
@@ -28,6 +28,34 @@ export const ZOOM_STEP = 25;
 
 const BTN =
   "inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-md border border-border bg-surface px-1.5 text-[12px] font-semibold text-fg hover:bg-surface-muted disabled:pointer-events-none disabled:opacity-40";
+
+/** A pdf.js load error for a file the server no longer has (404). */
+function isMissingFile(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { status?: unknown; missing?: unknown };
+  return e.status === 404 || e.missing === true;
+}
+
+/**
+ * Keeps any throw from the PDF renderer inside the viewer: without it a
+ * pdf.js failure reaches the route's error boundary and replaces the page.
+ * Keyed by URL, so Retry (a fresh URL) starts clean.
+ */
+class PdfBoundary extends Component<
+  { onError: (error: unknown) => void; children: ReactNode },
+  { crashed: boolean }
+> {
+  state = { crashed: false };
+  static getDerivedStateFromError() {
+    return { crashed: true };
+  }
+  componentDidCatch(error: unknown) {
+    this.props.onError(error);
+  }
+  render() {
+    return this.state.crashed ? null : this.props.children;
+  }
+}
 
 /** The muted retention line under the file, when it is known. */
 function keptNote(o: DocumentOriginal | undefined): string | null {
@@ -59,7 +87,10 @@ export function OriginalViewer({
   const [numPages, setNumPages] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [rotate, setRotate] = useState(0);
-  const [failed, setFailed] = useState(false);
+  // null = fine; "missing" = the link answered 404 (file gone from storage)
+  const [failed, setFailed] = useState<null | "generic" | "missing">(null);
+  const fail = (error?: unknown) =>
+    setFailed(isMissingFile(error) ? "missing" : "generic");
 
   const res = q.data;
   const ok = res?.kind === "ok" ? res : null;
@@ -68,13 +99,15 @@ export function OriginalViewer({
   const note = keptNote(original);
 
   const retry = () => {
-    setFailed(false);
+    setFailed(null);
     void q.refetch();
   };
 
   let body: React.ReactNode;
   if (q.isLoading || (q.isFetching && !res && !q.isError)) {
     body = <Skeleton className="h-[60vh] w-full" />;
+  } else if (failed === "missing") {
+    body = <Message text="The original file is no longer here." />;
   } else if (q.isError || (!ok && res?.kind === "storage_unavailable") || failed) {
     body = (
       <Message
@@ -95,14 +128,16 @@ export function OriginalViewer({
     );
   } else if (ok && isPdf) {
     body = (
-      <PdfPages
-        url={ok.url}
-        page={page}
-        zoom={zoom}
-        rotate={rotate}
-        onLoaded={setNumPages}
-        onError={() => setFailed(true)}
-      />
+      <PdfBoundary key={ok.url} onError={fail}>
+        <PdfPages
+          url={ok.url}
+          page={page}
+          zoom={zoom}
+          rotate={rotate}
+          onLoaded={setNumPages}
+          onError={fail}
+        />
+      </PdfBoundary>
     );
   } else if (ok) {
     body = (
@@ -111,7 +146,7 @@ export function OriginalViewer({
         <img
           src={ok.url}
           alt={`Original of ${ok.filename}`}
-          onError={() => setFailed(true)}
+          onError={() => fail()}
           style={{
             width: `${zoom}%`,
             maxWidth: "none",
