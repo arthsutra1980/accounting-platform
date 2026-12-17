@@ -78,6 +78,7 @@ def test_a_valid_link_streams_the_file(env):                            # F-A
     assert r.headers["cache-control"] == "private, max-age=290"
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["referrer-policy"] == "no-referrer"
+    assert "Origin" in r.headers["vary"]
     assert "content-security-policy" not in r.headers
     assert "set-cookie" not in r.headers
 
@@ -161,3 +162,18 @@ def test_a_local_link_after_switching_to_r2_is_404(client):
     url = _issued_link(client)
     client.app.dependency_overrides[deps.get_blob_storage] = lambda: _R2Stub()
     _refused(client.get(url), *MISSING)
+
+
+def test_every_answer_varies_on_origin(env):
+    """A cached no-Origin (<img>) response must not be reused for a CORS fetch
+    (plan 0022 V1 nit): 200s and refusals both say Vary: Origin, and a request
+    with an Origin is answered the same way."""
+    url = env.link()
+    env.now = NOW + 10
+    plain = env.client.get(url)
+    cors = env.client.get(url, headers={"Origin": "http://localhost:3000"})
+    bad = env.client.get(url[:-1] + ("A" if url[-1] != "A" else "B"))
+    assert "Origin" in plain.headers["vary"]
+    assert "Origin" in cors.headers["vary"]
+    assert "Origin" in bad.headers["vary"]
+

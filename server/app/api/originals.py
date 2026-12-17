@@ -31,7 +31,8 @@ router = APIRouter(prefix="/api/v1", tags=["originals"])
 def _refused(code: int, name: str, message: str) -> JSONResponse:
     return JSONResponse({"detail": {"code": name, "message": message}},
                         status_code=code,
-                        headers={"Cache-Control": "no-store"})
+                        headers={"Cache-Control": "no-store",
+                                 "Vary": "Origin"})
 
 
 def _invalid() -> JSONResponse:
@@ -78,7 +79,11 @@ def get_linked_original(token: str,
                         "a minute.")
     # No CSP sandbox: Chrome won't render a PDF in a sandboxed document. The
     # upload allowlist (PDF/PNG/JPEG) plus nosniff is the protection.
+    # Vary: Origin on every answer: CORS headers are only added when a request
+    # carries an Origin, so without it a cached <img> (no-Origin) response is
+    # reused for a later cross-origin fetch, which then fails CORS (0022 V1).
     return Response(data, headers={
+        "Vary": "Origin",
         "Content-Type": claims.content_type,
         "Content-Disposition": content_disposition(claims.filename),
         "Cache-Control": f"private, max-age={max(0, int(claims.expires_at - now))}",
