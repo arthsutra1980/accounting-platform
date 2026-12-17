@@ -192,6 +192,18 @@ export interface DocumentRow {
   stale: boolean;
 }
 
+/** GET /auth/suspension-notice (plan 0023 AC2), read live. */
+export type SuspensionNotice =
+  | { kind: "user" | "org"; active: true }
+  | {
+      kind: "user" | "org";
+      active?: false;
+      message: string;
+      reason: string | null;
+      org_name?: string;
+      suspended_at: string | null;
+    };
+
 /** Human labels for roles (UI). */
 export const ROLE_LABELS: Record<Role, string> = {
   platform_admin: "Platform Admin",

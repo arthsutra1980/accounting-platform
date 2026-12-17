@@ -29,6 +29,7 @@ import type {
   OrgType,
   Role,
   SessionUser,
+  SuspensionNotice,
 } from "./auth-types";
 import type {
   CreatedFinancialYear,
@@ -134,6 +135,23 @@ export async function getMe(): Promise<AuthMe> {
     throw new ApiError(friendlyMessage(res.status), res.status);
   }
   return mapMe((await res.json()) as WireMe);
+}
+
+/** No session needed. null = bad or expired token. */
+export async function getSuspensionNotice(
+  token: string
+): Promise<SuspensionNotice | null> {
+  if (authMockEnabled()) return authMock.suspensionNotice(token);
+  try {
+    return await apiFetch<SuspensionNotice>(
+      `/api/v1/auth/suspension-notice?token=${encodeURIComponent(token)}`,
+      { cache: "no-store" },
+      [404]
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 export function logout(): Promise<void> {

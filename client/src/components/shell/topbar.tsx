@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, Search } from "lucide-react";
 
+import { UserMenu } from "@/components/shell/user-menu";
 import { Kbd } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useUI } from "@/lib/store/ui";
@@ -137,6 +138,8 @@ export function Topbar() {
           <Kbd>K</Kbd>
         </span>
       </button>
+
+      <UserMenu />
     </header>
   );
 }

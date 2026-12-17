@@ -6,6 +6,7 @@ import { Suspense, useEffect, useState } from "react";
 import { authMock } from "@/lib/api/auth-mock";
 import { authMockEnabled, loginUrl } from "@/lib/api/auth";
 import { useAuth } from "@/lib/auth/auth-context";
+import { BlockedNotice, isBlockedCode } from "@/components/auth/blocked-notice";
 
 /** Messages for the backend callback's /login?error=… codes. */
 const SIGN_IN_ERRORS: Record<string, string> = {
@@ -54,7 +55,8 @@ function LoginInner() {
 
   const returnTo = params.get("returnTo") ?? undefined;
   const errorCode = params.get("error");
-  const signInError = errorCode
+  const blocked = isBlockedCode(errorCode) ? errorCode : null;
+  const signInError = errorCode && !blocked
     ? SIGN_IN_ERRORS[errorCode] ?? SIGN_IN_ERRORS.failed
     : null;
 
@@ -102,6 +104,10 @@ function LoginInner() {
           One login for CA firms and businesses. We use your Google account —
           no separate password to remember.
         </p>
+
+        {blocked && (
+          <BlockedNotice code={blocked} token={params.get("notice")} />
+        )}
 
         {signInError && (
           <p
