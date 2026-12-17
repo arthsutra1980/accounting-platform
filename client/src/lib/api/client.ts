@@ -104,7 +104,11 @@ export async function apiDownload(
 }
 
 /** Multipart upload (extract / gstr2a import). */
-export async function apiUpload<T>(path: string, files: File[]): Promise<T> {
+export async function apiUpload<T>(
+  path: string,
+  files: File[],
+  expected?: number[]
+): Promise<T> {
   const fd = new FormData();
   files.forEach((f) => fd.append("files", f));
   let res: Response;
@@ -118,7 +122,7 @@ export async function apiUpload<T>(path: string, files: File[]): Promise<T> {
     console.error(`[api] POST ${path} → network error`, err);
     throw new ApiError(friendlyMessage(0), 0);
   }
-  if (!res.ok) await raiseFor(res, "POST", path);
+  if (!res.ok) await raiseFor(res, "POST", path, expected);
   return (await res.json()) as T;
 }
 

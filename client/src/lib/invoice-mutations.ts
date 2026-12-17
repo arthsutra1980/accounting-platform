@@ -29,6 +29,10 @@ export function useExtract() {
       // not returned: the mutation shouldn't stay pending for the refetch
       void qc.invalidateQueries({ queryKey: ["documents"] });
     },
+    // usage grew, or a refusal means what we show is out of date
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["company-storage"] });
+    },
   });
 }
 

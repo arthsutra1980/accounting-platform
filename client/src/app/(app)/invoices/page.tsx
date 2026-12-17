@@ -11,6 +11,7 @@ import {
   Card,
 } from "@/components/books/page-parts";
 import { InboxView, PaneHeading } from "@/components/inbox/inbox-view";
+import { StorageBanner } from "@/components/inbox/storage-banner";
 import { UploadButton } from "@/components/inbox/upload-button";
 import { ExportMenu } from "@/components/invoices/export-menu";
 import { InvoiceTable } from "@/components/invoices/invoice-table";
@@ -19,12 +20,14 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth/auth-context";
 import { SAMPLE_INVOICES } from "@/lib/sample-data";
+import { useCompanyStorage } from "@/lib/storage-queries";
 import { useGuardedSelection } from "@/lib/unsaved-changes";
 import { useBatch } from "@/lib/store/batch";
 
 export default function DocumentInboxPage() {
   const { activeCompany } = useAuth();
   const companyId = activeCompany?.id ?? null;
+  const { blocked } = useCompanyStorage(companyId);
   // the in-panel OCR editor guards picking another document while unsaved
   const { selectedId, setSelectedId, select, dirty, setDirty } =
     useGuardedSelection(companyId);
@@ -51,7 +54,7 @@ export default function DocumentInboxPage() {
             <Kbd>s</Kbd>
           </Link>
           <UploadButton
-            disabled={!companyId}
+            disabled={!companyId || blocked}
             // don't pull the panel away from unsaved corrections
             onQueued={(id) => {
               if (!dirty) setSelectedId(id);
@@ -60,6 +63,8 @@ export default function DocumentInboxPage() {
         </div>
       </div>
       )}
+
+      {!focused && <StorageBanner companyId={companyId} />}
 
       {companyId ? (
         <InboxView
