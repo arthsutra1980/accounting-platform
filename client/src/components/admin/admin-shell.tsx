@@ -12,7 +12,10 @@ import { UserMenu } from "@/components/shell/user-menu";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/utils";
 
-const NAV = [{ href: "/admin", label: "Overview" }];
+const NAV = [
+  { href: "/admin", label: "Overview" },
+  { href: "/admin/orgs", label: "Organizations" },
+];
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, isLoading } = useAuth();
