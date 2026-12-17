@@ -135,6 +135,36 @@ All config is environment variables (12-factor, P2) — copy and fill
 In dev, `EMAIL_PROVIDER=log` prints invites instead of sending them, so onboarding works with no
 email provider configured.
 
+### Making someone a platform admin
+
+Platform admins see the **Admin** area (all organizations, suspension, audit). The flag is granted
+only from the command line, to someone who has already signed in once.
+
+> **Check the target first.** These commands act on `DATABASE_URL`, and the repo `.env` points at
+> production. Each run prints `host/dbname`; `grant` and `revoke` then ask you to type the database
+> name.
+
+```bash
+make admin-grant EMAIL=someone@example.com
+make admin-revoke EMAIL=someone@example.com
+make admin-list
+```
+
+For a local database, set it explicitly:
+
+```bash
+DATABASE_URL=postgresql+psycopg://ledgerapp:ledgerapp@localhost:5544/ledgerflow_dev make admin-list
+```
+
+In the deployed server container (no `make` there), run the module itself:
+
+```bash
+python -m app.admin_cli grant someone@example.com
+```
+
+`--yes` skips the prompt. `revoke` refuses to remove the last admin unless `--force` is given.
+Run the migration (`alembic upgrade head`) before the first grant.
+
 ### Tests
 
 ```bash
