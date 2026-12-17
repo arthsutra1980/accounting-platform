@@ -31,7 +31,23 @@ class UserRepo(Protocol):
 
     def bind_google(self, user_id: uuid.UUID, *, google_sub: str,
                     name: Optional[str] = None) -> User:
-        """Bind a Google identity to an invited user and mark it active."""
+        """Bind a Google identity to an invited user and mark it active. A
+        suspended or disabled user keeps that status."""
         ...
 
     def set_status(self, user_id: uuid.UUID, status: str) -> User: ...
+
+    def suspend(self, user_id: uuid.UUID, *, by: Optional[uuid.UUID],
+                reason: str) -> User:
+        """Status ``suspended`` plus when / who / why (plan 0023 AC3)."""
+        ...
+
+    def reactivate(self, user_id: uuid.UUID, *, status: str) -> User:
+        """Set ``status`` and clear the three suspension fields."""
+        ...
+
+    def set_platform_admin(self, user_id: uuid.UUID, value: bool) -> User: ...
+
+    def list_platform_admins(self, *, for_update: bool = False) -> list[User]:
+        """By email. ``for_update`` locks the rows (the last-admin guard)."""
+        ...

@@ -27,6 +27,15 @@ def _run(engine_or_url, sql: str) -> None:
 
 # (table, column, type) added by later plans that the head ORM reads
 _LATER_COLUMNS = (
+    # plan 0023 BE-A1 (f4b8d2a6c9e3): platform admin + suspension
+    ("users", "is_platform_admin", "boolean NOT NULL DEFAULT false"),
+    ("users", "suspended_at", "timestamptz"),
+    ("users", "suspended_by", "uuid"),
+    ("users", "suspension_reason", "text"),
+    ("organizations", "status", "varchar(16) NOT NULL DEFAULT 'active'"),
+    ("organizations", "suspended_at", "timestamptz"),
+    ("organizations", "suspended_by", "uuid"),
+    ("organizations", "suspension_reason", "text"),
     ("parties", "reverse_charge_default", "boolean NOT NULL DEFAULT false"),
     ("vouchers", "reverse_charge", "boolean NOT NULL DEFAULT false"),
     ("stock_items", "cess_rate", "numeric(9,4)"),
@@ -39,6 +48,9 @@ _LATER_COLUMNS = (
     ("documents", "retain_until", "date"),
     ("documents", "retention_class", "varchar(8)"),
     ("documents", "original_deleted_at", "timestamptz"),
+    # plan 0023 BE-B2 (a7c3e9f1b5d2): storage limits
+    ("companies", "storage_limit_mode", "varchar(16) NOT NULL DEFAULT 'default'"),
+    ("companies", "storage_limit_bytes", "bigint"),
 )
 
 

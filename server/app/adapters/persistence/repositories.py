@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from app.domain import document_status, gst_detail
+from app.domain import document_status, gst_detail, user_status
 from app.domain import retention as retention_rules
 from app.domain.clients import fill_state_code
 from app.domain.coa import CODE_OPENING_BALANCE
@@ -69,7 +69,10 @@ def _cancel_contra_ids():
 def _org(o: m.Organization) -> dto.Org:
     return dto.Org(id=o.id, name=o.name, org_type=o.org_type, pan=o.pan,
                    address=o.address, created_at=o.created_at,
-                   document_retention_years=o.document_retention_years)
+                   document_retention_years=o.document_retention_years,
+                   status=o.status, suspended_at=o.suspended_at,
+                   suspended_by=o.suspended_by,
+                   suspension_reason=o.suspension_reason)
 
 
 def _company(c: m.Company) -> dto.Company:
@@ -80,12 +83,26 @@ def _company(c: m.Company) -> dto.Company:
         pincode=c.pincode, stock_enabled=c.stock_enabled, fy_start=c.fy_start,
         created_at=c.created_at,
         gst_filing_frequency=c.gst_filing_frequency or "monthly",
-        document_retention_years=c.document_retention_years)
+        document_retention_years=c.document_retention_years,
+        storage_limit_mode=c.storage_limit_mode or "default",
+        storage_limit_bytes=c.storage_limit_bytes)
 
 
 def _user(u: m.User) -> dto.User:
     return dto.User(id=u.id, email=u.email, google_sub=u.google_sub,
-                    name=u.name, status=u.status)
+                    name=u.name, status=u.status,
+                    is_platform_admin=u.is_platform_admin,
+                    suspended_at=u.suspended_at, suspended_by=u.suspended_by,
+                    suspension_reason=u.suspension_reason,
+                    created_at=u.created_at)
+
+
+def _platform_audit(a: m.PlatformAuditLog) -> dto.PlatformAuditLog:
+    return dto.PlatformAuditLog(
+        id=a.id, created_at=a.created_at, actor_user_id=a.actor_user_id,
+        actor_label=a.actor_label, action=a.action, target_type=a.target_type,
+        target_id=a.target_id, reason=a.reason, before_json=a.before_json,
+        after_json=a.after_json)
 
 
 def _membership(x: m.Membership) -> dto.Membership:
@@ -306,7 +323,8 @@ class SqlUserRepo:
         u.google_sub = google_sub
         if name:
             u.name = name
-        u.status = "active"
+        if u.status not in user_status.BLOCKED:     # plan 0023: stays blocked
+            u.status = "active"
         self._s.flush()
         return _user(u)
 
@@ -317,6 +335,98 @@ class SqlUserRepo:
         u.status = status
         self._s.flush()
         return _user(u)
+
+    def _row(self, user_id: uuid.UUID) -> m.User:
+        u = self._s.get(m.User, user_id)
+        if u is None:
+            raise LookupError(f"user {user_id} not found")
+        return u
+
+    def suspend(self, user_id: uuid.UUID, *, by: Optional[uuid.UUID],
+                reason: str) -> dto.User:
+        u = self._row(user_id)
+        u.status = "suspended"
+        u.suspended_at = func.now()
+        u.suspended_by = by
+        u.suspension_reason = reason
+        self._s.flush()
+        self._s.refresh(u)
+        return _user(u)
+
+    def reactivate(self, user_id: uuid.UUID, *, status: str) -> dto.User:
+        u = self._row(user_id)
+        u.status = status
+        u.suspended_at = u.suspended_by = u.suspension_reason = None
+        self._s.flush()
+        return _user(u)
+
+    def set_platform_admin(self, user_id: uuid.UUID, value: bool) -> dto.User:
+        u = self._row(user_id)
+        u.is_platform_admin = value
+        self._s.flush()
+        return _user(u)
+
+    def list_platform_admins(self, *, for_update: bool = False
+                             ) -> List[dto.User]:
+        stmt = (select(m.User).where(m.User.is_platform_admin)
+                .order_by(m.User.email))
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(
+                populate_existing=True)
+        return [_user(u) for u in self._s.scalars(stmt)]
+
+
+# ---------------------------------------------------------------------------
+# Platform audit log (identity plane, append-only)
+# ---------------------------------------------------------------------------
+class SqlPlatformAuditRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def record(self, *, actor_user_id: Optional[uuid.UUID], actor_label: str,
+               action: str, target_type: str, target_id: uuid.UUID,
+               reason: Optional[str] = None,
+               before: Optional[dict] = None,
+               after: Optional[dict] = None) -> dto.PlatformAuditLog:
+        a = m.PlatformAuditLog(
+            actor_user_id=actor_user_id, actor_label=actor_label[:64],
+            action=action, target_type=target_type, target_id=target_id,
+            reason=reason, before_json=before, after_json=after)
+        self._s.add(a)
+        self._s.flush()
+        self._s.refresh(a)
+        return _platform_audit(a)
+
+    def list(self, *, target_type: Optional[str] = None,
+             target_id: Optional[uuid.UUID] = None,
+             actor_user_id: Optional[uuid.UUID] = None,
+             action: Optional[str] = None,
+             since: Optional[datetime] = None,
+             until: Optional[datetime] = None,
+             limit: int = 50,
+             offset: int = 0) -> Tuple[List[dto.PlatformAuditLog], int]:
+        """Newest first; returns (the page, the total matching)."""
+        log = m.PlatformAuditLog
+        where = []
+        if target_type:
+            where.append(log.target_type == target_type)
+        if target_id is not None:
+            where.append(log.target_id == target_id)
+        if actor_user_id is not None:
+            where.append(log.actor_user_id == actor_user_id)
+        if action:
+            where.append(log.action == action)
+        if since is not None:
+            where.append(log.created_at >= since)
+        if until is not None:
+            where.append(log.created_at <= until)
+        total = self._s.scalar(
+            select(func.count()).select_from(log).where(*where))
+        rows = self._s.scalars(
+            select(log).where(*where)
+            .order_by(log.created_at.desc(), log.id.desc())
+            .limit(limit).offset(offset))
+        return [_platform_audit(a) for a in rows], total
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +457,31 @@ class SqlOrgRepo:
                 .distinct()
                 .order_by(m.Organization.name))
         return [_org(o) for o in self._s.scalars(stmt)]
+
+    def _row(self, org_id: uuid.UUID) -> m.Organization:
+        o = self._s.get(m.Organization, org_id)
+        if o is None:
+            raise LookupError(f"organization {org_id} not found")
+        return o
+
+    def suspend(self, org_id: uuid.UUID, *, by: Optional[uuid.UUID],
+                reason: str) -> dto.Org:
+        o = self._row(org_id)
+        o.status = "suspended"
+        o.suspended_at = func.now()
+        o.suspended_by = by
+        o.suspension_reason = reason
+        self._s.flush()
+        self._s.refresh(o)
+        return _org(o)
+
+    def reactivate(self, org_id: uuid.UUID) -> dto.Org:
+        o = self._row(org_id)
+        o.status = "active"
+        o.suspended_at = o.suspended_by = o.suspension_reason = None
+        self._s.flush()
+        self._s.refresh(o)
+        return _org(o)
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +521,20 @@ class SqlCompanyRepo:
 
     def list_all(self) -> List[dto.Company]:
         stmt = select(m.Company).order_by(m.Company.id)
+        return [_company(c) for c in self._s.scalars(stmt)]
+
+    def set_storage_limit(self, company_id: uuid.UUID, *, mode: str,
+                          limit_bytes: Optional[int]) -> dto.Company:
+        c = self._s.get(m.Company, company_id)
+        c.storage_limit_mode = mode
+        c.storage_limit_bytes = limit_bytes
+        self._s.flush()
+        return _company(c)
+
+    def list_in_active_orgs(self) -> List[dto.Company]:
+        stmt = (select(m.Company).join(
+            m.Organization, m.Organization.id == m.Company.org_id)
+            .where(m.Organization.status == "active").order_by(m.Company.id))
         return [_company(c) for c in self._s.scalars(stmt)]
 
     def list_for_org(self, org_id: uuid.UUID) -> List[dto.Company]:
@@ -805,6 +954,38 @@ class SqlDocumentRepo:
                 .order_by(m.Document.created_at, m.Document.id)
                 .with_for_update(skip_locked=True, key_share=True))
         return [_document(d) for d in self._s.scalars(stmt)]
+
+    def storage_usage(self, company_id: uuid.UUID) -> Tuple[int, int]:
+        used, count = self._s.execute(
+            select(func.coalesce(func.sum(m.Document.byte_size), 0),
+                   func.count())
+            .where(m.Document.company_id == company_id,
+                   m.Document.storage_ref.is_not(None),
+                   m.Document.original_deleted_at.is_(None))).one()
+        return int(used), count
+
+    def lock_storage(self, company_id: uuid.UUID) -> None:
+        self._s.execute(select(func.pg_advisory_xact_lock(
+            func.hashtextextended(f"storage:{company_id}", 0))))
+
+    def list_jobs(self, company_id: uuid.UUID, *, stuck: bool, failed: bool,
+                  stale_after: timedelta, limit: int
+                  ) -> List[Tuple[dto.Document, datetime, int]]:
+        wanted = []
+        if stuck:
+            wanted.append(_stale_extraction(stale_after))
+        if failed:
+            wanted.append(and_(m.Document.status == document_status.FAILED,
+                               m.Document.discarded_at.is_(None)))
+        if not wanted:
+            return []
+        idle = func.floor(func.extract(
+            "epoch", func.now() - m.Document.updated_at))
+        stmt = (select(m.Document, m.Document.updated_at, idle)
+                .where(m.Document.company_id == company_id, or_(*wanted))
+                .order_by(m.Document.updated_at, m.Document.id).limit(limit))
+        return [(_document(d), updated_at, int(seconds))
+                for d, updated_at, seconds in self._s.execute(stmt)]
 
     def reset_extraction(self, document_id: uuid.UUID, *, status: str,
                          extraction_json: Optional[dict] = None) -> None:
@@ -2410,3 +2591,25 @@ class SqlRetentionRepo:
             .values(storage_ref=None, original_deleted_at=at,
                     updated_at=m.Document.updated_at)
             .execution_options(synchronize_session="fetch"))
+
+
+class SqlPlatformSettingsRepo:
+    def __init__(self, session: Session) -> None:
+        self._s = session
+
+    def get(self, key: str) -> Optional[dto.PlatformSetting]:
+        row = self._s.get(m.PlatformSetting, key)
+        return None if row is None else dto.PlatformSetting(
+            key=row.key, value=row.value, updated_at=row.updated_at,
+            updated_by=row.updated_by)
+
+    def set(self, key: str, value: dict,
+            actor: Optional[uuid.UUID]) -> dto.PlatformSetting:
+        row = self._s.get(m.PlatformSetting, key)
+        if row is None:
+            row = m.PlatformSetting(key=key)
+            self._s.add(row)
+        row.value, row.updated_by, row.updated_at = value, actor, func.now()
+        self._s.flush()
+        self._s.refresh(row)
+        return self.get(key)

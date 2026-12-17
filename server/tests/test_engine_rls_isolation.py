@@ -832,7 +832,10 @@ def test_every_id_addressed_document_and_year_route_is_covered(client):
                 # plan 0010 — probed in the company-switch test above
                 ("GET", "financial-years/{fy_id}/periods"),
                 ("GET", "financial-years/{fy_id}/opening-balances"),
-                ("PUT", "financial-years/{fy_id}/opening-balances")}
+                ("PUT", "financial-years/{fy_id}/opening-balances"),
+                # plan 0023: cross-tenant by design, platform admins only —
+                # the tenant mismatch cases are in test_admin_jobs
+                ("POST", "admin/documents/{document_id}/requeue")}
     assert found == covered
 
 
@@ -927,3 +930,28 @@ def test_a_forged_ref_is_refused_by_the_blob_layer(two_books, engine):
             f"file:{b_key}"):
         with pytest.raises(BlobAccessDenied):
             read_as_a(forged)
+
+
+# --- plan 0023: the platform admin routes are guarded ------------------------
+def test_admin_routes_are_guarded_and_never_address_tenant_data(client):
+    """Each route sits behind ``require_platform_admin``, none uses the
+    session's ``tenant_context`` and none takes a year id. Only the manual
+    re-queue addresses a document, under the RLS context of the tenant it
+    names (``test_admin_jobs`` checks a wrong tenant is a 404)."""
+    from app.api.security import require_platform_admin, tenant_context
+
+    def calls(dependant):
+        for sub in dependant.dependencies:
+            yield sub.call
+            yield from calls(sub)
+
+    admin = [r for r in client.app.routes
+             if isinstance(r, APIRoute) and r.path.startswith("/api/v1/admin")]
+    assert admin
+    for route in admin:
+        used = set(calls(route.dependant))
+        assert require_platform_admin in used, route.path
+        assert tenant_context not in used, route.path
+        if route.path != "/api/v1/admin/documents/{document_id}/requeue":
+            assert "{document_id}" not in route.path
+        assert "{fy_id}" not in route.path

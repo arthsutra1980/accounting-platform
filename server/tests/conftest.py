@@ -180,6 +180,15 @@ def client(engine, monkeypatch, tmp_path):
         lambda: main.app.dependency_overrides.get(deps.get_extractor,
                                                   deps.get_extractor)())
 
+    # the truncation below cascades from users into the seeded settings row:
+    # every client test starts from what the migration seeds
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO platform_settings (key, value) VALUES ('storage', "
+            "'{\"default_limit_bytes\": null, \"warn_percent\": 80}') "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+            "updated_at = now(), updated_by = NULL"))
+
     with TestClient(main.app, follow_redirects=False) as c:
         c.idp = idp
         c.store = store

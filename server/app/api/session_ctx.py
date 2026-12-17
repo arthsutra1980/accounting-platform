@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.deps import (get_company_repo, get_membership_repo, get_session_store)
+from app.deps import (get_company_repo, get_membership_repo, get_org_repo,
+                      get_session_store)
+from app.services import suspension
 
 from .schemas import SetActiveCompanyIn, SetActiveOrgIn
 from .security import get_current_session
@@ -25,10 +27,16 @@ def _active_memberships(memberships, user_id, org_id):
 @router.post("/active-org")
 def set_active_org(body: SetActiveOrgIn, session=Depends(get_current_session),
                    memberships=Depends(get_membership_repo),
+                   orgs=Depends(get_org_repo),
                    store=Depends(get_session_store)):
     if not _active_memberships(memberships, session.user_id, body.org_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "You are not a member of this organization")
+    org = orgs.get(body.org_id)
+    if suspension.is_org_suspended(org):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {
+            "code": suspension.ORG_CODE,
+            "message": suspension.org_message(org.name)})
     store.set_active(session.session_id, active_org_id=body.org_id,
                      active_company_id=None)
     return {"active_org_id": str(body.org_id), "active_company_id": None}

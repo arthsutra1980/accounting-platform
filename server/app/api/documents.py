@@ -42,7 +42,8 @@ from app.deps import (get_account_group_repo, get_blob_storage,
                       get_financial_year_repo, get_ledger_repo,
                       get_membership_repo, get_on_commit,
                       get_on_rollback, get_party_repo, get_savepoint,
-                      get_company_repo, get_settings,
+                      get_company_repo, get_platform_settings_repo,
+                      get_settings,
                       get_stock_mapping_repo, get_stock_repo, get_task_queue,
                       get_voucher_repo, get_voucher_type_repo)
 from app.domain import document_status, upload_types
@@ -55,7 +56,7 @@ from app.ports.session_store import SessionData
 from app.ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from app.services import (authz, document_retention, document_review,
                           document_storage, extraction_bridge, extraction_job,
-                          stock_inbox)
+                          stock_inbox, storage_quota)
 from app.services.extraction import (flag_duplicates, flag_stock_conflicts,
                                      recompute)
 from app.settings import Settings
@@ -173,11 +174,18 @@ _UPLOAD_ERRORS = {
     415: {"description": "A file's content is not an accepted type"},
     503: {"description": "The original could not be stored; nothing was saved"},
 }
+_EXTRACT_ERRORS = {
+    **_UPLOAD_ERRORS,
+    409: {"description": "The batch would pass the company's storage limit; "
+                         "``detail`` is ``{code: storage_limit_reached, "
+                         "message, used_bytes, limit_bytes}`` and nothing was "
+                         "saved"},
+}
 
 
 # ---- extraction ------------------------------------------------------------
 @router.post("/extract", response_model=UploadResultOut,
-             status_code=status.HTTP_202_ACCEPTED, responses=_UPLOAD_ERRORS)
+             status_code=status.HTTP_202_ACCEPTED, responses=_EXTRACT_ERRORS)
 def extract(company: Company, session: WriteCtx,
             _perm=Depends(require_permission(authz.DOCUMENTS_WRITE)),
             docs=Depends(get_document_repo),
@@ -186,6 +194,8 @@ def extract(company: Company, session: WriteCtx,
             on_commit=Depends(get_on_commit),
             task_queue: TaskQueue = Depends(get_task_queue),
             settings: Settings = Depends(get_settings),
+            companies=Depends(get_company_repo),
+            platform_settings=Depends(get_platform_settings_repo),
             files: List[UploadFile] = File(...)):
     """Accept PDF / PNG / JPEG invoices for the active company: keep one
     document (original) per file and queue it to be read. Nothing is read during
@@ -199,6 +209,15 @@ def extract(company: Company, session: WriteCtx,
     **Response changed (plan 0007):** was 200 with the read invoices; now 202
     with ``status: "queued"`` and empty ``invoices`` for each new document."""
     uploads = _read_uploads(files, _INVOICE_TYPES, settings)
+    try:                                   # before anything is stored
+        storage_quota.check_upload(
+            docs, companies.get(session.active_company_id), platform_settings,
+            sum(len(u.data) for u in uploads))
+    except storage_quota.LimitReached as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, {
+            "code": storage_quota.LIMIT_CODE, "message": str(exc),
+            "used_bytes": exc.used_bytes,
+            "limit_bytes": exc.limit_bytes}) from exc
     digests = [document_storage.content_digest(u.data) for u in uploads]
     stored = document_storage.find_stored_uploads(
         docs, session.active_company_id, digests, kind="invoice")
@@ -553,8 +572,11 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "this document has no stored original to read; upload it again")
-    if not docs.requeue(d.id, allowed_from=document_status.REQUEUEABLE,
-                        stale_after=extraction_job.STALE_AFTER):
+    if not extraction_job.requeue_document(
+            docs=docs, retention=retention, on_commit=on_commit,
+            queue=task_queue, document=d,
+            allowed_from=document_status.REQUEUEABLE,
+            stale_after=extraction_job.STALE_AFTER):
         if d.status in document_status.IN_EXTRACTION:
             wait = docs.extraction_wait(
                 [d.id], stale_after=extraction_job.STALE_AFTER)
@@ -566,10 +588,6 @@ def requeue_document(document_id: uuid.UUID, session: WriteCtx,
                 "retry_after_seconds": max(wait.get(d.id, 1), 1)})
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"a {d.status!r} document cannot be re-queued")
-    document_retention.restamp(retention, d.company_id, d.id)    # → hold
-    # The job reads the row, so it must not start before the commit.
-    on_commit(partial(task_queue.enqueue, EXTRACT_DOCUMENT_JOB,
-                      extraction_job.extraction_job_payload(d)))
     return JSONResponse(
         {"id": str(d.id), "filename": d.filename,
          "status": document_status.QUEUED, "invoices": [],

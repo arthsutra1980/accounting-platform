@@ -14,9 +14,10 @@ from typing import Annotated, Any, Dict
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from app.deps import (get_audit_log_repo, get_company_repo,
-                      get_financial_year_repo, get_voucher_repo)
+                      get_document_repo, get_financial_year_repo,
+                      get_platform_settings_repo, get_voucher_repo)
 from app.ports.session_store import SessionData
-from app.services import authz
+from app.services import authz, storage_quota
 from app.services import company as company_service
 
 from .security import require_permission, tenant_context
@@ -77,3 +78,18 @@ def patch_company(session: Ctx,
     except company_service.CompanyConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return {"company": company_profile_dict(updated, has_posted_vouchers=posted)}
+
+
+@router.get("/company/storage")
+def get_company_storage(
+        session: Ctx,
+        _perm=Depends(require_permission(authz.DOCUMENTS_READ)),
+        companies=Depends(get_company_repo),
+        docs=Depends(get_document_repo),
+        settings=Depends(get_platform_settings_repo)):
+    """Plan 0023 AC8: how much of its storage the active company uses
+    (``limit_bytes`` / ``percent`` are null when unlimited)."""
+    c = _active_company(session, companies)
+    used, _ = docs.storage_usage(c.id)
+    return storage_quota.company_view(
+        c, storage_quota.read_settings(settings), used)

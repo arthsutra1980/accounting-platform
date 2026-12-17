@@ -32,6 +32,7 @@ from .adapters.email.resend_sender import ResendEmailSender
 from .adapters.extraction.http import HttpExtractor
 from .adapters.extraction.in_process import InProcessExtractor
 from .adapters.persistence import repositories as repo
+from .adapters.persistence.admin_repo import SqlAdminReadRepo
 from .adapters.persistence.gst_recon_repo import SqlGstReconRepo
 from .adapters.persistence.db import (make_engine, make_session_factory,
                                       set_rls_context)
@@ -42,6 +43,7 @@ from .adapters.task_queue.inline import InlineTaskQueue
 from .adapters.task_queue.registry import HandlerRegistry
 from .adapters.task_queue.rq_queue import RqTaskQueue, make_rq_queue
 from .ports.account_group_repo import AccountGroupRepo
+from .ports.admin_read_repo import AdminReadRepo
 from .ports.audit_log_repo import AuditLogRepo
 from .ports.blob_storage import BlobStorage
 from .ports.company_repo import CompanyRepo
@@ -59,11 +61,13 @@ from .ports.numbering_repo import NumberingRepo
 from .ports.membership_repo import MembershipRepo
 from .ports.org_repo import OrgRepo
 from .ports.party_repo import PartyRepo
+from .ports.platform_audit_repo import PlatformAuditRepo
 from .ports.retention_repo import RetentionRepo
 from .ports.session_store import SessionStore
 from .ports.stock_group_repo import StockGroupRepo
 from .ports.stock_mapping_repo import StockMappingRepo
 from .ports.stock_repo import StockRepo
+from .ports.platform_settings_repo import PlatformSettingsRepo
 from .ports.task_queue import EXTRACT_DOCUMENT_JOB, TaskQueue
 from .ports.user_repo import UserRepo
 from .ports.voucher_repo import VoucherRepo
@@ -165,6 +169,19 @@ def get_savepoint(db=Depends(get_db)) -> Savepoint:
 # ---------------------------------------------------------------------------
 def get_user_repo(db=Depends(get_db)) -> UserRepo:
     return repo.SqlUserRepo(db)
+
+
+def get_admin_read_repo(db=Depends(get_db)) -> AdminReadRepo:
+    """Cross-org identity-plane reads of the platform admin area (plan 0023)."""
+    return SqlAdminReadRepo(db)
+
+
+def get_platform_audit_repo(db=Depends(get_db)) -> PlatformAuditRepo:
+    return repo.SqlPlatformAuditRepo(db)
+
+
+def get_platform_settings_repo(db=Depends(get_db)) -> PlatformSettingsRepo:
+    return repo.SqlPlatformSettingsRepo(db)
 
 
 def get_org_repo(db=Depends(get_db)) -> OrgRepo:
@@ -355,7 +372,14 @@ def extraction_unit_of_work(
         set_rls_context(session, org_id, company_id)
         yield extraction_job.JobRepos(repo.SqlDocumentRepo(session),
                                       repo.SqlCompanyRepo(session),
-                                      repo.SqlRetentionRepo(session))
+                                      repo.SqlRetentionRepo(session),
+                                      repo.SqlOrgRepo(session))
+
+
+def get_tenant_work() -> extraction_job.UnitOfWork:
+    """``work(org_id, company_id)``: one transaction under that tenant's RLS
+    context, for reads that walk tenants company by company."""
+    return extraction_unit_of_work
 
 
 def get_job_extractor() -> InvoiceExtractor:
@@ -405,10 +429,11 @@ def get_task_queue() -> TaskQueue:
 
 def requeue_stale_extractions(
         stale_after: timedelta = extraction_job.STALE_AFTER) -> int:
-    """Recover lost extraction jobs across all companies (``app.requeue_stale``).
+    """Recover lost extraction jobs across the companies of active orgs
+    (``app.requeue_stale``); a suspended org's work stays paused (plan 0023).
     Companies are identity-plane rows, so listing them needs no tenant."""
     with get_session_factory()() as session, session.begin():
-        companies = repo.SqlCompanyRepo(session).list_all()
+        companies = repo.SqlCompanyRepo(session).list_in_active_orgs()
     return extraction_job.requeue_stale_extractions(
         work=extraction_unit_of_work, companies=companies,
         queue=get_task_queue(), stale_after=stale_after)

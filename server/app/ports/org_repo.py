@@ -16,3 +16,12 @@ class OrgRepo(Protocol):
     def list_for_user(self, user_id: uuid.UUID) -> List[Org]:
         """Orgs the user holds any (active) membership in."""
         ...
+
+    def suspend(self, org_id: uuid.UUID, *, by: Optional[uuid.UUID],
+                reason: str) -> Org:
+        """Status ``suspended`` plus when / who / why (plan 0023 AC3)."""
+        ...
+
+    def reactivate(self, org_id: uuid.UUID) -> Org:
+        """Back to ``active``; clear the three suspension fields."""
+        ...

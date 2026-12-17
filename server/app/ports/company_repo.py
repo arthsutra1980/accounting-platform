@@ -22,6 +22,10 @@ class DuplicateGSTIN(ValueError):
 class CompanyRepo(Protocol):
     def get(self, company_id: uuid.UUID) -> Optional[Company]: ...
 
+    def list_in_active_orgs(self) -> List[Company]:
+        """Every company whose org is not suspended."""
+        ...
+
     def list_all(self) -> List[Company]:
         """Every company of every org. For system maintenance jobs only (the
         stale-extraction sweep) — never to answer a request."""
@@ -37,4 +41,9 @@ class CompanyRepo(Protocol):
 
     def update(self, company_id: uuid.UUID, data: Dict) -> Optional[Company]:
         """Edit a company; raises ``DuplicateGSTIN`` on a clash. None if absent."""
+        ...
+
+    def set_storage_limit(self, company_id: uuid.UUID, *, mode: str,
+                          limit_bytes: Optional[int]) -> Company:
+        """``limit_bytes`` is set only for mode ``custom`` (plan 0023 AC8)."""
         ...

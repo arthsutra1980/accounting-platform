@@ -26,6 +26,10 @@ class Org:
     address: Optional[str]
     created_at: Optional[datetime] = None
     document_retention_years: int = 8
+    status: str = "active"                      # active | suspended
+    suspended_at: Optional[datetime] = None
+    suspended_by: Optional[uuid.UUID] = None
+    suspension_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,8 @@ class Company:
     created_at: Optional[datetime] = None
     gst_filing_frequency: str = "monthly"
     document_retention_years: Optional[int] = None   # None = follow the org
+    storage_limit_mode: str = "default"         # default | custom | unlimited
+    storage_limit_bytes: Optional[int] = None   # set only when custom
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,25 @@ class User:
     google_sub: Optional[str]
     name: Optional[str]
     status: str
+    is_platform_admin: bool = False
+    suspended_at: Optional[datetime] = None
+    suspended_by: Optional[uuid.UUID] = None
+    suspension_reason: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class PlatformAuditLog:
+    id: uuid.UUID
+    created_at: datetime
+    actor_user_id: Optional[uuid.UUID]          # None = the CLI
+    actor_label: str
+    action: str
+    target_type: str
+    target_id: uuid.UUID
+    reason: Optional[str]
+    before_json: Optional[dict]
+    after_json: Optional[dict]
 
 
 @dataclass(frozen=True)
@@ -378,3 +403,11 @@ class Document:
     retain_until: Optional[date] = None
     retention_class: Optional[str] = None
     original_deleted_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class PlatformSetting:
+    key: str
+    value: dict
+    updated_at: datetime
+    updated_by: Optional[uuid.UUID]

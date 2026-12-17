@@ -23,6 +23,8 @@ from dataclasses import dataclass
 
 VERSION = 1
 _DERIVE_LABEL = b"ledgerflow/original-links/v1"
+_NOTICE_LABEL = b"ledgerflow/suspension-notice/v1"
+_NOTICE_KINDS = ("user", "org")
 _B64URL = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -107,3 +109,42 @@ def read_token(key: bytes, token: str, *, now: float) -> LinkClaims:
     if claims.expires_at <= now:
         raise LinkExpired("link has expired")
     return claims
+
+
+# --- suspension notices (plan 0023 AC2) --------------------------------------
+# Same format and signer, another purpose: the key is derived from the link key,
+# so neither kind of token is ever accepted as the other.
+def _notice_key(key: bytes) -> bytes:
+    return hmac.new(key, _NOTICE_LABEL, hashlib.sha256).digest()
+
+
+def make_notice_token(key: bytes, *, kind: str, target_id: uuid.UUID,
+                      expires_at: int) -> str:
+    """``key`` is the link key (``link_key``)."""
+    payload = json.dumps(
+        {"v": VERSION, "k": kind, "id": str(target_id), "e": expires_at},
+        separators=(",", ":")).encode()
+    return f"{_encode(payload)}.{_encode(_sign(_notice_key(key), payload))}"
+
+
+def read_notice_token(key: bytes, token: str, *,
+                      now: float) -> tuple[str, uuid.UUID]:
+    """(kind, target id) of a genuine, unexpired notice token."""
+    parts = token.split(".")
+    if len(parts) != 2:
+        raise LinkInvalid("not a two-part token")
+    payload, signature = _decode(parts[0]), _decode(parts[1])
+    if not hmac.compare_digest(signature, _sign(_notice_key(key), payload)):
+        raise LinkInvalid("bad signature")
+    try:
+        data = json.loads(payload)
+        kind, expires_at = data["k"], data["e"]
+        if (data["v"] != VERSION or kind not in _NOTICE_KINDS
+                or type(expires_at) is not int):
+            raise LinkInvalid("wrong claims")
+        target_id = uuid.UUID(data["id"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise LinkInvalid("bad payload") from exc
+    if expires_at <= now:
+        raise LinkExpired("notice has expired")
+    return kind, target_id
