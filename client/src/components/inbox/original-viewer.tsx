@@ -166,7 +166,7 @@ export function OriginalViewer({
         role="toolbar"
         aria-label="Original controls"
       >
-        {ok && isPdf && (
+        {ok && !failed && isPdf && (
           <>
             <button
               type="button"
@@ -191,7 +191,7 @@ export function OriginalViewer({
             </button>
           </>
         )}
-        {ok && (
+        {ok && !failed && (
           <>
             <span className="mx-1 h-4 w-px bg-border" aria-hidden />
             <button

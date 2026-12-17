@@ -188,6 +188,8 @@ describe("OriginalViewer", () => {
     await click(btn("pdf-missing"));
     expect(text()).toContain("The original file is no longer here.");
     expect(btn("Retry")).toBeUndefined();
+    expect(label("Zoom in")).toBeNull();          // no controls for nothing
+    expect(label("Open in new tab")).toBeNull();
     expect(host.querySelector('[data-testid="pdf"]')).toBeNull();
   });
 
